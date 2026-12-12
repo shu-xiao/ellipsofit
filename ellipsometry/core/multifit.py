@@ -179,7 +179,7 @@ class MultiFitter(Fitter):
         if names:
             x = np.array([params_fit[n].value for n in names])
             st = wvase_statistics(
-                lambda v: self._wvase_stat_residual(self._to_params(params_fit, names, v)),
+                self._params_fun(params_fit, names, self._wvase_stat_residual),
                 x, [params_fit[n].min for n in names], [params_fit[n].max for n in names],
                 mse, self.convergence['derivative_increment'])
             fom = dict(zip(names, st['fom90']))
