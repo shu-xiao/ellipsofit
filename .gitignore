@@ -56,3 +56,6 @@ docs/references/
 !data/
 webapp/dist/
 
+tests/ux/.site/
+tests/ux/.inputs/
+tests/ux/out/

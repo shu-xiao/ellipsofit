@@ -1,0 +1,284 @@
+// ellipsofit 網頁版：使用者流程 UX 測試（Playwright）
+// 用法見 docs/UX_TEST_PLAN.md。
+//   BASE_URL=http://127.0.0.1:8811/ node tests/ux/run_ux.js
+//   BASE_URL=https://shu-xiao.github.io/ellipsofit/ ONLY=S1,S2 node tests/ux/run_ux.js
+// 環境變數：
+//   BASE_URL     要測的網址（本機打包版、github.io，或電腦版 http://127.0.0.1:8890/）
+//   INPUTS       tests/ux/make_inputs.py 產生的檔案資料夾（預設 tests/ux/.inputs）
+//   OUT          輸出資料夾（截圖、report.json、summary.md；預設 tests/ux/out）
+//   ONLY         只跑某些情境，例如 S2,S5
+//   PY_TIMEOUT   等 Python 就緒的秒數（預設 120）
+// 每個檢查點都對應 docs/UX_TEST_PLAN.md 的「預期結果」。失敗不會中斷，最後一起列出。
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+const BASE = process.env.BASE_URL || 'http://127.0.0.1:8811/';
+const ROOT = path.resolve(__dirname, '..', '..');
+const INPUTS = path.resolve(process.env.INPUTS || path.join(__dirname, '.inputs'));
+const OUT = path.resolve(process.env.OUT || path.join(__dirname, 'out'));
+const ONLY = (process.env.ONLY || '').split(',').filter(Boolean);
+const PY_TIMEOUT = +(process.env.PY_TIMEOUT || 120);
+fs.mkdirSync(path.join(OUT, 'shots'), { recursive: true });
+
+const results = [];
+let cur = '';
+function check(id, desc, ok, detail = '') {
+  results.push({ scenario: cur, id, desc, ok: !!ok, detail: String(detail).slice(0, 300) });
+  console.log(`  ${ok ? 'PASS' : 'FAIL'} ${id} ${desc}${detail ? ' — ' + String(detail).slice(0, 160) : ''}`);
+}
+const shot = (p, name, full = false) => p.screenshot({ path: path.join(OUT, 'shots', name + '.png'), fullPage: full });
+const txt = async (p, sel) => ((await p.textContent(sel).catch(() => '')) || '').trim();
+
+async function open(b, w = 1440, h = 900) {
+  const ctx = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1, acceptDownloads: true });
+  const p = await ctx.newPage();
+  p.errors = [];
+  p.on('pageerror', e => p.errors.push(e.message));
+  p.on('console', m => { if (m.type() === 'error') p.errors.push('console: ' + m.text()); });
+  await p.goto(BASE);
+  return p;
+}
+async function waitPy(p) {
+  for (let i = 0; i < PY_TIMEOUT; i++) {
+    const s = await txt(p, '#status');
+    if (/就緒|失敗/.test(s)) return s;
+    await p.waitForTimeout(1000);
+  }
+  return await txt(p, '#status');
+}
+async function waitText(p, sel, re, sec = 150) {
+  for (let i = 0; i < sec * 2; i++) {
+    const t = await txt(p, sel);
+    if (re.test(t)) return t;
+    await p.waitForTimeout(500);
+  }
+  return await txt(p, sel);
+}
+async function waitFit(p, sec = 150) {
+  for (let i = 0; i < sec * 2; i++) {
+    const t = await txt(p, '#runInfo');
+    if (/完成：/.test(t) || await p.$('#runInfo .err')) return t;
+    await p.waitForTimeout(500);
+  }
+  return await txt(p, '#runInfo');
+}
+const oneLine = (p, sel) => p.$eval(sel, e => { const t = [...e.childNodes].find(n => n.nodeType === 3 && n.textContent.trim()); if (!t) return 0; const r = document.createRange(); r.selectNodeContents(t); return new Set([...r.getClientRects()].map(x => Math.round(x.top))).size; });
+const modelSub = p => p.evaluate(() => {
+  const m = JSON.parse(localStorage.getItem('ef_model') || 'null'); if (!m) return null;
+  const S = m.layers[m.layers.length - 1]; return { material: S.material, subThk: S.subThk };
+});
+
+// ---------------------------------------------------------------------------
+const scenarios = {
+  // S1 第一次打開頁面
+  async S1(b) {
+    const p = await open(b);
+    await p.waitForTimeout(1500);
+    await shot(p, 'S1_landing_1440x900');
+    const modeLines = await oneLine(p, '[data-mode=auto]');
+    check('S1.1', '模式切換的「Auto fit」字樣不換行', modeLines === 1, `${modeLines} 行`);
+    check('S1.2', '沒資料時 Auto fit 按鈕停用', await p.isDisabled('#btnAuto'));
+    check('S1.3', '停用時有說明原因（#autoWhy 非空）', (await txt(p, '#autoWhy')).length > 0, await txt(p, '#autoWhy'));
+    const top = await p.$eval('#btnAuto', e => e.getBoundingClientRect().bottom);
+    check('S1.4', '「開始 Auto fit」在第一屏內（900 px）', top <= 900, `bottom=${Math.round(top)}`);
+    check('S1.5', '基板厚度預設 1 mm', (await p.inputValue('#autoBackThk')) === '1', await p.inputValue('#autoBackThk'));
+    const st = await waitPy(p);
+    check('S1.6', `Python 在 ${PY_TIMEOUT} 秒內就緒`, /就緒/.test(st), st);
+    check('S1.7', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
+
+  // S2 範例資料 + Quick auto fit + 套用候選
+  async S2(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('[data-mode=auto]');
+    await p.click('#demo'); await p.waitForTimeout(1500);
+    check('S2.1', '載入範例後資料資訊有內容', (await txt(p, '#dataInfo')).length > 0, await txt(p, '#dataInfo'));
+    const sub = await modelSub(p);
+    const ui = await p.inputValue('#autoSub');
+    check('S2.2', 'Auto 面板的基板與模型一致（範例＝藍寶石）', sub && ui && sub.material && sub.material.toLowerCase().includes(ui.toLowerCase().slice(0, 3)), `model=${JSON.stringify(sub)} ui=${ui}`);
+    await p.check('#autoBack'); await p.waitForTimeout(300);
+    const sub2 = await modelSub(p);
+    check('S2.3', '勾「背面反射」不會把模型基板換成別的材料', sub2 && sub && sub2.material === sub.material, `before=${JSON.stringify(sub)} after=${JSON.stringify(sub2)}`);
+    await p.uncheck('#autoBack');
+    await shot(p, 'S2_demo_autopanel');
+    await p.fill('#autoThk', '40');
+    check('S2.4', '有資料後 Auto fit 可按', !(await p.isDisabled('#btnAuto')), await txt(p, '#autoWhy'));
+    const t0 = Date.now(); await p.click('#btnAuto');
+    const seen = new Set();
+    for (let i = 0; i < 600; i++) {
+      const t = await txt(p, '#autoInfo'); seen.add(t.slice(0, 60));
+      if (/完成|失敗/.test(t)) break; await p.waitForTimeout(500);
+    }
+    const info = await txt(p, '#autoInfo');
+    check('S2.5', 'Quick auto fit 完成', /完成/.test(info) && !/失敗/.test(info), info.slice(0, 200));
+    check('S2.6', '過程中有進度更新（≥ 2 種訊息）', seen.size >= 2, `${seen.size} 種，${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    await shot(p, 'S2_candidates', true);
+    const cands = await p.$$('button[data-cand]');
+    check('S2.7', '有候選可以套用', cands.length > 0, `${cands.length} 個`);
+    const tbl = await p.$eval('button[data-cand="0"]', e => { const t = e.closest('table'), s = t && t.parentElement; return s ? [s.scrollWidth, s.clientWidth] : [0, 0]; }).catch(() => [0, 0]);
+    check('S2.8', '候選表不需要橫向捲動', tbl[0] <= tbl[1] + 2, `scrollW=${tbl[0]} clientW=${tbl[1]}`);
+    const reds = await p.$$eval('button[data-cand]', bs => bs.filter(b => /🔴/.test((b.closest('tr') || b).textContent)).length);
+    check('S2.9', '範例資料至少有一個候選不是紅燈', reds < cands.length, `🔴×${reds} / ${cands.length}`);
+    if (cands.length) {
+      await p.click('button[data-cand="0"]');
+      const r = await waitFit(p);
+      check('S2.10', '套用後擬合完成', /完成：/.test(r), r.slice(0, 160));
+      const applied = await p.$$eval('button[data-cand], tr', els => els.some(e => /已套用/.test(e.textContent)));
+      check('S2.11', '套用後候選表標出「已套用」', applied);
+      const resVisible = await p.$eval('#ptab', e => { const r = e.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; }).catch(() => false);
+      check('S2.12', '套用後結果（參數表）在畫面內', resVisible);
+      check('S2.13', '套用後看得到「復原」', await p.isVisible('#undo') && !(await p.isDisabled('#undo')));
+      await shot(p, 'S2_after_apply');
+      await shot(p, 'S2_after_apply_full', true);
+      const ptab = await txt(p, '#ptab');
+      check('S2.14', '參數表標出停在邊界的參數（若有 ±>1e3）', !/±?\s*\d(\.\d+)?e\+?[3-9]/.test(ptab) || /上限|下限|邊界|無約束/.test(ptab), ptab.slice(0, 200));
+    }
+    check('S2.15', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
+
+  // S3 讀檔：壞檔、看不出種類的檔、Ψ／Δ 分開的檔
+  async S3(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.setInputFiles('#fR', path.join(INPUTS, 'bad.dat')); await p.waitForTimeout(2500);
+    const bad = await txt(p, '#dataInfo') + ' ' + await txt(p, '#status');
+    check('S3.1', '壞檔會顯示錯誤', /失敗|錯誤|Error|看不出|不支援/.test(bad), bad);
+    check('S3.2', '壞檔錯誤是白話、沒有 Python 例外名稱', !/ValueError|Traceback|KeyError/.test(bad), bad);
+    await p.setInputFiles('#fR', path.join(INPUTS, 'S1_70.dat')); await p.waitForTimeout(2500);
+    const nok = await txt(p, '#dataInfo') + ' ' + await txt(p, '#splitInfo') + ' ' + await txt(p, '#status');
+    check('S3.3', '看不出種類的檔，提示要在檔名加 psi/del', /psi|del|Ψ|Δ/.test(nok) && /檔名/.test(nok), nok);
+    await p.setInputFiles('#fR', [path.join(INPUTS, 'S1_psi_70.dat'), path.join(INPUTS, 'S1_del_70.dat')]); await p.waitForTimeout(3000);
+    const sp = await txt(p, '#dataInfo') + ' ' + await txt(p, '#splitInfo');
+    check('S3.4', 'Ψ、Δ 分開的檔一起選可以讀入', /70/.test(sp) && !/失敗|錯誤/.test(sp), sp);
+    await shot(p, 'S3_split_loaded');
+    check('S3.5', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
+
+  // S4 手動建模：膜層、拖曳振盪器、厚度 0＝自動、擬合
+  async S4(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('#demo'); await p.waitForTimeout(1000);
+    await p.click('[data-mode=man]'); await p.waitForTimeout(500);
+    await shot(p, 'S4_manual');
+    const cramped = await p.$$eval('.layer .hd b', els => els.map(e => e.getBoundingClientRect()).filter(r => r.height > r.width * 1.5).length).catch(() => -1);
+    check('S4.1', '膜層標頭沒有擠成直排', cramped === 0, `直排 ${cramped} 個`);
+    await p.click('[data-t=eps]'); await p.waitForTimeout(800);
+    const hs = await p.$$eval('#epsSvg circle.h[data-h=peak]', a => a.map(x => +x.dataset.j));
+    await (await p.$('#epsWrap')).screenshot({ path: path.join(OUT, 'shots', 'S4_eps_drag.png') });
+    const model = await p.evaluate(() => JSON.parse(localStorage.getItem('ef_model')));
+    const oscs = model.layers.flatMap(L => (L.osc || []).map(o => o.type || o.kind || '')).filter(Boolean);
+    const noHandle = oscs.map((t, j) => [t, j]).filter(([, j]) => !hs.includes(j)).map(([t, j]) => `osc${j + 1} ${t}`);
+    check('S4.2', '每個振盪器（含 Drude）都有拖曳把手', noHandle.length === 0, noHandle.length ? '沒有把手：' + noHandle.join(', ') : `${hs.length} 個`);
+    const brMissing = await p.evaluate(() => { const m = JSON.parse(localStorage.getItem('ef_model')); const L = m.layers.find(l => l.osc); return (L ? L.osc : []).map((o, j) => [o, j]).filter(([o, j]) => o.br && o.en && !document.querySelector(`#epsSvg rect.h[data-h=br][data-j="${j}"]`)).map(([o, j]) => `osc${j + 1}`); });
+    check('S4.2b', '有 Br 的振盪器都有 Br 方塊', brMissing.length === 0, brMissing.join(', '));
+    check('S4.3', '圖上有圖例或說明文字', (await txt(p, '#epsWrap')).length > 20);
+    const c = await p.$('#epsSvg circle.h');
+    if (c) {
+      const bb = await c.boundingBox();
+      const sig = () => p.evaluate(() => { const g = document.querySelector('.js-plotly-plot'); return g && g.data ? JSON.stringify(g.data.map(t => (t.y || []).slice(0, 5))) : ''; });
+      const before = await sig();
+      await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await p.mouse.down();
+      await p.mouse.move(bb.x + 60, bb.y - 30, { steps: 5 }); await p.mouse.up(); await p.waitForTimeout(1500);
+      check('S4.4', '還沒擬合前拖曳也會更新 Ψ/Δ 預覽（主圖曲線有變）', before !== await sig());
+    }
+    await p.click('[data-t=pd]');
+    const thk = await p.$('input[data-p="layers.1.thk"][data-f="v"]');
+    if (thk) { await thk.fill('0'); await thk.dispatchEvent('change'); }
+    check('S4.5', '手動模式「開始擬合」可按，或停用時有說明', !(await p.isDisabled('#btnFit')) || (await p.isVisible('#autoWhy')));
+    await p.click('#btnFit');
+    const r = await waitFit(p);
+    check('S4.6', '厚度 0（自動）可以擬合完成', /完成：/.test(r), r.slice(0, 160));
+    const v = thk ? +(await p.inputValue('input[data-p="layers.1.thk"][data-f="v"]')) : NaN;
+    check('S4.7', '擬合後厚度合理（範例 40 nm ± 5）', Math.abs(v - 40) < 5, `thk=${v}`);
+    check('S4.8', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
+
+  // S5 Global fit 開關
+  async S5(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('#demo'); await p.waitForTimeout(1000);
+    await p.click('[data-mode=man]');
+    const state = [await txt(p, '#globHint'), await p.isVisible('#globHint')];
+    check('S5.1', '擬合按鈕附近看得到 Global fit 目前狀態', state[1] && /關閉|開啟|Grid|Random|WVASE|DE/.test(state[0]), state[0]);
+    check('S5.2', 'Global fit 選單不在收合區內（看得到）', await p.isVisible('#glob'));
+    await p.selectOption('#glob', { index: 1 }); await p.waitForTimeout(300);
+    const state2 = await txt(p, '#globHint');
+    check('S5.3', '改選單後狀態文字跟著變', state2 && state2 !== state[0], `${state[0]} → ${state2}`);
+    await p.reload(); await p.waitForTimeout(1500);
+    check('S5.4', '重新整理後 Global fit 設定保留（或有提示已重設）', (await p.inputValue('#glob')) !== 'off', await p.inputValue('#glob'));
+    await p.context().close();
+  },
+
+  // S6 進階功能 + 報告匯出
+  async S6(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('#demo'); await p.waitForTimeout(1000);
+    await p.click('[data-mode=man]'); await p.click('#btnFit'); await waitFit(p);
+    for (const id of ['plBox', 'tsBox', 'hpBox', 'pbpBox', 'repBox']) await p.evaluate(i => { const e = document.getElementById(i); if (e) e.open = true; }, id);
+    for (const [btn, info, name] of [['#btnPl', '#plInfo', 'Profile likelihood'], ['#btnTs', '#tsInfo', '厚度掃描'], ['#btnPbp', '#pbpInfo', '逐點 + KK'], ['#btnHp', '#hpInfo', 'Hampel 尖刺']]) {
+      if (!(await p.$(btn))) { check('S6', name + ' 按鈕存在', false); continue; }
+      const t0 = Date.now(); await p.click(btn);
+      let localProgress = false, t = '';
+      for (let i = 0; i < 600; i++) {
+        t = await txt(p, info);
+        if (/\d+\s*\/\s*\d+|%/.test(t)) localProgress = true;
+        if (t && !/計算中|中…|等待/.test(t)) break; await p.waitForTimeout(500);
+      }
+      check(`S6.${name}`, `${name} 完成且有結果文字`, t.length > 0 && !/失敗|錯誤/.test(t), `${((Date.now() - t0) / 1000).toFixed(1)} s：${t.slice(0, 120)}`);
+      const dt = (Date.now() - t0) / 1000;
+      if (dt > 3) check(`S6.${name}.進度`, `${name}（超過 3 秒）的進度顯示在自己的面板`, localProgress, `${dt.toFixed(1)} s`);
+    }
+    const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 8000 }).catch(() => null), p.click('#btnRepCsv')]);
+    check('S6.csv', '「下載 CSV」有下載檔案', !!dl, dl ? dl.suggestedFilename() : p.errors.slice(-1)[0] || '');
+    const [dl2] = await Promise.all([p.waitForEvent('download', { timeout: 15000 }).catch(() => null), p.click('#btnRepHtml')]);
+    check('S6.html', '「下載 HTML 報告」有下載檔案', !!dl2, dl2 ? dl2.suggestedFilename() : p.errors.slice(-1)[0] || '');
+    await shot(p, 'S6_advanced', true);
+    check('S6.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
+
+  // S7 版面：三種寬度
+  async S7(b) {
+    for (const [w, h] of [[1440, 900], [1024, 768], [375, 800]]) {
+      const p = await open(b, w, h);
+      await p.waitForTimeout(1500);
+      await shot(p, `S7_viewport_${w}`);
+      const hor = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      check(`S7.${w}.a`, `${w} px 沒有整頁橫向捲動`, hor <= 2, `多出 ${hor} px`);
+      const ml = await oneLine(p, '[data-mode=auto]');
+      check(`S7.${w}.b`, `${w} px「Auto fit」字樣不換行`, ml === 1, `${ml} 行`);
+      await p.click('#demo'); await p.waitForTimeout(1500);
+      const clip = await p.evaluate(() => { const l = document.querySelector('.legend'); const s = l && l.closest('svg'); if (!l || !s) return 0; return l.getBoundingClientRect().right - s.getBoundingClientRect().right; });
+      check(`S7.${w}.c`, `${w} px 主圖圖例沒有超出圖框`, clip <= 1, `超出 ${Math.round(clip)} px`);
+      await shot(p, `S7_viewport_${w}_demo`, true);
+      await p.context().close();
+    }
+  },
+};
+
+(async () => {
+  const b = await chromium.launch();
+  console.log(`BASE_URL=${BASE}\nINPUTS=${INPUTS}\nOUT=${OUT}`);
+  for (const [k, fn] of Object.entries(scenarios)) {
+    if (ONLY.length && !ONLY.includes(k)) continue;
+    cur = k; console.log(`\n== ${k}`);
+    try { await fn(b); } catch (e) { check(k + '.crash', '情境跑完沒有例外', false, e.message); }
+  }
+  await b.close();
+  const fail = results.filter(r => !r.ok);
+  fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ base: BASE, date: new Date().toISOString(), results }, null, 1));
+  const md = [`# UX 測試結果\n\n- 網址：${BASE}\n- 時間：${new Date().toISOString()}\n- 通過 ${results.length - fail.length} / ${results.length}\n`,
+    '| 情境 | 檢查 | 結果 | 細節 |', '|---|---|---|---|',
+    ...results.map(r => `| ${r.scenario} | ${r.id} ${r.desc} | ${r.ok ? '✅' : '❌'} | ${r.detail.replace(/\|/g, '/').replace(/\n/g, ' ')} |`)].join('\n');
+  fs.writeFileSync(path.join(OUT, 'summary.md'), md + '\n');
+  console.log(`\n通過 ${results.length - fail.length} / ${results.length}；結果在 ${OUT}/summary.md`);
+})();
