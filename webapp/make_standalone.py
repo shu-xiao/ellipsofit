@@ -79,7 +79,7 @@ def transform(h: str) -> str:
     if "// 下載要透過 Claude 的 downloads 權限" in h:   # artifact build (Claude downloads capability)
         start = h.index("// 下載要透過 Claude 的 downloads 權限")
         end = h.index("const genBytes = ")
-        h = h[:start] + "// 獨立版：一般瀏覽器下載\n" + SAVEBLOB + \
+        h = h[:start] + "// 獨立版：一般瀏覽器下載（報告匯出等用 downloads 判斷能不能下載）\nconst downloads = true;\n" + SAVEBLOB + \
             "async function download(name, text) { saveBlob(new Blob([text], {type: 'text/plain'}), name); setStatus(`已下載：${name}`); }\n" + h[end:]
         rep("download('generated_R.txt', genOut.R_text)", "download('generated_R.dat', genOut.R_text)")
         rep("download('generated_T.txt', genOut.T_text)", "download('generated_T.dat', genOut.T_text)")

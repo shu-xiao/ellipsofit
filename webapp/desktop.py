@@ -37,7 +37,8 @@ ROOT = HERE.parent
 # 頁面可以呼叫的 webapi 函式（其他名稱一律拒絕）
 ALLOWED = {'materials', 'register_material', 'load_reflection', 'load_transmission',
            'clear_transmission', 'simulate', 'fit', 'material_nk', 'material_eps', 'staged',
-           'load_sample', 'remove_sample', 'multi_fit', 'generate'}
+           'load_sample', 'remove_sample', 'multi_fit', 'generate', 'quick', 'advanced',
+           'load_reflection_split'}
 
 
 # ---------------------------------------------------------------------------
@@ -75,8 +76,10 @@ def backend_main(conn):
                 fn = getattr(webapi, cmd)
                 if cmd in ('fit', 'multi_fit'):
                     out = fn(args['cfg'], progress)
-                elif cmd == 'staged':
+                elif cmd in ('staged', 'quick'):
                     out = fn(args['cfg'], args['opts'], progress)
+                elif cmd == 'advanced':
+                    out = fn(args['kind'], args['cfg'], args['opts'], progress)
                 else:
                     out = fn(*(args or []))
                 send({'type': 'result', 'id': mid, 'data': json.loads(out) if isinstance(out, str) else out})
@@ -180,7 +183,17 @@ class App:
         self.backends: dict[int, Backend] = {}
         self.gen = 0
         self.lock = threading.Lock()
+        self._jsmat, self._jsmat_lock = None, threading.Lock()
         data_dir.mkdir(parents=True, exist_ok=True)
+
+    def jsmat(self) -> bytes:
+        """JS 核心的材料表：用本機材料庫現算一次（含 data/ 下的 .mat）"""
+        with self._jsmat_lock:
+            if self._jsmat is None:
+                sys.path[:0] = [str(ROOT), str(HERE)]
+                from build_jsmat import table
+                self._jsmat = json.dumps(table(), separators=(',', ':')).encode('utf-8')
+            return self._jsmat
 
     def start(self) -> int:
         with self.lock:
@@ -252,6 +265,13 @@ def make_handler(app: App, port: int):
             path, q = self._query()
             if path in ('/', '/index.html'):
                 return self._send(200, app.page, 'text/html; charset=utf-8')
+            # 頁面用的靜態檔：JS 核心、材料表（plotly 不附，頁面會改從 CDN 載）
+            if path == '/core.js':
+                return self._send(200, (HERE / 'core.js').read_bytes(), 'text/javascript; charset=utf-8')
+            if path == '/jsmat.json':
+                return self._send(200, app.jsmat(), 'application/json')
+            if path == '/plotly-basic.min.js':
+                return self.send_error(404)
             if not self._ok_token(q):
                 return
             if path == '/api/db':

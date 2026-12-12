@@ -104,3 +104,17 @@ def test_webapi_quick(tmp_path):
     assert best['thickness'] == pytest.approx(120.0, abs=2.0)
     assert best['light'] in ('green', 'yellow', 'red')
     assert out['substrate_opaque'] is True
+
+
+def test_metal_class_on_lorentz_film_drops_dead_drude():
+    """選了金屬但膜沒有自由載子：Drude 振幅掉到 0 → 自動加一個去掉 Drude 的候選，不是紅燈而且排第一"""
+    film = _genosc(2.0, [{'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5}])
+    sub = {'name': 'sub', 'material': 'Al2O3', 'thickness': 5e5, 'coherent': False}
+    start, d, T = _sim(film, 40.0, sub, include_T=True)
+    out = quick_autofit(start, d, T, material='metal')
+    labels = [c['label'] for c in out['candidates']]
+    drop = [c for c in out['candidates'] if '去掉振幅為 0 的 Drude' in c['label']]
+    assert drop, labels
+    assert drop[0]['light'] != 'red'                       # 不再卡在邊界
+    assert out['candidates'][0] is drop[0]                  # 排第一（建議）
+    assert all(o['type'] != 'drude' for o in drop[0]['oscillators'])

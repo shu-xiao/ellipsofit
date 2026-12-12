@@ -43,10 +43,11 @@ button.sm{min-height:32px;padding:4px 9px;font-size:13px}
 .file{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .file input{font-size:14px;max-width:100%}
 .layer{background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}
-.layer .hd{display:flex;gap:6px;align-items:center;margin-bottom:8px}
-.layer .hd b{font-family:"Space Grotesk",sans-serif;font-size:15px;flex:1}
-.prm{display:grid;grid-template-columns:5.2em minmax(0,1fr) 26px minmax(0,.7fr) minmax(0,.7fr);gap:5px;align-items:center;margin:4px 0}
-.prm span{font-size:13px}
+.layer .hd{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+.layer .hd b{font-family:"Space Grotesk",sans-serif;font-size:15px;flex:0 0 auto;white-space:nowrap}
+.layer .hd input[type=text]{flex:1 1 5em;min-width:5em}.layer .hd select{flex:1 1 9em;min-width:0}.layer .hd button{flex:0 0 auto}
+.prm{display:grid;grid-template-columns:5.2em minmax(0,1fr) 22px minmax(0,.8fr) minmax(0,.8fr);gap:5px;align-items:center;margin:4px 0}
+.prm span{font-size:13px}.prm input[type=number]{padding:6px 4px;font-size:15px}
 .prm.head span{font-size:11px;color:var(--mute)}
 .osc{border-top:1px dashed var(--line);margin-top:8px;padding-top:6px}
 .tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:10px}
@@ -82,7 +83,11 @@ textarea{width:100%;min-height:120px;background:var(--field);border:1px solid va
 .modebar .seg button.on{background:var(--acc);color:#fff}
 .modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 body.m-auto .manual,body.m-man .autoonly{display:none!important}
-#autoInfo button{white-space:nowrap}#autoInfo td{vertical-align:middle}
+#autoInfo button{white-space:nowrap}
+.cand{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:#fff}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
+.cand-hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.cand-hd b{font-size:14px}.cand .tag{font-size:11px;background:var(--zone);border-radius:4px;padding:1px 6px}
+.cand-st{font-size:13px;margin-top:4px}.cand-why{font-size:12px;color:var(--mute);margin-top:2px}
+#applyNote:not(:empty){background:var(--zone);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px}#autoInfo td{vertical-align:middle}
 .epsLegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:13px}.epsLegend span{display:inline-flex;align-items:center;gap:5px}
 #epsEdit table{border-collapse:collapse;margin-top:6px;font-size:13px}#epsEdit td,#epsEdit th{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 #epsEdit input{width:6.5em;padding:2px 4px}#epsEdit tr.on{background:var(--zone)}
@@ -618,7 +623,7 @@ function renderLayers() {
   if (role === 'substrate') body += `<div style="margin-top:6px"><label for="sub${i}">基板厚度 mm（空白 = 半無限；填值才算背面反射）</label><input type="number" step="any" id="sub${i}" value="${esc(L.subThk||'')}" data-p="layers.${i}.subThk" data-f="raw"></div>`;
   const pre = role === 'film' && dbx ? `<div class="row" style="margin-top:6px"><select data-act2="preset" data-i="${i}" aria-label="材料預設" style="width:auto"><option value="">預設…</option>${presets.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><button class="sm" data-act="savepre" data-i="${i}">存成預設「${esc(L.name || 'L'+i)}」</button></div>` : '';
   body += pre;
-  const ctl = role === 'film' ? `<button class="sm" data-act="up" data-i="${i}" aria-label="上移">↑</button><button class="sm" data-act="down" data-i="${i}" aria-label="下移">↓</button><button class="sm danger" data-act="del" data-i="${i}">刪除</button>` : '';
+  const ctl = role === 'film' ? `<button class="sm" data-act="up" data-i="${i}" aria-label="上移">↑</button><button class="sm" data-act="down" data-i="${i}" aria-label="下移">↓</button><button class="sm danger" data-act="del" data-i="${i}" aria-label="刪除這層" title="刪除這層">✕</button>` : '';
   return `<div class="layer"><div class="hd"><b>${esc(i===0?'環境':role==='substrate'?'基板':'L'+i)}</b>
    ${role==='film'?`<input type="text" value="${esc(L.name)}" data-p="layers.${i}.name" data-f="raw" aria-label="層名稱" style="max-width:9em">`:''}${kindSel}${ctl}</div>${role==='ambient'?`<div>${matSelect(L,i)}</div>`:body}</div>`;
  }).join('');
@@ -626,6 +631,7 @@ function renderLayers() {
  $('moAdv').innerHTML = head + prmRow('角度偏移 °', 'aoi', mo.aoi, 'mo.aoi');
  $('mo').innerHTML = head + prmRow('厚度不均 %', 'thkuni', mo.thkuni, 'mo.thkuni') +
   `<div style="margin-top:6px"><label for="back">背面光束數（0 = WVASE 預設，inf = 全部；只對有限厚度基板）</label><input type="text" id="back" value="${esc(mo.back)}" data-p="mo.back" data-f="raw"></div>`;
+ try { syncAutoSub(); } catch(e) {}   // Auto 面板的基板／厚度跟著模型走（否則勾背面反射會用面板上的舊值覆寫模型）
 }
 function getRef(path) { const ks = path.split('.'); let o = model; for (const k of ks) o = o[k]; return o; }
 function setRef(path, val) { const ks = path.split('.'); let o = model; for (const k of ks.slice(0,-1)) o = o[k]; o[ks[ks.length-1]] = val; }
@@ -895,7 +901,15 @@ function showResult() {
  if (r.kind === 'fit') { if (r.mse_start != null) k.splice(0, 0, `<div>起始 MSE<b>${fmt(r.mse_start)}</b></div>`); k.push(`<div>MSE0（M=0）<b>${fmt(r.mse0)}</b></div>`, `<div>擬合參數<b>${r.n_param}</b></div>`, `<div>迭代<b>${r.n_iter}</b></div>`); }
  $('kpis').innerHTML = k.join('');
  if (r.kind === 'fit') {
-  $('ptab').tBodies[0].innerHTML = r.vary.map(n => `<tr><td>${esc(pname(n))}</td><td class="num">${fmt(r.params[n])}</td><td class="num">${r.fom90[n]!=null?'± '+fmt(r.fom90[n]):'—'}</td><td class="num">${fmt(r.start[n])}</td></tr>`).join('') || '<tr><td colspan="4" class="note">沒有勾選要擬合的參數</td></tr>';
+  // 停在上下限、或 ±90% 比值本身大很多（幾乎無約束）就標出來
+  const warn = (n) => {
+   const v = r.params[n], b = (r.bounds || {})[n] || [], tol = (lo, hi) => 1e-6 * Math.max(1, Math.abs(v), isFinite(hi - lo) ? Math.abs(hi - lo) : 0);
+   if (b[0] != null && isFinite(b[0]) && Math.abs(v - b[0]) <= tol(b[0], b[1])) return '⚠ 停在下限';
+   if (b[1] != null && isFinite(b[1]) && Math.abs(v - b[1]) <= tol(b[0], b[1])) return '⚠ 停在上限';
+   const f = r.fom90[n]; if (f != null && Math.abs(f) > 10 * Math.max(Math.abs(v), 1e-9)) return '⚠ 幾乎無約束';
+   return '';
+  };
+  $('ptab').tBodies[0].innerHTML = r.vary.map(n => { const w = warn(n); return `<tr${w ? ' class="pwarn"' : ''}><td>${esc(pname(n))}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(r.params[n])}</td><td class="num">${r.fom90[n]!=null?'± '+fmt(r.fom90[n]):'—'}</td><td class="num">${fmt(r.start[n])}</td></tr>`; }).join('') || '<tr><td colspan="4" class="note">沒有勾選要擬合的參數</td></tr>';
   const cn = r.corr_names || [];
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
   const g = r.global_results || [];
@@ -1320,7 +1334,11 @@ function drawEps() {
    if (En >= EGRID[0] && En <= EGRID[EGRID.length-1]) {
     g += `<circle class="h" data-h="peak" data-j="${j}" cx="${s.x(En)}" cy="${s.y(yE)}" r="9" fill="#e8590c" stroke="#fff" stroke-width="2"><title>osc${j+1} ${OSC_LABEL[o.type] || o.type}：拖曳改 En / Amp</title></circle><text x="${s.x(En)+(s.x(En) > s.W - 170 ? -12 : 12)}" y="${s.y(yE)-10}" text-anchor="${s.x(En) > s.W - 170 ? 'end' : 'start'}">osc${j+1} ${esc(OSC_LABEL[o.type] || o.type)}</text>`;
     if (eps.drag && eps.drag.j === j) g += `<text class="val" x="${s.x(En)+(s.x(En) > s.W - 260 ? -12 : 12)}" y="${s.y(yE)+8}" text-anchor="${s.x(En) > s.W - 260 ? 'end' : 'start'}">En ${(+o.en.v).toFixed(3)} eV · Amp ${+(+o.amp.v).toPrecision(4)}${o.br ? ` · Br ${(+o.br.v).toFixed(3)} eV` : ''}</text>`;
-    if (o.br) { const Eb = En + num(o.br.v, 0.5) / 2; if (Eb <= EGRID[EGRID.length-1]) g += `<rect class="h" data-h="br" data-j="${j}" x="${s.x(Eb)-7}" y="${s.y(at(p, Eb))-7}" width="14" height="14" fill="#fff" stroke="#e8590c" stroke-width="2.5"><title>osc${j+1}：拖曳改 Br</title></rect>`; }
+    if (o.br) {
+     // 方塊在 En + Br/2；超出圖右邊時貼在邊上（虛框），照樣可以往左拖
+     const Eb0 = En + num(o.br.v, 0.5) / 2, out = Eb0 > EGRID[EGRID.length-1] - 0.05, Eb = out ? EGRID[EGRID.length-1] - 0.05 : Eb0;
+     g += `<rect class="h" data-h="br" data-j="${j}" x="${s.x(Eb)-7}" y="${s.y(at(p, Eb))-7}" width="14" height="14" fill="#fff" stroke="#e8590c" stroke-width="2.5" ${out ? 'stroke-dasharray="3 2"' : ''}><title>osc${j+1}：拖曳改 Br${out ? '（實際位置在圖右邊外）' : ''}</title></rect>`;
+    }
    }
   });
   const y1 = d.e1[0] ?? 0, cx = s.x(EGRID[0]) + 10, cy = s.y(y1);
@@ -1492,6 +1510,7 @@ function syncAutoSub() {
  const back = num(S.subThk, 0) > 0;
  $('autoBack').checked = back;
  if (back) $('autoBackThk').value = S.subThk;
+ $('autoBackThk').disabled = !back;   // 沒勾背面反射時厚度不生效
  $('autoLayerBox').hidden = n <= 3;
 }
 function setSub() {
@@ -1540,8 +1559,15 @@ async function autoB(extra) {
  busy = false; setButtons();
 }
 $('autoInfo').addEventListener('click', async (e) => {
+ const go = e.target.closest('[data-apply]');
+ if (go) { if (go.dataset.apply === 'man') { setMode('man'); window.scrollTo({top: 0, behavior: 'smooth'}); } else if (go.dataset.apply === 'undo') { $('undo').click(); $('applyNote').innerHTML = '已復原到套用前的模型。'; document.querySelectorAll('.cand.applied').forEach(x => x.classList.remove('applied')); } return; }
  const b = e.target.closest('button[data-cand]'); if (!b || busy) return;
  const c = autoCands[+b.dataset.cand], start = clone(model);
+ // 套用回饋：標出哪一張、捲到說明、擬合完給「檢視／復原」
+ document.querySelectorAll('.cand.applied').forEach(x => x.classList.remove('applied'));
+ const card = b.closest('.cand'); if (card) card.classList.add('applied');
+ const note = $('applyNote');
+ if (note) { note.innerHTML = `已套用「${esc(c.label)}」，正在完整擬合…`; note.scrollIntoView({behavior: 'smooth', block: 'center'}); }
  if (c.model) model = clone(c.model);
  else if (c.quick) {
   model.layers[c.film] = quickToLayer(model.layers[c.film], c);
@@ -1549,7 +1575,11 @@ $('autoInfo').addEventListener('click', async (e) => {
  }
  else model.layers[c.film] = oscToLayer(model.layers[c.film], c);
  renderLayers(); save();
+ const before = lastRes;
  await run('fit', {undo: start});
+ if (note) note.innerHTML = lastRes && lastRes !== before && lastRes.kind === 'fit'
+  ? `✓ 已套用「${esc(c.label)}」並完整擬合，MSE ${fmt(lastRes.mse)}。結果已寫入手動模型，右邊是擬合曲線和參數。<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  : `已套用「${esc(c.label)}」，但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
 function quickToLayer(L, c) {
@@ -1576,9 +1606,12 @@ async function autoQ() {
   const L = model.layers[film], best = autoCands[0];
   $('autoInfo').innerHTML = !best ? 'Quick auto fit 沒有找到可用的結果' :
    `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。第一列是建議（依 AIC 排序）。挑一個套用到「${esc(L.name || 'L'+film)}」，會接著完整擬合：` +
-   `<div class="scroll"><table><tr><th></th><th></th><th>候選</th><th class="num">MSE</th><th class="num">ΔAIC</th><th class="num">參數數</th><th class="num">最大相關</th><th class="num">厚度 nm</th><th>說明</th></tr>` +
-   autoCands.map((c, i) => `<tr><td><button class="sm" data-cand="${i}">套用</button></td><td>${LIGHT[c.light] || ''}</td><td>${esc(c.label)}</td><td class="num">${fmt(c.mse)}</td><td class="num">${fmt(c.dAIC)}</td><td class="num">${c.n_param}</td><td class="num" style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</td><td class="num">${fmt(c.thickness)}</td><td>${esc((c.reasons || []).join('；'))}</td></tr>`).join('') + `</table></div>` +
-   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。原因寫在「說明」欄。</div>` +
+   `<div id="applyNote"></div>` +
+   // 左欄只有 420 px：候選用卡片，不用寬表格
+   autoCands.map((c, i) => `<div class="cand" data-ci="${i}"><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span>${LIGHT[c.light] || ''}</span><b>${esc(c.label)}</b>${i === 0 ? '<span class="tag">建議</span>' : ''}</div>` +
+    `<div class="cand-st">MSE <b>${fmt(c.mse)}</b> · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span> · 厚度 ${fmt(c.thickness)} nm</div>` +
+    `<div class="cand-why">${esc((c.reasons || []).join('；'))}</div></div>`).join('') +
+   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
    (best.advice ? `<div>${esc(best.advice)}</div>` : '');
  } catch(e) { $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }
  busy = false; setButtons();
