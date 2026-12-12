@@ -163,17 +163,14 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div class="grid2">
    <div><label for="autoSub">基板</label><select id="autoSub"></select></div>
    <div id="autoLayerBox"><label for="autoLayer">要擬合的膜</label><select id="autoLayer"></select></div>
-   <div class="aq"><label for="autoMat">薄膜材料類別</label><select id="autoMat"><option value="metal">金屬（Drude + 2 Lorentz）</option><option value="semiconductor">半導體（Tauc-Lorentz + UV pole）</option><option value="insulator">絕緣體／透明（ε∞ + UV pole）</option></select></div>
+   <div><label for="autoMat">薄膜材料類別</label><select id="autoMat"><option value="metal">金屬</option><option value="semiconductor">半導體</option><option value="insulator">絕緣體／透明</option></select></div>
    <div id="autoThkBox"><label for="autoThk">大約厚度 nm</label><input type="number" step="any" id="autoThk" placeholder="不知道就留空或填 0（自動）"></div>
    <div class="aq" id="autoEgBox"><label for="autoEg">大約帶隙 eV</label><input type="number" step="any" id="autoEg" placeholder="可留空"></div>
    <div class="aq" id="autoLibBox"><label for="autoLib">材料庫 ε（超薄膜用，可留空）</label><input type="text" id="autoLib" list="autoLibList"><datalist id="autoLibList"></datalist></div>
-   <div class="af"><label for="autoMode">Full 模式的方式</label><select id="autoMode"><option value="AB">兩種都跑，一起比較</option><option value="A">從過去紀錄找起點</option><option value="B">逐步建模（WVASE 流程）</option></select></div>
-   <div class="af" id="autoKindBox"><label for="autoKind">膜的類型</label><select id="autoKind"><option value="simple">由簡入繁：Drude 起始，逐一加 Lorentz（吸收膜，預設）</option><option value="drude_lorentz">Drude + Lorentz（固定數目）</option><option value="auto">自動判斷振盪器</option><option value="dielectric">介電（透明）</option><option value="metal">金屬</option></select></div>
-   <div class="af" id="autoNBox"><label for="autoN" id="autoNL">Lorentz 數</label><input type="number" id="autoN" value="3" min="1" max="5"></div>
   </div>
   <div class="af" id="autoStepsBox" style="margin-top:6px"><span class="note" style="margin:0">要跑的步驟（關掉比較快）</span>
    <label class="row"><input type="checkbox" id="stScan" checked> 完整厚度掃描<span class="note" style="margin:0 0 0 4px" id="stScanNote"></span></label>
-   <label class="row"><input type="checkbox" id="stPbpAll"> 逐點 n,k 用全部波長<span class="note" style="margin:0 0 0 4px">（關掉時，由簡入繁和 Drude + Lorentz 最多取 40 個波長，快很多）</span></label>
+   <label class="row"><input type="checkbox" id="stPbpAll"> 逐點 n,k 用全部波長<span class="note" style="margin:0 0 0 4px">（關掉時，金屬的由簡入繁最多取 40 個波長，快很多）</span></label>
    <label class="row"><input type="checkbox" id="stExtras" checked> 最後試加振盪器、試拿掉 Drude</label></div>
   <div class="row" style="margin-top:6px"><label for="autoBackThk">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:6em">
    <label class="row"><input type="checkbox" id="autoBack"> 穿透：考慮背面反射</label></div>
@@ -199,7 +196,16 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <textarea id="modelText" hidden aria-label="模型 JSON"></textarea>
   <div id="autoInfo" class="note autoonly"></div>
  </section>
- <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
+ <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">擬合範圍、穿透權重、Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
+ <details class="panel adv" id="rangeBox" open>
+  <summary>擬合範圍與穿透權重（Range Select、T weight）</summary>
+  <div class="grid2">
+   <div><label for="wmin">波長下限 nm</label><input type="number" id="wmin" value="300"></div>
+   <div><label for="wmax">波長上限 nm</label><input type="number" id="wmax" value="2000"></div>
+   <div><label for="tWeight">穿透 T 的權重 %（相對於反射 Ψ/Δ）</label><input type="number" id="tWeight" value="100" min="0" step="any"></div>
+  </div>
+  <p class="note">預設 300–2000 nm；載入資料時取資料範圍和 300–2000 nm 的交集。超出範圍的點不參與擬合，在圖上是灰底。穿透權重 100% 是和反射同等看待，200% 是 T 的殘差加倍，0% 是 T 不參與（但仍會畫出）。手動建模和 Auto fit 都用這裡的設定。</p>
+ </details>
  <details class="panel adv" id="globBox" open>
   <summary>Global fit（多起點全域搜尋）</summary>
   <p class="note">擬合容易卡在局部最小值時用：從多個起點各跑一次，留 MSE 最低的。<b>這裡只是設定，不會自己跑</b>：打開「Global fit 開」（Auto fit 模式在「穿透：考慮背面反射」下方，手動建模在「開始擬合」下方；或這裡方式選 Grid／Random）之後，按「開始擬合」（手動建模）或在 Auto fit 結果按「套用」接著做的完整擬合，才會先跑 Global fit。選「關閉」就是一般擬合。起點越多越久。</p>
@@ -256,15 +262,10 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div id="repInfo" class="note"></div>
  </details>
  <details class="panel adv manual">
-  <summary>環境介質、入射角、波長範圍</summary>
+  <summary>環境介質、入射角</summary>
   <div style="margin-top:6px"><label for="amb">環境介質（光入射側）</label><div id="ambBox"></div></div>
   <div style="margin-top:8px"><label>要擬合的入射角（AOI）</label><div id="angleBox" class="row"><span class="note" style="margin:0">載入資料後出現</span></div></div>
   <div id="moAdv" style="margin-top:6px"></div>
-  <div class="grid2" style="margin-top:8px">
-   <div><label for="wmin">波長下限 nm</label><input type="number" id="wmin" value="300"></div>
-   <div><label for="wmax">波長上限 nm</label><input type="number" id="wmax" value="2000"></div>
-  </div>
-  <p class="note">載入資料時自動設成資料的範圍（WVASE 預設也是全部資料）。超出這個範圍的部分不參與擬合，在圖上是灰底。</p>
  </details>
  <details class="panel adv manual" id="msBox">
   <summary>多樣品擬合（共用光學常數）</summary>
@@ -359,17 +360,15 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <li><b>燈號：</b>ε2 &lt; 0、參數撞邊界、參數相關太高、厚度偏離大約厚度、金屬厚度超過約 100 nm、有別的解差不多好，會給黃燈或紅燈。</li>
   </ol>
   <h3>Full（由簡入繁，較慢）</h3>
-  <p>「Full 模式的方式」有三種：兩種都跑一起比較、從過去紀錄找起點（A）、逐步建模（B，WVASE 流程）。</p>
+  <p>Full 和 Quick 用同一個「薄膜材料類別」選單。Full 會跑兩條路一起比較：從過去紀錄找起點（A）和逐步建模（B）。</p>
   <p><b>A 從過去紀錄找起點：</b>把目前模型、套用材料預設的版本、同樣膜層數和基板的過去擬合紀錄（最多 25 個）都算一次 MSE，取最好的 3 個各短擬合 8 次，再用最好的做完整擬合。</p>
-  <p><b>B 逐步建模</b>，依「膜的類型」：</p>
+  <p><b>B 逐步建模</b>，依「薄膜材料類別」：金屬走「由簡入繁」，絕緣體／透明走「介電」，半導體走「自動判斷振盪器」。</p>
   <ul>
-   <li><b>由簡入繁（預設，吸收膜）：</b>① e1 + Drude 試 13 個厚度起點（3 到 450 nm），取最好的 2 個完整擬合；② 固定厚度求逐點 n,k，得到數據要的 ε2；③ 在 ε2 殘差最大的地方加一個 Lorentz，依序只放開新振盪器的 Amp → Amp、Br → Amp、Br、En，最後全部參數連厚度一起擬；MSE 降超過 10%、ΔAIC &lt; −10、參數相關 &lt; 0.98 才保留，否則停止，最多加到「Lorentz 最多幾個」；厚度變很多時重算一次逐點 n,k；④ Drude 振幅被壓到 0 時試拿掉 Drude。</li>
-   <li><b>Drude + Lorentz（固定數目）：</b>① e1 + Drude + n 個 Lorentz 試 13 個厚度起點，取最好的 2 個完整擬合；② 用逐點 ε 重新校正振盪器初值再擬一次；③ 另外試多一個 Lorentz，只當參考。</li>
-   <li><b>介電（透明）：</b>① 在長波長透明區用 Cauchy 試 12 個厚度起點（5 到 900 nm），留最多 3 個不同的厚度；② 各自求逐點 n,k；③ 在 ε2 峰上放 Lorentz（最多 3 個）加一個量測範圍外的 UV Lorentz，先對逐點 ε 擬合；④ 全部擬合，留最好的厚度；⑤ 在殘差最大處試加 Gaussian，最多 2 次。</li>
-   <li><b>金屬：</b>同介電，但第 ① 步用 Drude + UV Lorentz 試 9 個厚度起點（3 到 100 nm），不用 Cauchy。</li>
-   <li><b>自動判斷振盪器：</b>介電和金屬兩條都跑，一起比較。</li>
+   <li><b>由簡入繁（金屬）：</b>① e1 + Drude 試 13 個厚度起點（3 到 450 nm），取最好的 2 個完整擬合；② 固定厚度求逐點 n,k，得到數據要的 ε2；③ 在 ε2 殘差最大的地方加一個 Lorentz，依序只放開新振盪器的 Amp → Amp、Br → Amp、Br、En，最後全部參數連厚度一起擬；MSE 降超過 10%、ΔAIC &lt; −10、參數相關 &lt; 0.98 才保留，否則停止，最多加到 3 個；厚度變很多時重算一次逐點 n,k；④ Drude 振幅被壓到 0 時試拿掉 Drude。</li>
+   <li><b>介電（絕緣體／透明）：</b>① 在長波長透明區用 Cauchy 試 12 個厚度起點（5 到 900 nm），留最多 3 個不同的厚度；② 各自求逐點 n,k；③ 在 ε2 峰上放 Lorentz（最多 3 個）加一個量測範圍外的 UV Lorentz，先對逐點 ε 擬合；④ 全部擬合，留最好的厚度；⑤ 在殘差最大處試加 Gaussian，最多 2 次。</li>
+   <li><b>自動判斷振盪器（半導體）：</b>介電和「Drude + UV Lorentz」兩條都跑，一起比較。後者同介電，但第 ① 步用 Drude + UV Lorentz 試 9 個厚度起點（3 到 100 nm），不用 Cauchy。</li>
   </ul>
-  <p><b>要跑的步驟（關掉比較快）：</b>「完整厚度掃描」關掉只試 5 個起點；有填大約厚度時只試它的 0.6、1、1.6 倍。「逐點 n,k 用全部波長」沒勾時，由簡入繁和 Drude + Lorentz 最多取 40 個波長（逐點 n,k 通常佔一半以上的時間）；介電、金屬、自動判斷照舊用全部波長，因為它們靠逐點 ε 放振盪器。「最後試加振盪器」關掉就跳過試加 Gaussian、多一個 Lorentz 和拿掉 Drude。</p>
+  <p><b>要跑的步驟（關掉比較快）：</b>「完整厚度掃描」關掉只試 5 個起點；有填大約厚度時只試它的 0.6、1、1.6 倍。「逐點 n,k 用全部波長」沒勾時，金屬的由簡入繁最多取 40 個波長（逐點 n,k 通常佔一半以上的時間）；介電、金屬、自動判斷照舊用全部波長，因為它們靠逐點 ε 放振盪器。「最後試加振盪器」關掉就跳過試加 Gaussian、多一個 Lorentz 和拿掉 Drude。</p>
   <h3>套用候選</h3>
   <p>按「套用」會把候選的厚度和振盪器寫進手動模型，圖上先顯示候選的結果，接著在背景跑一次完整擬合：照「擬合設定」的引擎，迭代最多 32 次，厚度上限 1000 nm（候選更厚時是它的 2 倍）；有勾「Global fit 開」會先跑多起點。跑完更新結果、±90% 和相關係數；按「復原到套用前」可以退回。</p>
   <p class="note">Auto fit 裡的每一次擬合最多 32 次迭代。手動「開始擬合」照「擬合設定」。</p>
@@ -796,7 +795,7 @@ function buildConfig(m) {
   model_options:{angle_offset:num(mo.aoi.v,0), thickness_nonuniformity:num(mo.thkuni.v,0),
    backside_reflections: back === 'inf' ? 'inf' : num(back, 0), fit:mfit, bounds:mb},
   fit:{target:'both', engine:$('engine').value, max_iter:num($('maxit').value, 50),
-   weighting:{sigma_psi:0.05, sigma_delta:0.1, sigma_T:0.005}}};
+   weighting:{sigma_psi:0.05, sigma_delta:0.1, sigma_T:0.005, T_weight_percent:Math.max(0, num($('tWeight').value, 100))}}};
  if (g !== 'off') cfg.fit.global = g === 'grid' ? {method:'grid', default_guesses:num($('guess').value,3)} : {method:'random', n_random:num($('guess').value,20)};
  const angles = [...document.querySelectorAll('.ang')].filter(c => c.checked).map(c => +c.dataset.a);
  return {job:{model:cfg, angles, wavelength_range:[num($('wmin').value,0), num($('wmax').value,1e6)], use_T:$('useT').checked && !!uploaded.T}, refs};
@@ -886,11 +885,14 @@ function rangeShapes() {
  if (b < hi) out.push(box(Math.max(b, lo), hi));
  return out;
 }
-// 擬合範圍跟著資料（WVASE 預設用全部資料）；Auto 面板顯示目前生效的範圍
+// 擬合範圍：預設 300–2000 nm，載入資料時取資料範圍和它的交集；Auto 面板顯示目前生效的範圍
+const RANGE_DEFAULT = [300, 2000];
 function rangeFromData() {
  if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length) return;
  const wl = dataInfo.wavelength;
- $('wmin').value = Math.floor(Math.min(...wl) * 100) / 100; $('wmax').value = Math.ceil(Math.max(...wl) * 100) / 100;
+ let lo = Math.floor(Math.min(...wl) * 100) / 100, hi = Math.ceil(Math.max(...wl) * 100) / 100;
+ if (hi > RANGE_DEFAULT[0] && lo < RANGE_DEFAULT[1]) { lo = Math.max(lo, RANGE_DEFAULT[0]); hi = Math.min(hi, RANGE_DEFAULT[1]); }   // 資料完全在 300–2000 外才用資料範圍
+ $('wmin').value = lo; $('wmax').value = hi;
  showRange();
 }
 function showRange() {
@@ -898,7 +900,7 @@ function showRange() {
  if (!dataInfo || !dataInfo.wavelength) { el.textContent = ''; return; }
  const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
  const n = wl.filter((w) => w >= a && w <= b).length;
- el.textContent = `擬合範圍（Range Select）：${+a.toFixed(1)}–${+b.toFixed(1)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍：手動建模 → 進階「環境介質、入射角、波長範圍」。';
+ el.textContent = `擬合範圍（Range Select）：${+a.toFixed(1)}–${+b.toFixed(1)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍或穿透權重：進階功能 →「擬合範圍與穿透權重」。';
 }
 ['wmin', 'wmax'].forEach((id) => $(id).addEventListener('change', () => { showRange(); drawData(); }));
 function enzShapes() { return enzIn().map(z => ({type:'line', xref:'x', yref:'paper', x0: xUnit === 'eV' ? z.eV : z.nm, x1: xUnit === 'eV' ? z.eV : z.nm, y0:0, y1:1, line:{color:'#c92a2a', width:1.5, dash:'dash'}})); }
@@ -1058,6 +1060,8 @@ async function copyText(t, what) {
 
 // 進階功能整個收在可收合的框，記住上次展開或收合
 try { $('advAll').open = localStorage.getItem('ef_advOpen') === '1'; } catch(e) {}
+try { const tw = localStorage.getItem('ef_tWeight'); if (tw != null) $('tWeight').value = tw; } catch(e) {}
+$('tWeight').addEventListener('change', () => { try { localStorage.setItem('ef_tWeight', $('tWeight').value); } catch(e) {} });
 $('advAll').addEventListener('toggle', () => { try { localStorage.setItem('ef_advOpen', $('advAll').open ? '1' : '0'); } catch(e) {} });
 try { $('flowAll').open = localStorage.getItem('ef_flowOpen') === '1'; } catch(e) {}
 $('flowAll').addEventListener('toggle', () => { try { localStorage.setItem('ef_flowOpen', $('flowAll').open ? '1' : '0'); } catch(e) {} });
@@ -1624,12 +1628,18 @@ function fillAutoLayers() {
  if (cur && +cur > 0 && +cur < n-1) $('autoLayer').value = cur;
 }
 let autoSpeed = 'Q';
-const autoModeNow = () => autoSpeed === 'Q' ? 'Q' : $('autoMode').value;
+const autoModeNow = () => autoSpeed === 'Q' ? 'Q' : 'AB';   // Full：從過去紀錄找起點 + 逐步建模，一起比較
+// Full 模式依材料類別選逐步建模的流程（和 Quick 用同一個選單）
+const FULL_KIND = {metal: 'simple', semiconductor: 'auto', insulator: 'dielectric'};
+const FULL_NOTE = {metal: '由簡入繁：Drude 起始定厚度，一次加一個 Lorentz，每一步要明顯改善才保留',
+ semiconductor: '自動判斷：介電和金屬兩條路都試，依逐點 ε 自動放振盪器', insulator: '介電：Cauchy 定厚度，再依逐點 ε 放振盪器'};
+const QUICK_NOTE = {metal: 'Drude + 2 Lorentz', semiconductor: 'Tauc-Lorentz + UV pole', insulator: 'ε∞ + UV pole'};
 document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { autoSpeed = b.dataset.speed; syncAutoMode(); });
 function syncAutoMode() {
  const m = autoModeNow(), q = m === 'Q';
  document.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === autoSpeed; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
- $('autoSpeedNote').textContent = q ? '整個模型直接一次擬合，幾秒內完成' : '由簡入繁：先用簡單模型定厚度，再一次加一個振盪器，每一步要明顯改善才保留，較慢';
+ const mat = $('autoMat').value;
+ $('autoSpeedNote').textContent = q ? `整個模型（${QUICK_NOTE[mat]}）直接一次擬合，幾秒內完成` : `${FULL_NOTE[mat]}，較慢`;
  document.querySelectorAll('#autoPanel .aq').forEach(e => e.hidden = !q);
  document.querySelectorAll('#autoPanel .af').forEach(e => e.hidden = q);
  if (q) {
@@ -1637,13 +1647,10 @@ function syncAutoMode() {
   $('autoEgBox').hidden = $('autoMat').value !== 'semiconductor';
   const t = parseFloat($('autoThk').value); $('autoLibBox').hidden = !(t > 0 && t < 10);
  } else {
-  $('autoKindBox').hidden = $('autoStepsBox').hidden = $('autoThkBox').hidden = m === 'A';
+  $('autoStepsBox').hidden = false; $('autoThkBox').hidden = false;
   const tg = parseFloat($('autoThk').value) > 0;
   $('stScan').disabled = tg;
   $('stScanNote').textContent = tg ? '（有填大約厚度：只試它附近 3 個起點）' : '（關掉只試 5 個起點）';
-  const k = $('autoKind').value;
-  $('autoNBox').hidden = m === 'A' || (k !== 'drude_lorentz' && k !== 'simple');
-  $('autoNL').textContent = k === 'simple' ? 'Lorentz 最多幾個' : 'Lorentz 數';
  }
  $('autoLibList').innerHTML = materials.filter(x => x !== 'air').map(x => `<option value="${esc(x)}">`).join('');
  fillAutoLayers(); syncAutoSub();
@@ -1679,8 +1686,6 @@ function setMode(m) {
 }
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 setMode(uiMode);
-$('autoMode').onchange = syncAutoMode;
-$('autoKind').onchange = syncAutoMode;
 // Full 模式「要跑的步驟」記在瀏覽器裡
 try { const st = JSON.parse(localStorage.getItem('ef_fullSteps') || 'null'); if (st) for (const id of ['stScan', 'stPbpAll', 'stExtras']) if (id in st) $(id).checked = !!st[id]; } catch(e) {}
 for (const id of ['stScan', 'stPbpAll', 'stExtras']) $(id).onchange = () => { try { localStorage.setItem('ef_fullSteps', JSON.stringify({stScan: $('stScan').checked, stPbpAll: $('stPbpAll').checked, stExtras: $('stExtras').checked})); } catch(e) {} };
@@ -1700,7 +1705,7 @@ async function autoB(extra) {
  try {
   const tg = parseFloat($('autoThk').value);
   const steps = {thickness_guess: tg > 0 ? tg : null, scan: $('stScan').checked, pbp_points: $('stPbpAll').checked ? null : 'auto', extras: $('stExtras').checked};
-  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: $('autoKind').value, n_lorentz: num($('autoN').value, 2), steps})});
+  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps})});
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
   if (extra) autoCands.unshift(extra);
