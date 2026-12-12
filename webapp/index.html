@@ -1570,7 +1570,7 @@ document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { autoS
 function syncAutoMode() {
  const m = autoModeNow(), q = m === 'Q';
  document.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === autoSpeed; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
- $('autoSpeedNote').textContent = q ? '整個模型直接一次擬合：只要選材料類別和大約厚度，幾秒內完成' : '由簡入繁：先用簡單模型定厚度，再一次加一個振盪器，每一步要明顯改善才保留，較慢';
+ $('autoSpeedNote').textContent = q ? '整個模型直接一次擬合，幾秒內完成' : '由簡入繁：先用簡單模型定厚度，再一次加一個振盪器，每一步要明顯改善才保留，較慢';
  document.querySelectorAll('#autoPanel .aq').forEach(e => e.hidden = !q);
  document.querySelectorAll('#autoPanel .af').forEach(e => e.hidden = q);
  if (q) {
