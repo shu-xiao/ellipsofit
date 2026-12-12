@@ -1569,7 +1569,7 @@ async function autoA(final = true) {
   model = top[0].m; renderLayers(); save();
   busy = false; setButtons();
   info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
-  await run('fit', {undo: start});
+  await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
   $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
  } catch(e) {
   info('Auto fit 失敗：' + (e.error || e.message || e));
@@ -1681,15 +1681,18 @@ $('autoInfo').addEventListener('click', async (e) => {
  await run('sim');
  if (note) note.innerHTML = `已套用「${esc(c.label)}」：右邊先顯示這個候選的結果${c.mse != null ? `（Auto fit 的 MSE ${fmt(c.mse)}）` : ''}。完整擬合在背景跑，跑完會自動更新…`;
  const before = lastRes;
- await run('fit', {undo: start});
+ await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
  if (note) note.innerHTML = lastRes && lastRes !== before && lastRes.kind === 'fit'
   ? `✓ 已套用「${esc(c.label)}」，完整擬合跑完並更新結果：MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}。結果已寫入手動模型，右邊是擬合曲線和參數。<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
   : `已套用「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
+const AUTO_MAX_ITER = 32;   // Auto fit：套用後的完整擬合最多 32 次迭代（手動「開始擬合」照擬合設定）
 function quickToLayer(L, c) {
- const thk = P(+(+c.thickness).toPrecision(6), !!c.fit_thickness, 0, 5000);
- if (typeof c.material_spec === 'string') return {kind:'lib', name: L.name, material: c.material_spec, thk: P(thk.v, true, 0, 5000)};
+ // 完整擬合的厚度上限和 Quick 一樣是 1000 nm（候選本身更厚時放寬到它的 2 倍，起點才不會超出範圍）
+ const tmax = Math.max(1000, 2 * (+c.thickness || 0));
+ const thk = P(+(+c.thickness).toPrecision(6), !!c.fit_thickness, 0, tmax);
+ if (typeof c.material_spec === 'string') return {kind:'lib', name: L.name, material: c.material_spec, thk: P(thk.v, true, 0, tmax)};
  const out = oscToLayer(L, c);
  out.thk = thk;
  out.e1 = P(+(+c.e1_offset).toPrecision(6), c.fit_e1 !== false, -20, 50);

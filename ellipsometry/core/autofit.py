@@ -77,10 +77,13 @@ def _with_film(cfg, idx, material, thickness, fit_thk, thk_bounds=(0.5, 5000.0))
     return c
 
 
+AUTOFIT_MAX_ITER = 32   # Auto fit 裡每一次擬合最多 32 次迭代
+
+
 def _fit(cfg, data, T, max_iter=40):
     c = copy.deepcopy(cfg)
     c.setdefault('fit', {})
-    c['fit'].update({'engine': 'wvase', 'max_iter': max_iter, 'target': 'both'})
+    c['fit'].update({'engine': 'wvase', 'max_iter': min(int(max_iter), AUTOFIT_MAX_ITER), 'target': 'both'})
     c['fit'].pop('global', None)
     # Auto fit 的篩選擬合只給 10–60 次迭代，λ0 = 1e-3（接近 Gauss-Newton）才收斂得到；
     # 上下界仍用 fraction-to-boundary，不會像舊版一步把厚度撞到 0。
