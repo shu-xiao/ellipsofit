@@ -169,7 +169,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <div class="af" id="autoNBox"><label for="autoN" id="autoNL">Lorentz 數</label><input type="number" id="autoN" value="3" min="1" max="5"></div>
   </div>
   <div class="row" style="margin-top:6px"><label for="autoBackThk">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:6em">
-   <label class="row"><input type="checkbox" id="autoBack"> 算背面反射（透明基板，而且有量穿透 T）</label></div>
+   <label class="row"><input type="checkbox" id="autoBack"> 穿透：考慮背面反射</label></div>
   <div id="globSlot"></div>
   <div style="margin-top:8px"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
   <p class="note" id="autoRange" style="margin:6px 0 0"></p>
@@ -195,7 +195,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <h2 class="advHead">進階功能</h2>
  <details class="panel adv" id="globBox" open>
   <summary>Global fit（多起點全域搜尋）</summary>
-  <p class="note">擬合容易卡在局部最小值時用：從多個起點各跑一次，留 MSE 最低的。<b>這裡只是設定，不會自己跑</b>：打開「Global fit 開」（Auto fit 模式在「算背面反射」下方，手動建模在「開始擬合」下方；或這裡方式選 Grid／Random）之後，按「開始擬合」（手動建模）或在 Auto fit 結果按「套用」接著做的完整擬合，才會先跑 Global fit。選「關閉」就是一般擬合。起點越多越久。</p>
+  <p class="note">擬合容易卡在局部最小值時用：從多個起點各跑一次，留 MSE 最低的。<b>這裡只是設定，不會自己跑</b>：打開「Global fit 開」（Auto fit 模式在「穿透：考慮背面反射」下方，手動建模在「開始擬合」下方；或這裡方式選 Grid／Random）之後，按「開始擬合」（手動建模）或在 Auto fit 結果按「套用」接著做的完整擬合，才會先跑 Global fit。選「關閉」就是一般擬合。起點越多越久。</p>
   <div class="grid2">
    <div><label for="glob">方式</label><select id="glob"><option value="off">關閉（Normal fit）</option><option value="grid">Grid：每個參數取幾個值排列組合</option><option value="random">Random：在上下限內隨機取起點</option></select></div>
    <div><label for="guess">每參數猜測數 / 起點數</label><input type="number" id="guess" value="3" min="1"></div>
@@ -1015,7 +1015,7 @@ async function copyText(t, what) {
 }
 
 // Global fit 狀態提示（設定在最下方「進階功能」）
-// 開關列 #globRow：Auto fit 模式放在「算背面反射」下方（#globSlot），手動建模放回「開始擬合」下方
+// 開關列 #globRow：Auto fit 模式放在「穿透：考慮背面反射」下方（#globSlot），手動建模放回「開始擬合」下方
 const globHome = $('globRow').nextElementSibling;
 function placeGlob(auto) {
  const r = $('globRow');

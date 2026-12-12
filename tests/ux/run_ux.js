@@ -218,7 +218,7 @@ const scenarios = {
       return {inAuto: !!g.closest('#autoPanel'), below: g.getBoundingClientRect().top >= r.getBoundingClientRect().bottom - 1, vis: !!g.offsetParent};
     }, ref);
     const pa = await globPos('autoBack');
-    check('S5.5', 'Auto fit 模式：Global fit 開關在「算背面反射」下方', pa.inAuto && pa.below && pa.vis, JSON.stringify(pa));
+    check('S5.5', 'Auto fit 模式：Global fit 開關在「穿透：考慮背面反射」下方', pa.inAuto && pa.below && pa.vis, JSON.stringify(pa));
     check('S5.6', 'Auto fit 模式：狀態說明只影響「套用」後的完整擬合', /套用/.test(await txt(p, '#globHint')), await txt(p, '#globHint'));
     await p.click('[data-mode=man]');
     const pm = await globPos('btnFit');
