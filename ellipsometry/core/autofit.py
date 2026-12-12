@@ -11,9 +11,10 @@ Auto fit 模式 B：照 WVASE 的標準流程逐步建立一層未知膜的模�
     5. 依殘差加振盪器：模型 ε2 與逐點 ε2 差最多的地方加一個 Gaussian，重擬；只有 MSE 降超過
        10% 且參數相關性不超過 0.98 才保留（避免過擬合）。
 
-kind='simple'（由簡入繁，給吸收膜，例如 NbTiN）：不用 Cauchy；e1 + Drude 定厚度，再依逐點 ε2
-殘差一次加一個 Lorentz（先放 Amp、再 Br、再 En，最後連厚度一起放），每一步要 MSE 降 ≥ 10%、
-ΔAIC < −10、相關性 < 0.98 才保留，否則停止。
+kind='simple'（由簡入繁，給吸收膜，例如 NbTiN）：不用 Cauchy；用 e1 + Drude + 2 Lorentz 掃描定厚度
+（只用 Drude 定厚度在沒有 T 時會掉進假解），在該厚度先擬 e1 + Drude，再依逐點 ε2 殘差一次加一個
+Lorentz（先放 Amp、再 Br、再 En，再固定厚度擬全部振盪器，最後連厚度一起放），每一步要 MSE 降 ≥ 10%、
+ΔAIC < −10、相關性 < 0.98 才保留（MSE 降 ≥ 50% 時相關高也保留，但標警告），否則停止。
 
 回傳數個候選模型（各自的 MSE、參數數、最大相關性），讓使用者挑。
 """
@@ -505,7 +506,7 @@ def _aic_r(r) -> float:
 
 
 def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
-                  min_gain=0.10, max_corr=0.98, daic_min=-10.0, opts=None):
+                  min_gain=0.10, max_corr=0.98, daic_min=-10.0, opts=None, big_gain=0.5):
     """由簡入繁（見本節說明）。回傳 {'candidates': [...], 'pbp': {...}, 'steps': [...]}"""
     say = progress or (lambda s: None)
     o = _full_opts(opts, 'simple')
@@ -515,34 +516,45 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     e1_0, base = 2.0, [{'type': 'drude', 'amp': 30.0, 'br': 0.5}]
     tag = '由簡入繁'
 
-    # 1. Drude 定厚度
+    # 1. 定厚度：用完整起始模型（e1 + Drude + 2 Lorentz）掃厚度起點。
+    #    只用 Drude 定厚度在沒有 T 時會掉進假解（例如 1.5 nm、ε 很大），後面每一步都救不回來。
+    full0 = drude_lorentz_start(2, float(E.min()), float(E.max()))
     trials = []
     grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
     ds, Ts = _subsample(data, T)
     for k, th in enumerate(grid):
-        say(f'{tag} 第 1 步（e1 + Drude）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
+        say(f'{tag} 第 1 步（完整模型定厚度）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), ds, Ts, max_iter=12)
+            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, full0), th, True), ds, Ts, max_iter=12)
             trials.append((r.mse, r))
         except Exception:
             continue
     if not trials:
         return {'candidates': [], 'pbp': {}, 'steps': []}
     trials.sort(key=lambda x: x[0])
-    cur = None
-    for rank, (_, r0) in enumerate(trials[:2]):
-        thk, e1, oscs = _read_back(r0, idx, e1_0, base)
+    best_thk = None
+    for rank, (_, r0) in enumerate(trials[:2]):     # 前 2 名用全部數據精修，取 MSE 低者
+        t0_, e10, o0 = _read_back(r0, idx, e1_0, full0)
         try:
-            r, thk, e1, oscs = _full_fit(cfg, idx, data, T, thk, e1, oscs, say, f'{tag} 第 1 步（起點 {rank+1}）')
+            say(f'{tag} 第 1 步：起點 {rank+1}（{t0_:.3g} nm）用全部數據精修')
+            rf = _fit(_with_film(cfg, idx, genosc_spec(e10, o0), t0_, True), data, T, max_iter=40)
         except Exception:
             continue
-        if cur is None or r.mse < cur[0].mse:
-            cur = (r, thk, e1, oscs)
-    if cur is None:
+        tf = rf.params.get(f'L{idx}__thickness', t0_)
+        if best_thk is None or rf.mse < best_thk[0]:
+            best_thk = (rf.mse, float(tf), rf, _read_back(rf, idx, e10, o0))
+    if best_thk is None:
         return {'candidates': [], 'pbp': {}, 'steps': []}
-    r, thk, e1, oscs = cur
+    thk = best_thk[1]
+    # 由簡入繁從 Drude 開始：厚度先固定在上面定的值，之後加 Lorentz 時才放開
+    try:
+        say(f'{tag} 第 1 步（e1 + Drude，厚度固定 {thk:.3g} nm）')
+        r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), thk, False), data, T, max_iter=40)
+    except Exception:
+        return {'candidates': [], 'pbp': {}, 'steps': []}
+    _, e1, oscs = _read_back(r, idx, e1_0, base)
     c0 = _candidate(f'第 1 步：e1 + Drude', r, thk, e1, oscs)
-    c0.update({'aic': _aic_r(r), 'step': 1, 'kept': True, 'note': '起點：吸收膜不用 Cauchy，直接用 Drude 定厚度'})
+    c0.update({'aic': _aic_r(r), 'step': 1, 'kept': True, 'note': '起點：吸收膜不用 Cauchy；厚度由 Drude + 2 Lorentz 掃描決定，這步只擬 e1 + Drude'})
     cands, steps = [c0], [c0]
 
     # 2. 逐點 ε（數據要的 ε2）
@@ -574,6 +586,10 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
                 say(f'{tag} {lab}：只放開新振盪器的 {name}')
                 rr, t2, e12, o2 = _step_fit(cfg, idx, data, T, t2, e12, o2,
                                             [f'oscillators[{j}].{q}' for q in free], False, 20)
+            # 先固定厚度把全部振盪器擬好，再放開厚度：直接全放開時厚度約束弱（厚的金屬膜、
+            # 沒有 T）會被振盪器帶走到別的極小（120 nm 跑到 500 nm）
+            say(f'{tag} {lab}：全部振盪器一起擬合（厚度固定）')
+            rr, t2, e12, o2 = _step_fit(cfg, idx, data, T, t2, e12, o2, all_free(e12, o2), False, 60)
             say(f'{tag} {lab}：全部參數（含厚度）一起擬合')
             rr, t2, e12, o2 = _step_fit(cfg, idx, data, T, t2, e12, o2, all_free(e12, o2), True, 60)
         except Exception as ex:
@@ -584,9 +600,14 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
         daic = c['aic'] - steps_kept_aic(steps)
         gain = 1.0 - rr.mse / max(r.mse, 1e-300)
         c['dAIC_step'] = daic
-        if gain >= min_gain and daic < daic_min and c['max_corr'] < max_corr:
+        big = gain >= big_gain and daic < daic_min      # MSE 大降：相關高也保留，只標警告
+        if (gain >= min_gain and daic < daic_min and c['max_corr'] < max_corr) or big:
             c['kept'] = True
             c['note'] = f'保留：MSE 降 {gain * 100:.0f}%，ΔAIC {daic:+.0f}'
+            if c['max_corr'] >= max_corr:
+                c['corr_warning'] = True
+                c['note'] += (f'；⚠️ 參數相關 {c["max_corr"]:.3f}（厚度和振幅分不開），'
+                              '建議加 T 或多角度數據')
             cands.append(c); steps.append(c)
             r, thk, e1, oscs = rr, t2, e12, o2
             if not refreshed and abs(thk - pbp_thk) > 0.1 * max(pbp_thk, 1.0):
@@ -634,6 +655,21 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     kept = [c for c in cands if c.get('kept')]
     rej = [c for c in cands if not c.get('kept')]
     out = kept[::-1] + rej
+    # 保險：定厚度用的完整模型（e1 + Drude + 2 Lorentz）若 AIC 明顯比由簡入繁的結果好，
+    # 表示逐步加振盪器沒走到（例如 Drude 不適用的膜）→ 列出來並改推薦它
+    _, _, rref, (tref, e1ref, oref) = best_thk
+    cref = _candidate('完整模型（定厚度用的 e1 + Drude + 2 Lorentz）', rref,
+                      tref if tref is not None else thk, e1ref, oref)
+    cref.update({'aic': _aic_r(rref), 'kept': False, 'reference': True})
+    a_rec = out[0]['aic'] if out and 'aic' in out[0] else float('inf')
+    if cref['aic'] < a_rec + daic_min:
+        cref['kept'] = True
+        cref['note'] = (f'由簡入繁停在 MSE {out[0]["mse"]:.3g}；完整模型 MSE {cref["mse"]:.3g}、'
+                        f'ΔAIC {cref["aic"] - a_rec:+.0f}，改推薦完整模型')
+        out = [cref] + out
+    else:
+        cref['note'] = '參考：定厚度用的完整模型，AIC 沒有比由簡入繁的結果好'
+        out = out + [cref]
     if out:
         out[0]['recommended'] = True
         a0 = min(c['aic'] for c in out if 'aic' in c)

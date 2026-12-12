@@ -366,7 +366,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <p><b>A 從過去紀錄找起點：</b>把目前模型、套用材料預設的版本、同樣膜層數和基板的過去擬合紀錄（最多 25 個）都算一次 MSE，取最好的 3 個各短擬合 8 次，再用最好的做完整擬合。</p>
   <p><b>B 逐步建模</b>，依「薄膜材料類別」：金屬走「由簡入繁」，絕緣體／透明走「介電」，半導體走「自動判斷振盪器」。</p>
   <ul>
-   <li><b>由簡入繁（金屬）：</b>① e1 + Drude 試 13 個厚度起點（3 到 450 nm），取最好的 2 個完整擬合；② 固定厚度求逐點 n,k，得到數據要的 ε2；③ 在 ε2 殘差最大的地方加一個 Lorentz，依序只放開新振盪器的 Amp → Amp、Br → Amp、Br、En，最後全部參數連厚度一起擬；MSE 降超過 10%、ΔAIC &lt; −10、參數相關 &lt; 0.98 才保留，否則停止，最多加到 3 個；厚度變很多時重算一次逐點 n,k；④ Drude 振幅被壓到 0 時試拿掉 Drude。</li>
+   <li><b>由簡入繁（金屬）：</b>① 用 e1 + Drude + 2 Lorentz 試 13 個厚度起點（3 到 450 nm），最好的 2 個用全部數據精修，定出厚度；在這個厚度先只擬 e1 + Drude；② 固定厚度求逐點 n,k，得到數據要的 ε2；③ 在 ε2 殘差最大的地方加一個 Lorentz，依序只放開新振盪器的 Amp → Amp、Br → Amp、Br、En，再固定厚度擬全部振盪器，最後全部參數連厚度一起擬；MSE 降超過 10%、ΔAIC &lt; −10、參數相關 &lt; 0.98 才保留（MSE 降超過 50% 時相關高也保留，但標警告），否則停止，最多加到 3 個；厚度變很多時重算一次逐點 n,k；④ Drude 振幅被壓到 0 時試拿掉 Drude。</li>
    <li><b>介電（絕緣體／透明）：</b>① 在長波長透明區用 Cauchy 試 12 個厚度起點（5 到 900 nm），留最多 3 個不同的厚度；② 各自求逐點 n,k；③ 在 ε2 峰上放 Lorentz（最多 3 個）加一個量測範圍外的 UV Lorentz，先對逐點 ε 擬合；④ 全部擬合，留最好的厚度；⑤ 在殘差最大處試加 Gaussian，最多 2 次。</li>
    <li><b>自動判斷振盪器（半導體）：</b>介電和「Drude + UV Lorentz」兩條都跑，一起比較。後者同介電，但第 ① 步用 Drude + UV Lorentz 試 9 個厚度起點（3 到 100 nm），不用 Cauchy。</li>
   </ul>
@@ -1633,7 +1633,7 @@ let autoSpeed = 'Q';
 const autoModeNow = () => autoSpeed === 'Q' ? 'Q' : 'AB';   // Full：從過去紀錄找起點 + 逐步建模，一起比較
 // Full 模式依材料類別選逐步建模的流程（和 Quick 用同一個選單）
 const FULL_KIND = {metal: 'simple', semiconductor: 'auto', insulator: 'dielectric'};
-const FULL_NOTE = {metal: '由簡入繁：Drude 起始定厚度，一次加一個 Lorentz，每一步要明顯改善才保留',
+const FULL_NOTE = {metal: '由簡入繁：完整模型掃描定厚度，再從 Drude 開始一次加一個 Lorentz，每一步要明顯改善才保留',
  semiconductor: '自動判斷：介電和金屬兩條路都試，依逐點 ε 自動放振盪器', insulator: '介電：Cauchy 定厚度，再依逐點 ε 放振盪器'};
 const QUICK_NOTE = {metal: 'Drude + 2 Lorentz', semiconductor: 'Tauc-Lorentz + UV pole', insulator: 'ε∞ + UV pole'};
 document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { autoSpeed = b.dataset.speed; syncAutoMode(); });
