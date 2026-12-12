@@ -124,7 +124,7 @@ BASE_URL=http://127.0.0.1:8811/ node tests/ux/run_ux.js
 7. 有一個分頁能畫量測資料換算的 ⟨ε₁⟩、⟨ε₂⟩（pseudo ε）。
 8. 〔人工〕擬合中，每次迭代都顯示 MSE，按 Esc 可以停止。
 9. 〔人工〕振盪器有 Active 勾選；取消勾選後，它不參與擬合。
-10. 〔人工〕Full 模式預設「由簡入繁」：e1 + Drude 定厚度（吸收膜不用 Cauchy 起點）→ 一次加一個 Lorentz（先放 Amp、再 Br、再 En），每一步都列出 ΔAIC 和保留或拒絕；建議的候選不是紅燈。
+10. 〔人工〕Full 模式預設「由簡入繁」：完整模型（Drude + 2 Lorentz）掃描定厚度，再從 e1 + Drude 開始（吸收膜不用 Cauchy 起點）→ 一次加一個 Lorentz（先放 Amp、再 Br、再 En），每一步都列出 ΔAIC 和保留或拒絕；建議的候選不是紅燈。
 11. 〔人工〕改一個參數後，主圖在 300 ms 內重畫。
 12. 頁面保留 WVASE 用語，括號附英文：Uniqueness、Point-by-point、Range Select、MSE。
 13. 〔人工〕同一份資料和 WVASE 並排比對：MSE 相差 <5%，厚度相差 <0.5 nm。
