@@ -191,11 +191,11 @@ const scenarios = {
       const before = await sig();
       await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await p.mouse.down();
       await p.mouse.move(bb.x + 60, bb.y - 30, { steps: 5 }); await p.mouse.up(); await p.waitForTimeout(1500);
-      // 主圖在拖曳分頁時是隱藏的：使用者會切回 Ψ/Δ 分頁看，這裡也一樣
-      await p.click('[data-t=pd]'); await p.waitForTimeout(800);
+      // 主圖在拖曳分頁時是隱藏的：使用者會切回 Ψ 分頁看，這裡也一樣
+      await p.click('[data-t=psi]'); await p.waitForTimeout(800);
       check('S4.4', '還沒擬合前拖曳也會更新 Ψ/Δ 預覽（主圖曲線有變）', before !== await sig());
     }
-    await p.click('[data-t=pd]');
+    await p.click('[data-t=psi]');
     const thk = await p.$('input[data-p="layers.1.thk"][data-f="v"]');
     if (thk) { await thk.fill('0'); await thk.dispatchEvent('change'); }
     check('S4.5', '手動模式「開始擬合」可按，或停用時有說明', !(await p.isDisabled('#btnFit')) || (await p.isVisible('#autoWhy')));
@@ -285,7 +285,8 @@ const scenarios = {
     const p = await open(b);
     await waitPy(p);
     await p.click('#demo'); await p.waitForTimeout(1500);
-    // S8.1 Δ 用 WVASE 慣例顯示：主圖「Δ 70° 量測」等於 demo_R.dat 第 4 欄
+    // S8.1 Δ 用 WVASE 慣例顯示：Δ 分頁的「Δ 70° 量測」等於 demo_R.dat 第 4 欄
+    await p.click('[data-t=del]'); await p.waitForTimeout(800);
     const file = fs.readFileSync(path.join(ROOT, 'webapp', 'demo_R.dat'), 'utf8').split('\n').map(l => l.trim().split(/\s+/).map(Number)).filter(r => r.length >= 4 && r[1] === 70 && !isNaN(r[3]));
     const tr = await p.evaluate(() => { const g = document.getElementById('plot'); const t = g && g.data && g.data.find(t => /Δ/.test(t.name) && /70/.test(t.name) && /量測|Exp/.test(t.name)); return t ? [Array.from(t.x), Array.from(t.y)] : null; });
     let maxDiff = NaN;
@@ -302,6 +303,7 @@ const scenarios = {
     // S8.7 量測 ⟨ε⟩ 圖
     const tabs = await p.$$eval('[data-t]', a => a.map(x => x.textContent));
     check('S8.7', '有畫量測 ⟨ε⟩（pseudo ε）的分頁', tabs.some(t => /⟨ε|pseudo|偽/.test(t)), tabs.join('/'));
+    check('S8.16', 'Ψ 和 Δ 是兩個分頁', tabs.some(t => t.trim() === 'Ψ') && tabs.some(t => t.trim() === 'Δ'), tabs.join('/'));
     // S8.12 WVASE 用語
     const body = await p.evaluate(() => document.body.innerText);
     const terms = ['Uniqueness', 'Point-by-point|Pt_by_Pt', 'Range', 'MSE'];

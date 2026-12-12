@@ -306,7 +306,8 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <div class="note" id="enzInfo" style="margin:-4px 0 10px"></div>
  <div class="row" style="justify-content:space-between;align-items:flex-end">
  <div class="tabs" role="tablist" style="flex:1 1 auto;margin-bottom:0">
-  <button role="tab" aria-selected="true" data-t="pd">Ψ / Δ</button>
+  <button role="tab" aria-selected="true" data-t="psi">Ψ</button>
+  <button role="tab" aria-selected="false" data-t="del">Δ</button>
   <button role="tab" aria-selected="false" data-t="res">殘差</button>
   <button role="tab" aria-selected="false" data-t="T">T</button>
   <button role="tab" aria-selected="false" data-t="nk">n, k</button>
@@ -382,7 +383,7 @@ let pyWait = null, pyWaitRes = null, pyWaitRej = null;
 const pending = {};
 let uploaded = {R:null, T:null, mats:[]};
 let msList = [], multiRes = null, genOut = null;
-let tab = 'pd';
+let tab = 'psi';
 
 function load(k){ try { return JSON.parse(localStorage.getItem(k)); } catch(e) { return null; } }
 function save(){ try { localStorage.setItem('ef_model', JSON.stringify(model)); } catch(e) {} if (typeof syncGlobHint === 'function' && $('glob')) syncGlobHint(); }
@@ -839,7 +840,7 @@ let enz = [];   // [{name, nm, eV, inRange, dir}]
 const enzIn = () => enz.filter(z => z.inRange);
 // 擬合範圍外的資料畫灰底（WVASE Range Select）
 function rangeShapes() {
- if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'pd' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
+ if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'psi' && tab !== 'del' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
  const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
  const a = num($('wmin').value, lo), b = num($('wmax').value, hi), out = [];
  const X = (w) => xUnit === 'eV' ? HC / w : w;
@@ -899,20 +900,24 @@ function draw() {
  $('empty').hidden = true; $('plot').hidden = false;
  const tr = [], wl = toX(d.wavelength);
  const col = (M, j) => M.map(r => r[j]);
- if (tab === 'pd' || tab === 'res') {
+ if (tab === 'psi' || tab === 'del') {
+  // Ψ、Δ 各一個分頁，各自一條 y 軸（量測虛線、擬合實線）
+  const isPsi = tab === 'psi', meas = isPsi ? d.psi_meas : d.delta_meas, fit = isPsi ? d.psi_fit : d.delta_fit, f = isPsi ? (v => v) : dW, sym = isPsi ? 'Ψ' : 'Δ';
   d.angles.forEach((a, j) => {
-   const c = C[j % C.length], cd = CD[j % CD.length], cf = CF[j % CF.length];
-   if (tab === 'pd') {
-    tr.push({x:wl, y:col(d.psi_meas,j), name:`Ψ ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
-    tr.push({x:wl, y:col(d.delta_meas,j).map(dW), name:`Δ ${a}° 量測`, yaxis:'y2', mode:'lines', line:{color:cd, width:1.8, dash:'dashdot'}});
-    if (d.psi_fit) { tr.push({x:wl, y:col(d.psi_fit,j), name:`Ψ ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
-     tr.push({x:wl, y:col(d.delta_fit,j).map(dW), name:`Δ ${a}° 擬合`, yaxis:'y2', mode:'lines', line:{color:cf, width:2, dash:'dot'}}); }
-   } else if (d.psi_fit) {
+   const cd = CD[j % CD.length], cf = CF[j % CF.length];
+   tr.push({x:wl, y:col(meas,j).map(f), name:`${sym} ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
+   if (fit) tr.push({x:wl, y:col(fit,j).map(f), name:`${sym} ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
+  });
+  plotReact('plot', tr, layout({yaxis:{title: isPsi ? 'Ψ (°)' : 'Δ (°，WVASE 慣例)', gridcolor:css('--line')}}), {responsive:true, displaylogo:false});
+ } else if (tab === 'res') {
+  d.angles.forEach((a, j) => {
+   const c = C[j % C.length];
+   if (d.psi_fit) {
     tr.push({x:wl, y:col(d.psi_fit,j).map((v,i)=>v-d.psi_meas[i][j]), name:`ΔΨ ${a}°`, mode:'lines', line:{color:c}});
     tr.push({x:wl, y:col(d.delta_fit,j).map((v,i)=>((d.delta_meas[i][j]-v+540)%360)-180), name:`ΔΔ ${a}°`, yaxis:'y2', mode:'lines', line:{color:c, dash:'dot'}});
    }
   });
-  plotReact('plot', tr, layout({yaxis:{title: tab==='pd'?'Ψ (°)':'Ψ 殘差 (°)', gridcolor:css('--line')}, yaxis2:{title: tab==='pd'?'Δ (°，WVASE 慣例)':'Δ 殘差 (°)', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
+  plotReact('plot', tr, layout({yaxis:{title:'Ψ 殘差 (°)', gridcolor:css('--line')}, yaxis2:{title:'Δ 殘差 (°)', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
  } else if (tab === 'T') {
   if (d.T_meas) tr.push({x:wl, y:d.T_meas, name:'T 量測', mode:'lines', line:{color:CD[0], width:1.8, dash:'dash'}});
   if (d.T_fit) tr.push({x:wl, y:d.T_fit, name:'T 擬合', mode:'lines', line:{color:CF[0], width:2}});
@@ -1182,7 +1187,7 @@ async function plotImage(t) {
 async function reportHtml() {
  const r = lastRes, e = (s) => esc(s == null ? '' : s);
  const imgs = [];
- for (const [t, title] of [['pd', 'Ψ / Δ'], ['res', '殘差'], ['T', 'T'], ['nk', 'n, k'], ['e12', 'ε₁, ε₂']]) { if (t === 'T' && !r.T_fit) continue; const src = await plotImage(t); if (src) imgs.push(`<h3>${title}</h3><img src="${src}" alt="${title}">`); }
+ for (const [t, title] of [['psi', 'Ψ'], ['del', 'Δ'], ['res', '殘差'], ['T', 'T'], ['nk', 'n, k'], ['e12', 'ε₁, ε₂']]) { if (t === 'T' && !r.T_fit) continue; const src = await plotImage(t); if (src) imgs.push(`<h3>${title}</h3><img src="${src}" alt="${title}">`); }
  const layers = model.layers.map((L, i) => `<tr><td>${i === 0 ? '環境' : i === model.layers.length - 1 ? '基板' : '膜'}</td><td>${e(L.name || L.material || L.kind)}</td><td>${L.thk ? e(L.thk.v) + ' nm' : ''}</td></tr>`).join('');
  const params = r.vary.map(n => { const p = plRes[n]; return `<tr><td>${e(pname(n))}</td><td class="n">${e(fmt(r.params[n]))}</td><td class="n">${r.fom90[n] != null ? '± ' + e(fmt(r.fom90[n])) : '—'}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
  const cn = r.corr_names || [];
