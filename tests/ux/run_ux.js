@@ -230,7 +230,10 @@ const scenarios = {
     check('S5.7', '手動建模：Global fit 開關回到「開始擬合」下方', !pm.inAuto && pm.below && pm.vis, JSON.stringify(pm));
     const state = [await txt(p, '#globHint'), await p.isVisible('#globHint')];
     check('S5.1', '擬合按鈕附近看得到 Global fit 目前狀態', state[1] && /關閉|開啟|Grid|Random|WVASE|DE/.test(state[0]), state[0]);
-    check('S5.2', 'Global fit 選單不在收合區內（看得到）', await p.isVisible('#glob'));
+    // 進階功能預設收合；按狀態旁的「設定」會展開並看得到 Global fit 選單
+    const advClosed = !(await p.evaluate(() => document.getElementById('advAll').open));
+    await p.click('#globGo'); await p.waitForTimeout(400);
+    check('S5.2', '進階功能預設收合；按「設定」會展開並看得到 Global fit 選單', advClosed && await p.isVisible('#glob'), `預設收合=${advClosed}`);
     await p.selectOption('#glob', { index: 1 }); await p.waitForTimeout(300);
     const state2 = await txt(p, '#globHint');
     check('S5.3', '改選單後狀態文字跟著變', state2 && state2 !== state[0], `${state[0]} → ${state2}`);
@@ -245,7 +248,7 @@ const scenarios = {
     await waitPy(p);
     await p.click('#demo'); await p.waitForTimeout(1000);
     await p.click('[data-mode=man]'); await p.click('#btnFit'); await waitFit(p);
-    for (const id of ['plBox', 'tsBox', 'hpBox', 'pbpBox', 'repBox']) await p.evaluate(i => { const e = document.getElementById(i); if (e) e.open = true; }, id);
+    for (const id of ['advAll', 'plBox', 'tsBox', 'hpBox', 'pbpBox', 'repBox']) await p.evaluate(i => { const e = document.getElementById(i); if (e) e.open = true; }, id);
     for (const [btn, info, name] of [['#btnPl', '#plInfo', 'Profile likelihood'], ['#btnTs', '#tsInfo', '厚度掃描'], ['#btnPbp', '#pbpInfo', '逐點 + KK'], ['#btnHp', '#hpInfo', 'Hampel 尖刺']]) {
       if (!(await p.$(btn))) { check('S6', name + ' 按鈕存在', false); continue; }
       const t0 = Date.now(); await p.click(btn);

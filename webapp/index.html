@@ -95,6 +95,8 @@ body.m-auto .manual,body.m-man .autoonly{display:none!important}
 #autoInfo td:has(>button[data-cand])+td+td,#autoInfo tr:not(:has(td:nth-child(9))) td:has(>button[data-cand])+td{min-width:9em}
 .mini{height:260px;margin-top:6px}
 .advHead{margin:22px 0 6px;font-size:16px;color:var(--mute);border-top:1px solid var(--line);padding-top:14px}
+.advAll>summary{list-style:none;cursor:pointer;font-weight:600}.advAll>summary::-webkit-details-marker{display:none}
+.advAll>summary::before{content:'>';display:inline-block;width:1em;margin-right:6px;transition:transform .15s}.advAll[open]>summary::before{transform:rotate(90deg)}
 button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 #autoPanel .grid2>div[hidden]{display:none}
 </style>
@@ -192,7 +194,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <textarea id="modelText" hidden aria-label="模型 JSON"></textarea>
   <div id="autoInfo" class="note autoonly"></div>
  </section>
- <h2 class="advHead">進階功能</h2>
+ <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
  <details class="panel adv" id="globBox" open>
   <summary>Global fit（多起點全域搜尋）</summary>
   <p class="note">擬合容易卡在局部最小值時用：從多個起點各跑一次，留 MSE 最低的。<b>這裡只是設定，不會自己跑</b>：打開「Global fit 開」（Auto fit 模式在「穿透：考慮背面反射」下方，手動建模在「開始擬合」下方；或這裡方式選 Grid／Random）之後，按「開始擬合」（手動建模）或在 Auto fit 結果按「套用」接著做的完整擬合，才會先跑 Global fit。選「關閉」就是一般擬合。起點越多越久。</p>
@@ -298,6 +300,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div id="presetList"></div>
   <h3 style="font-size:15px;margin:12px 0 4px">最近的擬合紀錄</h3>
   <div id="recList" class="scroll"></div>
+ </details>
  </details>
 </aside>
 <div class="out">
@@ -1019,6 +1022,9 @@ async function copyText(t, what) {
  catch(e) { const ta = $('modelText'); ta.hidden = false; ta.value = t; ta.select(); setStatus(`無法自動複製，請從文字框複製${what}`); }
 }
 
+// 進階功能整個收在可收合的框，記住上次展開或收合
+try { $('advAll').open = localStorage.getItem('ef_advOpen') === '1'; } catch(e) {}
+$('advAll').addEventListener('toggle', () => { try { localStorage.setItem('ef_advOpen', $('advAll').open ? '1' : '0'); } catch(e) {} });
 // Global fit 狀態提示（設定在最下方「進階功能」）
 // 開關列 #globRow：Auto fit 模式放在「穿透：考慮背面反射」下方（#globSlot），手動建模放回「開始擬合」下方
 const globHome = $('globRow').nextElementSibling;
@@ -1046,7 +1052,7 @@ function syncGlobHint() {
  $('globHint').innerHTML = (document.body.classList.contains('m-auto')
    ? (g === 'off' ? '關閉：套用結果後的完整擬合只從目前數值出發' : `套用結果後的完整擬合會先跑 ${what}`)
    : (g === 'off' ? '關閉：擬合只從目前數值出發（一般擬合）' : `下一次擬合會先跑 ${what}`)) + `　<a href="#globBox" id="globGo">設定</a>`;
- $('globGo').onclick = (e) => { e.preventDefault(); $('globBox').open = true; $('globBox').scrollIntoView({behavior: 'smooth', block: 'center'}); };
+ $('globGo').onclick = (e) => { e.preventDefault(); $('advAll').open = true; $('globBox').open = true; $('globBox').scrollIntoView({behavior: 'smooth', block: 'center'}); };
 }
 // 開關：打開時用目前方式；原本關閉就套建議值
 $('globOn').onchange = () => {
@@ -1858,7 +1864,7 @@ $('genMs').onclick = async () => {
  genN++;
  try {
   await addSample({name: `模擬${genN}.dat`, bytes: genBytes(genOut.R_text)}, genOut.T_text ? {name: `模擬${genN}_T.dat`, bytes: genBytes(genOut.T_text)} : null);
-  $('msBox').open = true; setStatus('已加入多樣品清單');
+  $('advAll').open = $('msBox').open = true; setStatus('已加入多樣品清單');
  } catch(e) { setStatus('加入失敗：' + (e.error || e)); }
 };
 $('genDlR').onclick = () => genOut && download('generated_R.txt', genOut.R_text);
