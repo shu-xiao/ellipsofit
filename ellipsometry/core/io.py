@@ -242,7 +242,7 @@ def _read_transmission_wvase_real(path: Path) -> TransmissionData:
         raise ValueError(f'找不到數據於 {path}')
 
     # 預期欄位：nm AOI T σ_T  → 取 col 0=nm, 2=T, 3=σ_T（AOI=0 忽略）
-    wavelength = arr[:, 0]
+    wavelength = to_nm(arr[:, 0], wvase_unit(_header_lines(path)))
     if arr.shape[1] >= 4:
         T = arr[:, 2]
         sigma_T = arr[:, 3]
@@ -452,6 +452,73 @@ def _read_wvase_long(path: Path) -> EllipsometryData:
     )
 
 
+
+# =============================================================================
+# WVASE .dat 的單位行（第 4 行，通常是 nm；也可能是 eV、Å、µm、cm⁻¹）
+# =============================================================================
+
+_HC_UNIT = 1239.841984
+_UNIT_TO_NM = {
+    'nm': lambda x: x,
+    'a': lambda x: x / 10.0, 'å': lambda x: x / 10.0, 'angstrom': lambda x: x / 10.0,
+    'angstroms': lambda x: x / 10.0, 'ang': lambda x: x / 10.0,
+    'um': lambda x: x * 1000.0, 'µm': lambda x: x * 1000.0, 'μm': lambda x: x * 1000.0,
+    'micron': lambda x: x * 1000.0, 'microns': lambda x: x * 1000.0,
+    'ev': lambda x: _HC_UNIT / x,
+    'cm-1': lambda x: 1e7 / x, '1/cm': lambda x: 1e7 / x, 'cm^-1': lambda x: 1e7 / x,
+    'cm⁻¹': lambda x: 1e7 / x, 'wavenumber': lambda x: 1e7 / x, 'wavenumbers': lambda x: 1e7 / x,
+}
+_FILE_TAGS = {'r', 't', 'rt', 'e', 'dpole', 'pt', 'st'}
+
+
+def wvase_unit(header_lines) -> str:
+    """從 WVASE .dat 的檔頭（資料行之前的那幾行）找單位行，回傳正規化後的單位
+
+    單位行是只有一個字、不含 [ ] 的那一行（'r'、't' 這類檔頭標記除外）。
+    找不到就當 nm（舊檔沒有單位行）；有單位行但不認得就丟錯，不要悄悄當成 nm。
+    """
+    for line in header_lines:
+        t = line.strip()
+        if not t or '[' in t or len(t.split()) != 1:
+            continue
+        u = t.lower()
+        if u in _FILE_TAGS:
+            continue
+        if u in _UNIT_TO_NM:
+            return u
+        raise ValueError(f'不認得的單位行「{t}」：可用 nm、eV、Å（A）、µm（um）、cm-1')
+    return 'nm'
+
+
+def to_nm(x, unit: str):
+    """單位行的數值 → nm"""
+    x = np.asarray(x, dtype=float)
+    if unit != 'nm' and np.any(x <= 0):
+        raise ValueError(f'單位是 {unit} 時，第一欄不能有 0 或負值')
+    return _UNIT_TO_NM[unit](x)
+
+
+def _header_lines(path: Path, max_lines: int = 20) -> list:
+    """資料行之前的檔頭（遇到第一個數字開頭或 E/dpolE/pT 資料行就停）"""
+    out = []
+    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+        for _ in range(max_lines):
+            line = f.readline()
+            if not line:
+                break
+            parts = line.split()
+            if not parts:
+                continue
+            first = parts[0]
+            if len(parts) >= 3 and first.lower() in ('e', 'dpole', 'pt', 'st', 't'):
+                break
+            try:
+                float(first)
+                break
+            except ValueError:
+                out.append(line)
+    return out
+
 # =============================================================================
 # 內部：WVASE 真實格式（VASEmethod[...] header + AOI 為欄位）
 # =============================================================================
@@ -509,9 +576,14 @@ def _read_wvase_real(path: Path) -> EllipsometryData:
     if not rows:
         raise ValueError(f'找不到任何數據行於 {path}')
 
-    arr = np.array(rows)
+    arr = np.array([r[:min(len(x) for x in rows)] for r in rows])
     if arr.shape[1] < 4:
         raise ValueError(f'欄位 < 4（需 nm AOI Psi Delta）: shape={arr.shape}')
+    unit = wvase_unit(_header_lines(path))
+    if unit != 'nm':
+        arr[:, 0] = to_nm(arr[:, 0], unit)
+        for v in dpol_rows:
+            v[0] = float(to_nm(v[0], unit))
 
     # 依 AOI 分組
     wl_all = arr[:, 0]
@@ -688,12 +760,40 @@ _DEL_NAME = re.compile(r'(?<!mo)del|Δ|δ', re.IGNORECASE)   # model 不算
 _ANGLE_TOKEN = re.compile(r'(?<![\d.])(\d{2}(?:\.\d+)?)(?![\d.]|\s*(?:nm|um|µm|mm|s|min|h|k|K|C|°C|%))')
 
 
-def classify_psi_delta(name: str) -> Optional[str]:
-    """從檔名判斷是 Ψ 還是 Δ 檔；都不像就回 None"""
+_PSI_HEAD = re.compile(r'(?<![a-z])(psi|ψ)(?![a-z])|Ψ', re.IGNORECASE)
+_DEL_HEAD = re.compile(r'(?<![a-z])(del|delta|δ)(?![a-z])|Δ', re.IGNORECASE)
+SPLIT_HEADER_HINT = ('檔名沒有 psi／del 時，檔案開頭要有一行 header 標明這是哪一種，'
+                     '例如「nm  Psi_70」或「nm  Delta_70」（也可以用 % 或 # 開頭）')
+
+
+def header_text(text: str, max_lines: int = 20) -> str:
+    """資料開始前的文字行（去掉開頭的 % / #），用來看 header 標示"""
+    out = []
+    for line in text.splitlines()[:max_lines]:
+        s = line.strip().lstrip('%#').strip()
+        if not s:
+            continue
+        first = re.split(r'[\s,;]+', s.strip(',; '))[0]
+        try:
+            float(first)
+            if not line.strip().startswith(('%', '#')):
+                break
+        except ValueError:
+            out.append(s)
+    return '\n'.join(out)
+
+
+def classify_psi_delta(name: str, text: Optional[str] = None) -> Optional[str]:
+    """判斷是 Ψ 還是 Δ 檔：先看檔名；檔名看不出來就看 header（需要 text）。都不像就回 None"""
     stem = Path(name).stem
     p, d = bool(_PSI_NAME.search(stem)), bool(_DEL_NAME.search(stem))
     if p != d:
         return 'psi' if p else 'delta'
+    if text is not None and not (p and d):
+        h = header_text(text)
+        hp, hd = bool(_PSI_HEAD.search(h)), bool(_DEL_HEAD.search(h))
+        if hp != hd:
+            return 'psi' if hp else 'delta'
     return None   # 都沒有，或兩個都有（合在一個檔）
 
 
@@ -818,13 +918,18 @@ def read_psi_delta(psi_files, delta_files, angles=None, wvase_delta: bool = True
 def read_reflection_files(files, angles=None, wvase_delta: bool = True) -> EllipsometryData:
     """一或多個反射檔：一個就照舊讀；多個就用檔名分 Ψ／Δ 後合併"""
     files = list(files)
-    if len(files) == 1 and classify_psi_delta(str(files[0])) is None:
+    def text_of(f):
+        try:
+            return Path(f).read_text(encoding='utf-8', errors='ignore')
+        except Exception:
+            return None
+    if len(files) == 1 and classify_psi_delta(str(files[0]), text_of(files[0])) is None:
         return read_reflection(files[0])
     groups = {'psi': [], 'delta': []}
     for f in files:
-        kind = classify_psi_delta(str(f))
+        kind = classify_psi_delta(str(f), text_of(f))
         if kind is None:
-            raise ValueError(f'{Path(f).name}：檔名看不出是 Ψ 還是 Δ（檔名要含 psi 或 del）')
+            raise ValueError(f'{Path(f).name}：檔名和 header 都看不出是 Ψ 還是 Δ。{SPLIT_HEADER_HINT}')
         groups[kind].append(f)
     return read_psi_delta(groups['psi'], groups['delta'], angles=angles, wvase_delta=wvase_delta)
 

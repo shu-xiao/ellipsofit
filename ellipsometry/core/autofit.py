@@ -11,6 +11,10 @@ Auto fit 模式 B：照 WVASE 的標準流程逐步建立一層未知膜的模�
     5. 依殘差加振盪器：模型 ε2 與逐點 ε2 差最多的地方加一個 Gaussian，重擬；只有 MSE 降超過
        10% 且參數相關性不超過 0.98 才保留（避免過擬合）。
 
+kind='simple'（由簡入繁，給吸收膜，例如 NbTiN）：不用 Cauchy；e1 + Drude 定厚度，再依逐點 ε2
+殘差一次加一個 Lorentz（先放 Amp、再 Br、再 En，最後連厚度一起放），每一步要 MSE 降 ≥ 10%、
+ΔAIC < −10、相關性 < 0.98 才保留，否則停止。
+
 回傳數個候選模型（各自的 MSE、參數數、最大相關性），讓使用者挑。
 """
 from __future__ import annotations
@@ -367,11 +371,228 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
     return {'candidates': cands, 'pbp': pbp}
 
 
+# ---------------------------------------------------------------------------
+# 由簡入繁（WVASE 手冊 Vol3 p40–46、p55）：Drude 起始，逐一加 Lorentz
+# ---------------------------------------------------------------------------
+#
+#   吸收膜（例如 NbTiN）沒有透明區，不能先用 Cauchy 定厚度，所以起點是 e1 offset + Drude：
+#     1. 厚度 grid：e1 + Drude + 厚度一起短擬合，取最好的兩個起點完整擬合。
+#     2. 固定厚度求逐點 n,k，得到「數據要的」ε2。
+#     3. 在 ε2 殘差（逐點 − 模型）最深的地方加一個 Lorentz；殘差最大值在高能端邊緣時放在量測範圍外。
+#        依序只放開新振盪器的 Amp → Amp、Br → Amp、Br、En，最後全部參數（含厚度）一起擬。
+#     4. MSE 降超過 10%、ΔAIC < −10、參數相關 < 0.98 才保留，否則停止（記成「未採用」）。
+#     5. 最後 Drude 振幅若被壓到 0（膜其實沒有自由載子），試拿掉 Drude。
+#   每一步都回傳成候選，附 ΔAIC（和上一步比）與保留／未採用。
+
+def _partial_spec(e1, oscs, free):
+    """genosc spec，但只放開 free 裡列的路徑（例如 ['oscillators[2].amp']）"""
+    spec = genosc_spec(e1, oscs, fit=True)
+    spec['fit'] = [p for p in spec['fit'] if p in free]
+    spec['bounds'] = {p: b for p, b in spec['bounds'].items() if p in free}
+    return spec
+
+
+def _clip_rep(e1, oscs, rel=1e-4):
+    """參數離邊界內縮一點，避免從邊界起跳（fraction-to-boundary 在邊界上走不動）"""
+    o2 = [dict(o) for o in oscs]
+    for o in o2:
+        for k in OSC_KEYS[o['type']]:
+            lo, hi = OSC_BOUNDS[k]
+            m = rel * (hi - lo)
+            o[k] = float(np.clip(o[k], lo + m, hi - m))
+    return float(np.clip(e1, -20.0 + 7e-3, 50.0 - 7e-3)), o2
+
+
+def _residual_lorentz(E, eps_pbp, e1, oscs):
+    """在 ε2 殘差最深的地方放一個 Lorentz；回傳 (osc, 殘差峰高, 位置說明)"""
+    s = np.argsort(E)
+    Es, e2 = E[s], np.imag(eps_pbp)[s]
+    m2 = np.imag(_eps_of(e1, oscs, Es))
+    k = min(5, max(1, Es.size // 20))
+    diff = np.convolve(e2 - m2, np.ones(k) / k, mode='same')
+    j = int(np.argmax(diff))
+    top = float(diff[j])
+    dE = float(np.mean(np.diff(Es))) if Es.size > 1 else 0.1
+    try:
+        w = float(peak_widths(diff, [j], rel_height=0.5)[0][0]) * dE
+    except Exception:
+        w = 1.0
+    if j >= int(0.95 * (Es.size - 1)):
+        # 殘差一路升到高能端：吸收峰在量測範圍外
+        return ({'type': 'lorentz', 'amp': float(max(top, 0.5)), 'en': float(Es[-1] + 1.0),
+                 'br': float(np.clip(max(w, 1.5), 0.3, 6.0))}, top, f'範圍外 {Es[-1] + 1.0:.2f} eV')
+    return ({'type': 'lorentz', 'amp': float(max(top, 0.1)), 'en': float(Es[j]),
+             'br': float(np.clip(w, 0.15, 5.0))}, top, f'{Es[j]:.2f} eV')
+
+
+def _step_fit(cfg, idx, data, T, thk, e1, oscs, free, fit_thk, max_iter):
+    e1c, oc = _clip_rep(e1, oscs)
+    r = _fit(_with_film(cfg, idx, _partial_spec(e1c, oc, free), thk, fit_thk), data, T, max_iter=max_iter)
+    t2, e12, o2 = _read_back(r, idx, e1c, oc)
+    return r, (t2 if t2 is not None else thk), e12, o2
+
+
+def _aic_r(r) -> float:
+    n, k = max(int(r.n_data), 1), int(r.n_param)
+    chi2 = float(r.chi_square) if np.isfinite(r.chi_square) and r.chi_square > 0 else \
+        float(r.mse) ** 2 * max(n - k, 1)
+    return float(n * np.log(max(chi2, 1e-300) / n) + 2 * k)
+
+
+def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
+                  min_gain=0.10, max_corr=0.98, daic_min=-10.0):
+    """由簡入繁（見本節說明）。回傳 {'candidates': [...], 'pbp': {...}, 'steps': [...]}"""
+    say = progress or (lambda s: None)
+    idx = film_index
+    E = HC / data.wavelength
+    all_free = lambda e1, oscs: genosc_spec(e1, oscs)['fit']   # noqa: E731
+    e1_0, base = 2.0, [{'type': 'drude', 'amp': 30.0, 'br': 0.5}]
+    tag = '由簡入繁'
+
+    # 1. Drude 定厚度
+    trials = []
+    grid = [3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450]
+    for k, th in enumerate(grid):
+        say(f'{tag} 第 1 步（e1 + Drude）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
+        try:
+            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), data, T, max_iter=12)
+            trials.append((r.mse, r))
+        except Exception:
+            continue
+    if not trials:
+        return {'candidates': [], 'pbp': {}, 'steps': []}
+    trials.sort(key=lambda x: x[0])
+    cur = None
+    for rank, (_, r0) in enumerate(trials[:2]):
+        thk, e1, oscs = _read_back(r0, idx, e1_0, base)
+        try:
+            r, thk, e1, oscs = _full_fit(cfg, idx, data, T, thk, e1, oscs, say, f'{tag} 第 1 步（起點 {rank+1}）')
+        except Exception:
+            continue
+        if cur is None or r.mse < cur[0].mse:
+            cur = (r, thk, e1, oscs)
+    if cur is None:
+        return {'candidates': [], 'pbp': {}, 'steps': []}
+    r, thk, e1, oscs = cur
+    c0 = _candidate(f'第 1 步：e1 + Drude', r, thk, e1, oscs)
+    c0.update({'aic': _aic_r(r), 'step': 1, 'kept': True, 'note': '起點：吸收膜不用 Cauchy，直接用 Drude 定厚度'})
+    cands, steps = [c0], [c0]
+
+    # 2. 逐點 ε（數據要的 ε2）
+    def pbp_at(thk_, e1_, oscs_):
+        n, k, ok = point_by_point(cfg, idx, data, T, thk_, lambda w: _nk_from_rep(e1_, oscs_, w),
+                                  lambda s: say(f'{tag}：{s}'))
+        return n, k, ok
+    n, k, ok = pbp_at(thk, e1, oscs)
+    pbp_thk, refreshed = thk, False
+    if ok.sum() < 5:
+        return {'candidates': cands, 'pbp': {}, 'steps': steps}
+    eps = (n[ok] + 1j * k[ok]) ** 2
+    pbp = {'simple': {'wavelength': data.wavelength[ok], 'n': n[ok], 'k': k[ok], 'thickness': thk}}
+
+    # 3. 逐一加 Lorentz
+    for step in range(max_lorentz):
+        new, top, where = _residual_lorentz(E[ok], eps, e1, oscs)
+        nL = sum(o['type'] == 'lorentz' for o in oscs) + 1
+        if top < 0.02 * max(float(np.nanmax(np.imag(eps))), 0.1):
+            steps.append({'label': f'第 {step + 2} 步：不用再加', 'note': f'ε2 殘差最大只剩 {top:.3g}，停止',
+                          'step': step + 2, 'kept': False})
+            break
+        trial = [dict(o) for o in oscs] + [new]
+        j = len(trial) - 1
+        lab = f'第 {step + 2} 步：+ Lorentz #{nL}（{where}）'
+        try:
+            t2, e12, o2 = thk, e1, trial
+            for free, name in ((['amp'], 'Amp'), (['amp', 'br'], 'Amp、Br'), (['amp', 'br', 'en'], 'Amp、Br、En')):
+                say(f'{tag} {lab}：只放開新振盪器的 {name}')
+                rr, t2, e12, o2 = _step_fit(cfg, idx, data, T, t2, e12, o2,
+                                            [f'oscillators[{j}].{q}' for q in free], False, 20)
+            say(f'{tag} {lab}：全部參數（含厚度）一起擬合')
+            rr, t2, e12, o2 = _step_fit(cfg, idx, data, T, t2, e12, o2, all_free(e12, o2), True, 60)
+        except Exception as ex:
+            say(f'{tag} {lab}：擬合失敗 {ex}')
+            break
+        c = _candidate(lab, rr, t2, e12, o2)
+        c.update({'aic': _aic_r(rr), 'step': step + 2})
+        daic = c['aic'] - steps_kept_aic(steps)
+        gain = 1.0 - rr.mse / max(r.mse, 1e-300)
+        c['dAIC_step'] = daic
+        if gain >= min_gain and daic < daic_min and c['max_corr'] < max_corr:
+            c['kept'] = True
+            c['note'] = f'保留：MSE 降 {gain * 100:.0f}%，ΔAIC {daic:+.0f}'
+            cands.append(c); steps.append(c)
+            r, thk, e1, oscs = rr, t2, e12, o2
+            if not refreshed and abs(thk - pbp_thk) > 0.1 * max(pbp_thk, 1.0):
+                # 厚度變很多：用新厚度重算一次逐點 ε（只重算一次，避免太慢）
+                say(f'{tag}：厚度從 {pbp_thk:.1f} 變成 {thk:.1f} nm，重算逐點 n,k')
+                n2, k2, ok2 = pbp_at(thk, e1, oscs)
+                if ok2.sum() >= 5:
+                    n, k, ok = n2, k2, ok2
+                    eps = (n[ok] + 1j * k[ok]) ** 2
+                    pbp['simple'] = {'wavelength': data.wavelength[ok], 'n': n[ok], 'k': k[ok], 'thickness': thk}
+                    pbp_thk = thk
+                refreshed = True
+        else:
+            why = []
+            if gain < min_gain:
+                why.append(f'MSE 只降 {gain * 100:.0f}%（要 ≥ {min_gain * 100:.0f}%）')
+            if daic >= daic_min:
+                why.append(f'ΔAIC {daic:+.0f}（要 < {daic_min:.0f}）')
+            if c['max_corr'] >= max_corr:
+                why.append(f'參數相關 {c["max_corr"]:.3f}')
+            c['kept'], c['rejected'] = False, True
+            c['note'] = '未採用：' + '、'.join(why)
+            cands.append(c); steps.append(c)
+            break
+
+    # 4. Drude 振幅被壓到 0 → 拿掉 Drude 試試
+    dr = [jj for jj, o in enumerate(oscs) if o['type'] == 'drude']
+    if dr and len(oscs) > 1 and oscs[dr[0]]['amp'] <= 1e-3 * OSC_BOUNDS['amp'][1]:
+        o3 = [o for jj, o in enumerate(oscs) if jj not in dr]
+        try:
+            say(f'{tag}：Drude 振幅接近 0，試拿掉 Drude')
+            r3, t3, e13, o3 = _step_fit(cfg, idx, data, T, thk, e1, o3, all_free(e1, o3), True, 60)
+            c = _candidate('拿掉 Drude（振幅已接近 0）', r3, t3, e13, o3)
+            c.update({'aic': _aic_r(r3), 'step': len(steps) + 1, 'dAIC_step': _aic_r(r3) - steps_kept_aic(steps)})
+            if r3.mse <= 1.05 * r.mse:
+                c['kept'], c['note'] = True, f'保留：少 2 個參數，MSE {r3.mse:.3g}（原 {r.mse:.3g}）'
+            else:
+                c['kept'], c['rejected'] = False, True
+                c['note'] = f'未採用：MSE 變成 {r3.mse:.3g}（原 {r.mse:.3g}）'
+            cands.append(c); steps.append(c)
+        except Exception:
+            pass
+
+    # 排序：最後一個保留的（建議）排第一，其他保留的往前回溯，未採用的放最後
+    kept = [c for c in cands if c.get('kept')]
+    rej = [c for c in cands if not c.get('kept')]
+    out = kept[::-1] + rej
+    if out:
+        out[0]['recommended'] = True
+        a0 = min(c['aic'] for c in out if 'aic' in c)
+        for c in out:
+            if 'aic' in c:
+                c['dAIC'] = c['aic'] - a0
+    return {'candidates': out, 'pbp': pbp,
+            'steps': [{'label': c['label'], 'note': c.get('note', ''), 'kept': bool(c.get('kept')),
+                       'mse': c.get('mse'), 'dAIC_step': c.get('dAIC_step')} for c in steps]}
+
+
+def steps_kept_aic(steps) -> float:
+    """最後一個保留步驟的 AIC"""
+    for c in reversed(steps):
+        if c.get('kept') and 'aic' in c:
+            return c['aic']
+    return float('inf')
+
+
 def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionData] = None,
                    film_index: int = 1, kind: str = 'drude_lorentz',
                    progress: Optional[Callable[[str], None]] = None, max_extra: int = 2,
                    n_lorentz: int = 2) -> dict:
     say = progress or (lambda s: None)
+    if kind == 'simple':
+        return staged_simple(cfg, data, T, film_index, max_lorentz=max(1, int(n_lorentz)), progress=progress)
     if kind == 'drude_lorentz':
         return staged_drude_lorentz(cfg, data, T, film_index, n_lorentz, progress)
     branches = ['dielectric', 'metal'] if kind == 'auto' else [kind]
@@ -442,7 +663,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
 #   1. 基板：反射量測預設不透明（不算背面反射）；有穿透數據才保留非相干背面。
 #   2. 定厚度：在厚度猜測值 ÷2～×2 取幾個起點（不知道厚度就 1 nm～2 µm），
 #      用該類材料的固定少參數模型各做短擬合。
-#   3. 完整擬合：最好的起點先固定厚度擬色散，再全部放開。
+#   3. 完整擬合：最好的起點整個模型（厚度 + 色散）直接一起擬合，不分步。
 #   4. 變體比較：e1 offset 放開／固定為 1、厚度放開／固定在猜測值、加或不加 UV pole，
 #      以 AIC 排序。
 #   5. 燈號：ε2 < 0、參數撞邊界、參數相關、厚度偏離猜測、多重解 → 綠／黃／紅。
@@ -613,8 +834,11 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
                   thickness_guess: Optional[float] = None, egap: Optional[float] = None,
                   library_material: Optional[str] = None,
                   substrate_opaque: Optional[bool] = None, variants: bool = True,
-                  progress: Optional[Callable[[str], None]] = None) -> dict:
+                  progress: Optional[Callable[[str], None]] = None, direct: bool = True) -> dict:
     """Quick auto fit（見本節開頭說明）
+
+    direct=True（預設）：每個厚度起點都是整個模型一起擬合，最好的起點再整個模型直接擬合一次，
+    中間不先固定厚度擬色散（不「由簡入繁」；由簡入繁在 staged_autofit(kind='simple')）。
 
     Parameters
     ----------
@@ -695,10 +919,11 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     # ---- 2. 完整擬合（最好的起點）----
     _, th0, r0 = trials[0]
     thk, rep = _quick_read_back(r0, idx, rep0)
-    say(f'{name}：固定厚度擬合色散')
-    r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30)
-    _, rep = _quick_read_back(r1, idx, rep)
-    say(f'{name}：全部參數一起擬合')
+    if not direct:
+        say(f'{name}：固定厚度擬合色散')
+        r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30)
+        _, rep = _quick_read_back(r1, idx, rep)
+    say(f'{name}：整個模型（厚度 + 全部振盪器）直接一起擬合')
     rbest = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, True, thk_bounds), data, T, 60)
     thk_b, rep_b = _quick_read_back(rbest, idx, rep)
 

@@ -44,7 +44,7 @@ button.sm{min-height:32px;padding:4px 9px;font-size:13px}
 .file input{font-size:14px;max-width:100%}
 .layer{background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}
 .layer .hd{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
-.layer .hd b{font-family:"Space Grotesk",sans-serif;font-size:15px;flex:0 0 auto;white-space:nowrap}
+.layer .hd b{font-family:"Space Grotesk",sans-serif;font-size:15px;flex:0 0 auto;white-space:nowrap;min-width:2em}
 .layer .hd input[type=text]{flex:1 1 5em;min-width:5em}.layer .hd select{flex:1 1 9em;min-width:0}.layer .hd button{flex:0 0 auto}
 .prm{display:grid;grid-template-columns:5.2em minmax(0,1fr) 22px minmax(0,.8fr) minmax(0,.8fr);gap:5px;align-items:center;margin:4px 0}
 .prm span{font-size:13px}.prm input[type=number]{padding:6px 4px;font-size:15px}
@@ -85,7 +85,7 @@ textarea{width:100%;min-height:120px;background:var(--field);border:1px solid va
 body.m-auto .manual,body.m-man .autoonly{display:none!important}
 #autoInfo button{white-space:nowrap}
 .cand{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:#fff}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
-.cand-hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.cand-hd b{font-size:14px}.cand .tag{font-size:11px;background:var(--zone);border-radius:4px;padding:1px 6px}
+.cand-hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.cand-hd b{font-size:14px}.cand .tag,#autoInfo td .tag{font-size:11px;background:var(--zone);border-radius:4px;padding:1px 6px}
 .cand-st{font-size:13px;margin-top:4px}.cand-why{font-size:12px;color:var(--mute);margin-top:2px}
 #applyNote:not(:empty){background:var(--zone);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px}#autoInfo td{vertical-align:middle}
 .epsLegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:13px}.epsLegend span{display:inline-flex;align-items:center;gap:5px}
@@ -120,7 +120,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <label class="row"><input type="checkbox" id="splitWv" checked> Δ 是 WVASE 慣例（從 VASE 匯出的檔通常是）</label>
    <button id="splitApply" class="ghost">用這些設定重讀</button>
   </div>
-  <p class="note" style="margin:4px 0 0">分開的檔不用 header，檔名要含 psi 或 del（例如 S1_psi_70.dat、S1_del_70.dat）；角度寫在檔名、表頭，或填在上面。</p>
+  <p class="note" style="margin:4px 0 0" title="檔名沒有 psi／del 的話，檔案第一行要寫 header（例如 nm  Psi_70、nm  Delta_70）。角度寫在檔名（例如 S1_psi_70.dat）、表頭，或選完後填">Ψ、Δ 分開存：檔名含 psi／del，兩個一起選。</p>
   <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片（Claude 讀圖）</h3>
@@ -165,12 +165,13 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <div class="aq" id="autoEgBox"><label for="autoEg">大約帶隙 eV</label><input type="number" step="any" id="autoEg" placeholder="可留空"></div>
    <div class="aq" id="autoLibBox"><label for="autoLib">材料庫 ε（超薄膜用，可留空）</label><input type="text" id="autoLib" list="autoLibList"><datalist id="autoLibList"></datalist></div>
    <div class="af"><label for="autoMode">徹底模式的方式</label><select id="autoMode"><option value="AB">兩種都跑，一起比較</option><option value="A">從過去紀錄找起點</option><option value="B">逐步建模（WVASE 流程）</option></select></div>
-   <div class="af" id="autoKindBox"><label for="autoKind">膜的類型</label><select id="autoKind"><option value="drude_lorentz">Drude + Lorentz（預設）</option><option value="auto">自動判斷振盪器</option><option value="dielectric">介電（透明）</option><option value="metal">金屬</option></select></div>
-   <div class="af" id="autoNBox"><label for="autoN">Lorentz 數</label><input type="number" id="autoN" value="2" min="1" max="5"></div>
+   <div class="af" id="autoKindBox"><label for="autoKind">膜的類型</label><select id="autoKind"><option value="simple">由簡入繁：Drude 起始，逐一加 Lorentz（吸收膜，預設）</option><option value="drude_lorentz">Drude + Lorentz（固定數目）</option><option value="auto">自動判斷振盪器</option><option value="dielectric">介電（透明）</option><option value="metal">金屬</option></select></div>
+   <div class="af" id="autoNBox"><label for="autoN" id="autoNL">Lorentz 數</label><input type="number" id="autoN" value="3" min="1" max="5"></div>
   </div>
   <div class="row" style="margin-top:8px"><label for="autoBackThk">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:6em">
    <label class="row"><input type="checkbox" id="autoBack"> 算背面反射（透明基板，而且有量穿透 T）</label></div>
   <div style="margin-top:12px"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
+  <p class="note" id="autoRange" style="margin:6px 0 0"></p>
  </section>
  <section class="panel" style="border:0">
   <div class="row">
@@ -211,14 +212,14 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div id="plInfo" class="note"></div><div id="plPlot" class="mini" hidden></div>
  </details>
  <details class="panel adv" id="pbpBox">
-  <summary>逐點 n,k ＋ KK 檢查</summary>
+  <summary>逐點 n,k（Point-by-point）＋ KK 檢查</summary>
   <p class="note">厚度和其他層固定在目前值，每個波長各自解 n,k（不靠色散模型），再檢查 ε₁ 能不能由 ε₂ 經 Kramers–Kronig 算出（範圍外的吸收用 ε∞、UV pole、IR pole 吸收）。不一致通常表示厚度錯、逐點解跳支，或模型漏了吸收峰。</p>
   <div class="grid2"><div><label for="pbpLayer">膜層</label><select id="pbpLayer"></select></div></div>
   <div class="row" style="margin-top:8px"><button class="sm" id="btnPbp" disabled>逐點擬合並檢查</button></div>
   <div id="pbpInfo" class="note"></div><div id="pbpPlot" class="mini" hidden></div><div id="pbpKK" class="mini" hidden></div>
  </details>
  <details class="panel adv" id="tsBox">
-  <summary>厚度掃描（MSE 地圖）</summary>
+  <summary>厚度掃描（MSE 地圖，Uniqueness）</summary>
   <p class="note">厚度固定在每個值、其他參數重擬，畫 MSE 對厚度。厚膜的干涉會讓 MSE 有好幾個谷，用來確認目前的解是不是最深的那個。</p>
   <div class="grid2">
    <div><label for="tsLayer">膜層</label><select id="tsLayer"></select></div>
@@ -255,7 +256,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <div><label for="wmin">波長下限 nm</label><input type="number" id="wmin" value="300"></div>
    <div><label for="wmax">波長上限 nm</label><input type="number" id="wmax" value="2000"></div>
   </div>
-  <p class="note">資料超出這個範圍的部分不參與擬合。</p>
+  <p class="note">載入資料時自動設成資料的範圍（WVASE 預設也是全部資料）。超出這個範圍的部分不參與擬合，在圖上是灰底。</p>
  </details>
  <details class="panel adv manual" id="msBox">
   <summary>多樣品擬合（共用光學常數）</summary>
@@ -309,6 +310,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <button role="tab" aria-selected="false" data-t="T">T</button>
   <button role="tab" aria-selected="false" data-t="nk">n, k</button>
   <button role="tab" aria-selected="false" data-t="e12">ε₁, ε₂</button>
+  <button role="tab" aria-selected="false" data-t="pe" title="由量測 Ψ、Δ 直接換算的 pseudo ε（把樣品當成單一半無限介質）">⟨ε⟩ 量測</button>
   <button role="tab" aria-selected="false" data-t="eps" title="在 ε₁、ε₂ 圖上直接拖曳振盪器，手動調整模型">拖曳調振盪器</button>
  </div>
  <span class="seg" role="radiogroup" aria-label="橫軸單位" style="margin-bottom:4px"><button type="button" class="sm" role="radio" data-xu="nm">波長 nm</button><button type="button" class="sm" role="radio" data-xu="eV">能量 eV</button></span>
@@ -414,7 +416,7 @@ function startWorker() {
   if (m.type === 'status') { stage = m.text; $('prog').style.width = (m.step*25)+'%'; }
   else if (m.type === 'ready') { afterReady(); }
   else if (m.type === 'fatal') pyFail('Python 載入失敗：' + m.error);
-  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
+  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (progEl) progEl.textContent = '計算中… ' + t; else if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
   else if (pending[m.id]) { const {res, rej} = pending[m.id]; delete pending[m.id]; m.type === 'error' ? rej(m) : res(m.data); }
  };
 }
@@ -476,6 +478,8 @@ function setButtons(){
 }
 
 // ---------- 資料 ----------
+// 內部（tmm）用 Δ_tmm = arg(−rp/rs)；畫圖和匯出一律換回 WVASE 慣例 Δ_WVASE = 180° − Δ_tmm（0–360°），和 WVASE .dat 一樣
+const dW = (v) => (v == null || !isFinite(v)) ? v : ((180 - v) % 360 + 360) % 360;
 async function readFile(file) { return {name:file.name, bytes: await file.arrayBuffer()}; }
 async function setReflection(f) {
  setStatus('讀取資料…');
@@ -483,7 +487,7 @@ async function setReflection(f) {
  try {
   try {
    const dec = (b) => new TextDecoder().decode(b);
-   jsData.R = f.split ? EFCore.parsePsiDelta(f.split.map((x) => ({name: x.name, text: dec(x.bytes)})), {angles: f.opts.angles, wvaseDelta: f.opts.wvase_delta})
+   jsData.R = f.split ? EFCore.parsePsiDelta(f.split.map((x) => ({name: x.name, text: dec(x.bytes), kind: x.kind})), {angles: f.opts.angles, wvaseDelta: f.opts.wvase_delta})
                       : EFCore.parseReflection(dec(f.bytes));
    dataInfo = {wavelength: jsData.R.wavelength, angles: jsData.R.angles, psi: jsData.R.psi, delta: jsData.R.delta, depol: jsData.R.depol};
    uploaded.R = f;
@@ -499,19 +503,33 @@ async function setReflection(f) {
   const wl = dataInfo.wavelength;
   $('angleBox').innerHTML = dataInfo.angles.map((a,i)=>`<label class="row"><input type="checkbox" class="ang" data-a="${a}" checked> ${esc(a)}°</label>`).join('');
   $('dataInfo').textContent = `${f.name}：${wl.length} 個波長（${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm），角度 ${dataInfo.angles.join('°, ')}°` + (dataInfo.depol ? '，含 %Depol' : '');
+  rangeFromData();
   setStatus('資料已載入'); lastRes = null; enz = []; showEnz(); drawData();
- } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = `<span class="err">${esc(e.error||e)}</span>`; }
+ } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = readErrorHtml(f, e); }
  setButtons();
+}
+// 讀檔錯誤：白話說明＋怎麼修，原始訊息收在下面（去掉 Python 例外名稱和暫存路徑）
+function readErrorHtml(f, e) {
+ const raw = String(e && (e.error || e.message) || e).replace(/^\w+(Error|Exception):\s*/, '').replace(/\/upload\/[^\s,，)）]*/g, (m) => m.split('/').pop());
+ const name = f && f.name || '這個檔';
+ let why;
+ if (f && f.split) why = `Ψ、Δ 分開的檔讀不起來：${esc(raw)}`;
+ else if (/header|Psi_xx|欄|數據行|column/i.test(raw))
+  why = `讀不懂「${esc(name)}」的格式。可以用的格式：<br>・WVASE 匯出的 .dat（Ψ、Δ 在同一個檔），直接選這個檔；<br>・Ψ、Δ 分開存的兩個檔：<b>檔名要含 psi 或 del</b>（例如 S1_psi_70.dat、S1_del_70.dat），<b>或檔案第一行寫 header</b>（例如 nm  Psi_70），兩個一起選；角度寫在檔名、表頭，或選完後填。`;
+ else why = `讀不懂「${esc(name)}」：${esc(raw)}`;
+ return `<span class="err">${why}</span><details style="margin-top:4px"><summary class="note" style="margin:0">原始訊息</summary><span class="note">${esc(raw)}</span></details>`;
 }
 // Ψ、Δ 分開的檔：依檔名分類累積，兩種都有才合併
 let splitBuf = {psi: [], delta: []};
 $('fR').onchange = async (e) => {
  const fs = [...e.target.files]; if (!fs.length) return;
  const files = await Promise.all(fs.map(readFile));
- const kinds = files.map((f) => EFCore.classifyPsiDelta(f.name));
+ // 先看檔名，檔名沒有 psi／del 就看 header 標示（不猜）
+ const kinds = files.map((f) => EFCore.classifyPsiDelta(f.name, new TextDecoder().decode(f.bytes.slice(0, 4096))));
+ files.forEach((f, i) => { f.kind = kinds[i]; });
  if (files.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; return setReflection(files[0]); }
  const bad = files.filter((f, i) => !kinds[i]);
- if (bad.length) { $('dataInfo').innerHTML = `<span class="err">${esc(bad.map((f) => f.name).join('、'))}：檔名看不出是 Ψ 還是 Δ（檔名要含 psi 或 del）。Ψ、Δ 合在一個檔的話一次只選那一個檔。</span>`; return; }
+ if (bad.length) { $('dataInfo').innerHTML = `<span class="err">${esc(bad.map((f) => f.name).join('、'))}：檔名和 header 都看不出是 Ψ 還是 Δ。${esc(EFCore.SPLIT_HEADER_HINT)}。Ψ、Δ 合在一個檔的話一次只選那一個檔。</span>`; return; }
  for (const k of ['psi', 'delta']) { const sel = files.filter((f, i) => kinds[i] === k); if (sel.length) splitBuf[k] = sel; }
  e.target.value = '';
  setReflectionSplit();
@@ -529,7 +547,7 @@ async function setReflectionSplit() {
   $('dataInfo').textContent = `已選 ${splitBuf.psi.length ? 'Ψ' : 'Δ'} 檔，再選 ${splitBuf.psi.length ? 'Δ' : 'Ψ'} 檔（可以一次選多個）`; return;
  }
  const o = splitOpts();
- const f = {name: all.map((x) => x.name).join(' + '), split: all.map((x) => ({...x, kind: EFCore.classifyPsiDelta(x.name)})), opts: o};
+ const f = {name: all.map((x) => x.name).join(' + '), split: all.map((x) => ({...x, kind: x.kind || EFCore.classifyPsiDelta(x.name, new TextDecoder().decode(x.bytes.slice(0, 4096)))})), opts: o};
  await setReflection(f);
 }
 // Python 端：上傳每個檔再合併
@@ -616,7 +634,7 @@ function renderLayers() {
    body += prmRow('UV pole En', 'uvE', L.uvE, `layers.${i}.uvE`) + prmRow('UV pole Amp', 'uvA', L.uvA, `layers.${i}.uvA`);
    body += prmRow('IR pole Amp', 'irA', L.irA, `layers.${i}.irA`);
    body += L.osc.map((o, j) => `<div class="osc"><div class="row"><select data-p="layers.${i}.osc.${j}.type" data-f="otype" aria-label="振盪器類型">${Object.keys(OSC).map(t=>`<option ${t===o.type?'selected':''}>${t}</option>`).join('')}</select>
-     <button class="sm danger" data-act="delosc" data-i="${i}" data-j="${j}">刪除</button></div>
+     ${styleSel(o, `layers.${i}.osc.${j}.style`)}<button class="sm danger" data-act="delosc" data-i="${i}" data-j="${j}">刪除</button></div>
      ${OSC[o.type].map(k => prmRow(k, k, o[k], `layers.${i}.osc.${j}.${k}`)).join('')}</div>`).join('');
    body += `<button class="sm" data-act="addosc" data-i="${i}" style="margin-top:6px">＋ 振盪器</button>`;
   }
@@ -632,6 +650,16 @@ function renderLayers() {
  $('mo').innerHTML = head + prmRow('厚度不均 %', 'thkuni', mo.thkuni, 'mo.thkuni') +
   `<div style="margin-top:6px"><label for="back">背面光束數（0 = WVASE 預設，inf = 全部；只對有限厚度基板）</label><input type="text" id="back" value="${esc(mo.back)}" data-p="mo.back" data-f="raw"></div>`;
  try { syncAutoSub(); } catch(e) {}   // Auto 面板的基板／厚度跟著模型走（否則勾背面反射會用面板上的舊值覆寫模型）
+}
+// WVASE GenOsc 振幅 style（手冊 Vol2 8-9、8-10）：照抄 WVASE 的 Amp/En/Br 時要選同一個 style，ε 才一致
+const STYLE_OSC = {lorentz: 'Lor', gaussian: 'Gau', harmonic: 'Har', tolo: 'ToLo'};
+const STYLE_DESC = {0: 'Amp = ε₂ 峰高', 1: 'Amp/Br = ε₂ 峰高', 2: 'Amp·En/Br = ε₂ 峰高', 5: '同 .0，En/Br 用 cm⁻¹', 6: '同 .1，用 cm⁻¹', 7: '同 .2，En/Br 用 cm⁻¹'};
+function styleSel(o, path) {
+ const pre = STYLE_OSC[o.type]; if (!pre) return '';
+ const def = o.type === 'lorentz' || o.type === 'harmonic' ? 2 : 0, cur = o.style == null || o.style === '' ? '' : String(o.style);
+ return `<select data-p="${path}" data-f="ostyle" aria-label="WVASE style" title="WVASE GenOsc style：照抄 WVASE 的數值時要選一樣的 style" style="width:auto">` +
+  `<option value="" ${cur === '' ? 'selected' : ''}>${pre}.${def}（預設 style）</option>` +
+  [0, 1, 2, 5, 6, 7].map((k) => `<option value="${k}" ${cur === String(k) ? 'selected' : ''}>${pre}.${k}：${STYLE_DESC[k]}</option>`).join('') + '</select>';
 }
 function getRef(path) { const ks = path.split('.'); let o = model; for (const k of ks) o = o[k]; return o; }
 function setRef(path, val) { const ks = path.split('.'); let o = model; for (const k of ks.slice(0,-1)) o = o[k]; o[ks[ks.length-1]] = val; }
@@ -650,6 +678,7 @@ document.querySelector('aside').addEventListener('change', (e) => {
  const t = e.target, path = t.dataset.p, f = t.dataset.f; if (!path) return;
  if (f === 'kind') { newKind(getRef(path.replace(/\.kind$/, '')), t.value); renderLayers(); }
  else if (f === 'otype') { const ks = path.split('.'); const L = model.layers[+ks[1]]; L.osc[+ks[3]] = newOsc(t.value); renderLayers(); }
+ else if (f === 'ostyle') setRef(path, t.value === '' ? null : +t.value);
  else if (f === 'raw') { setRef(path, t.value); if (/\.name$/.test(path)) autoPreset(getRef(path.replace(/\.name$/, ''))); }
  else { const p = getRef(path); p[f] = f === 'fit' ? t.checked : (t.value === '' ? '' : +t.value); }
  save(); if (tab === 'eps') { epsLayers(); refreshEps(); }
@@ -660,7 +689,7 @@ let liveT = null;
 function livePreview() {
  clearTimeout(liveT);
  liveT = setTimeout(() => {
-  if (busy || !ready || !jsData.R || !lastRes || multiRes) return;
+  if (busy || !ready || !jsData.R || multiRes) return;   // 還沒擬合過也即時畫模型曲線
   try {
    const r = EFCore.simulate(buildConfig().job, jsData.R, jsData.T);
    r.kind = 'sim'; lastRes = r; showResult();
@@ -698,7 +727,7 @@ function buildConfig(m) {
    out.material = {model:'cauchy', params:{A:num(L.A.v,1.5), B:num(L.B.v,0), C:num(L.C.v,0)}, fit, bounds:bnd};
    reg('A', L.A, 1, 10); reg('B', L.B); reg('C', L.C);
   } else {
-   const oscs = L.osc.map(o => { const r = {type:o.type}; for (const k of OSC[o.type]) r[k] = num(o[k].v, 0); return r; });
+   const oscs = L.osc.map(o => { const r = {type:o.type}; for (const k of OSC[o.type]) r[k] = num(o[k].v, 0); if (o.style != null && o.style !== '') r.style = +o.style; return r; });
    const poles = {};
    if (num(L.uvA.v,0) !== 0 || L.uvA.fit) poles.uv = {position:num(L.uvE.v,10), magnitude:num(L.uvA.v,0)};
    if (num(L.irA.v,0) !== 0 || L.irA.fit) poles.ir = {position:0, magnitude:num(L.irA.v,0)};
@@ -788,7 +817,7 @@ function layout(extra) {
  const ink = css('--ink') || '#000', line = css('--line') || '#ccc';
  return Object.assign({margin:{l:56,r:16,t:20,b:44}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)',
   font:{family:'Inter, sans-serif', color:ink, size:13}, legend:{orientation:'h', y:1.08},
-  xaxis:{title: xUnit === 'eV' ? '光子能量 (eV)' : '波長 (nm)', gridcolor:line, zeroline:false}, yaxis:{gridcolor:line, zeroline:false}, shapes: enzShapes(), annotations: enzNotes()}, extra);
+  xaxis:{title: xUnit === 'eV' ? '光子能量 (eV)' : '波長 (nm)', gridcolor:line, zeroline:false}, yaxis:{gridcolor:line, zeroline:false}, shapes: enzShapes().concat(rangeShapes()), annotations: enzNotes()}, extra);
 }
 const plotReact = (...a) => {
  if (window.Plotly) return Plotly.react(...a);
@@ -807,6 +836,32 @@ document.querySelectorAll('[data-xu]').forEach(b => b.onclick = () => { xUnit = 
 syncXUnit();
 let enz = [];   // [{name, nm, eV, inRange, dir}]
 const enzIn = () => enz.filter(z => z.inRange);
+// 擬合範圍外的資料畫灰底（WVASE Range Select）
+function rangeShapes() {
+ if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'pd' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
+ const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
+ const a = num($('wmin').value, lo), b = num($('wmax').value, hi), out = [];
+ const X = (w) => xUnit === 'eV' ? HC / w : w;
+ const box = (w0, w1) => ({type:'rect', xref:'x', yref:'paper', x0:X(w0), x1:X(w1), y0:0, y1:1, fillcolor:'rgba(128,128,128,0.18)', line:{width:0}, layer:'below'});
+ if (a > lo) out.push(box(lo, Math.min(a, hi)));
+ if (b < hi) out.push(box(Math.max(b, lo), hi));
+ return out;
+}
+// 擬合範圍跟著資料（WVASE 預設用全部資料）；Auto 面板顯示目前生效的範圍
+function rangeFromData() {
+ if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length) return;
+ const wl = dataInfo.wavelength;
+ $('wmin').value = Math.floor(Math.min(...wl) * 100) / 100; $('wmax').value = Math.ceil(Math.max(...wl) * 100) / 100;
+ showRange();
+}
+function showRange() {
+ const el = $('autoRange'); if (!el) return;
+ if (!dataInfo || !dataInfo.wavelength) { el.textContent = ''; return; }
+ const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
+ const n = wl.filter((w) => w >= a && w <= b).length;
+ el.textContent = `擬合範圍（Range Select）：${+a.toFixed(1)}–${+b.toFixed(1)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍：手動建模 → 進階「環境介質、入射角、波長範圍」。';
+}
+['wmin', 'wmax'].forEach((id) => $(id).addEventListener('change', () => { showRange(); drawData(); }));
 function enzShapes() { return enzIn().map(z => ({type:'line', xref:'x', yref:'paper', x0: xUnit === 'eV' ? z.eV : z.nm, x1: xUnit === 'eV' ? z.eV : z.nm, y0:0, y1:1, line:{color:'#c92a2a', width:1.5, dash:'dash'}})); }
 function enzNotes() { return enzIn().map(z => ({xref:'x', yref:'paper', x: xUnit === 'eV' ? z.eV : z.nm, y:1, yanchor:'bottom', showarrow:false, font:{size:11, color:'#c92a2a'}, text:`ENZ ${z.nm.toFixed(0)} nm`})); }
 // 用模型算每層膜 ε₁(E)，在 0.3–8 eV 找 ε₁ = 0 的點（量測範圍外的是模型外插）
@@ -848,15 +903,15 @@ function draw() {
    const c = C[j % C.length], cd = CD[j % CD.length], cf = CF[j % CF.length];
    if (tab === 'pd') {
     tr.push({x:wl, y:col(d.psi_meas,j), name:`Ψ ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
-    tr.push({x:wl, y:col(d.delta_meas,j), name:`Δ ${a}° 量測`, yaxis:'y2', mode:'lines', line:{color:cd, width:1.8, dash:'dashdot'}});
+    tr.push({x:wl, y:col(d.delta_meas,j).map(dW), name:`Δ ${a}° 量測`, yaxis:'y2', mode:'lines', line:{color:cd, width:1.8, dash:'dashdot'}});
     if (d.psi_fit) { tr.push({x:wl, y:col(d.psi_fit,j), name:`Ψ ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
-     tr.push({x:wl, y:col(d.delta_fit,j), name:`Δ ${a}° 擬合`, yaxis:'y2', mode:'lines', line:{color:cf, width:2, dash:'dot'}}); }
+     tr.push({x:wl, y:col(d.delta_fit,j).map(dW), name:`Δ ${a}° 擬合`, yaxis:'y2', mode:'lines', line:{color:cf, width:2, dash:'dot'}}); }
    } else if (d.psi_fit) {
     tr.push({x:wl, y:col(d.psi_fit,j).map((v,i)=>v-d.psi_meas[i][j]), name:`ΔΨ ${a}°`, mode:'lines', line:{color:c}});
-    tr.push({x:wl, y:col(d.delta_fit,j).map((v,i)=>((v-d.delta_meas[i][j]+540)%360)-180), name:`ΔΔ ${a}°`, yaxis:'y2', mode:'lines', line:{color:c, dash:'dot'}});
+    tr.push({x:wl, y:col(d.delta_fit,j).map((v,i)=>((d.delta_meas[i][j]-v+540)%360)-180), name:`ΔΔ ${a}°`, yaxis:'y2', mode:'lines', line:{color:c, dash:'dot'}});
    }
   });
-  plotReact('plot', tr, layout({yaxis:{title: tab==='pd'?'Ψ (°)':'Ψ 殘差 (°)', gridcolor:css('--line')}, yaxis2:{title: tab==='pd'?'Δ (°)':'Δ 殘差 (°)', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
+  plotReact('plot', tr, layout({yaxis:{title: tab==='pd'?'Ψ (°)':'Ψ 殘差 (°)', gridcolor:css('--line')}, yaxis2:{title: tab==='pd'?'Δ (°，WVASE 慣例)':'Δ 殘差 (°)', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
  } else if (tab === 'T') {
   if (d.T_meas) tr.push({x:wl, y:d.T_meas, name:'T 量測', mode:'lines', line:{color:CD[0], width:1.8, dash:'dash'}});
   if (d.T_fit) tr.push({x:wl, y:d.T_fit, name:'T 擬合', mode:'lines', line:{color:CF[0], width:2}});
@@ -868,6 +923,28 @@ function draw() {
    tr.push({x:wl, y:L.n.map((n, i) => 2*n*L.k[i]), name:`${L.name} ε₂`, yaxis:'y2', mode:'lines', line:{color:c, width:2, dash:'dot'}});
   });
   plotReact('plot', tr, layout({yaxis:{title:'ε₁', gridcolor:css('--line'), zeroline:true, zerolinecolor:'#c92a2a'}, yaxis2:{title:'ε₂', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
+ } else if (tab === 'pe') {
+  // pseudo ε：ρ = rp/rs = −tanΨ·e^{iΔ}（Δ 是內部慣例 arg(−rp/rs)），⟨ε⟩ = sin²φ [1 + tan²φ ((1−ρ)/(1+ρ))²]
+  const pe = (psi, del, aoi) => {
+   if (psi == null || del == null || !isFinite(psi) || !isFinite(del)) return [NaN, NaN];
+   const r = Math.PI / 180, t = Math.tan(psi * r), pr = -t * Math.cos(del * r), pi = -t * Math.sin(del * r);
+   const nr = 1 - pr, ni = -pi, dr = 1 + pr, di = pi, dd = dr * dr + di * di;
+   const qr = (nr * dr + ni * di) / dd, qi = (ni * dr - nr * di) / dd;
+   const s = Math.sin(aoi * r), tt = Math.tan(aoi * r);
+   return [s * s * (1 + tt * tt * (qr * qr - qi * qi)), s * s * tt * tt * 2 * qr * qi];
+  };
+  d.angles.forEach((a, j) => {
+   const cd = CD[j % CD.length], cf = CF[j % CF.length];
+   const m = d.psi_meas.map((r, i) => pe(r[j], d.delta_meas[i][j], a));
+   tr.push({x:wl, y:m.map(v => v[0]), name:`⟨ε₁⟩ ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
+   tr.push({x:wl, y:m.map(v => v[1]), name:`⟨ε₂⟩ ${a}° 量測`, yaxis:'y2', mode:'lines', line:{color:cd, width:1.8, dash:'dashdot'}});
+   if (d.psi_fit) {
+    const f = d.psi_fit.map((r, i) => pe(r[j], d.delta_fit[i][j], a));
+    tr.push({x:wl, y:f.map(v => v[0]), name:`⟨ε₁⟩ ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
+    tr.push({x:wl, y:f.map(v => v[1]), name:`⟨ε₂⟩ ${a}° 擬合`, yaxis:'y2', mode:'lines', line:{color:cf, width:2, dash:'dot'}});
+   }
+  });
+  plotReact('plot', tr, layout({yaxis:{title:'⟨ε₁⟩', gridcolor:css('--line'), zeroline:true}, yaxis2:{title:'⟨ε₂⟩', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
  } else if (tab === 'nk') {
   filmsNk(d).forEach((L, j) => {
    const c = C[j % C.length];
@@ -928,7 +1005,7 @@ $('copyRes').onclick = async () => {
 $('copyCurve').onclick = () => {
  const r = lastRes; if (!r || !r.psi_fit) return;
  const h = ['wavelength_nm']; r.angles.forEach(a => h.push(`psi_meas_${a}`,`psi_fit_${a}`,`delta_meas_${a}`,`delta_fit_${a}`));
- const rows = r.wavelength.map((w,i) => [w].concat(...r.angles.map((a,j)=>[r.psi_meas[i][j], r.psi_fit[i][j], r.delta_meas[i][j], r.delta_fit[i][j]])).join(','));
+ const rows = r.wavelength.map((w,i) => [w].concat(...r.angles.map((a,j)=>[r.psi_meas[i][j], r.psi_fit[i][j], dW(r.delta_meas[i][j]), dW(r.delta_fit[i][j])])).join(','));
  copyText([h.join(',')].concat(rows).join('\n'), '擬合曲線 CSV');
 };
 async function copyText(t, what) {
@@ -961,9 +1038,14 @@ $('globOn').onchange = () => {
  syncGlobHint();
 };
 $('globSugBtn').onclick = () => { const sg = globSuggest(nFree()); $('glob').value = sg.g; $('guess').value = sg.n; syncGlobHint(); };
+// 重新整理後保留 Global fit 設定
+try { const gs = JSON.parse(localStorage.getItem('ef_glob') || 'null'); if (gs && [...$('glob').options].some(o => o.value === gs.g)) { $('glob').value = gs.g; $('guess').value = gs.n; } } catch(e) {}
+const keepGlob = () => { try { localStorage.setItem('ef_glob', JSON.stringify({g: $('glob').value, n: $('guess').value})); } catch(e) {} };
 $('glob').addEventListener('change', syncGlobHint); $('guess').addEventListener('input', syncGlobHint); syncGlobHint();
+for (const id of ['glob', 'guess', 'globOn']) $(id).addEventListener('change', keepGlob);
+$('guess').addEventListener('input', keepGlob); $('globSugBtn').addEventListener('click', keepGlob);
 // ---------- 進階分析（Python：ellipsometry.core.advanced）----------
-let progLabel = 'Auto fit', plRes = {}, hpLast = null;
+let progLabel = 'Auto fit', progEl = null, plRes = {}, hpLast = null;   // progEl：進階分析進行中時，進度寫在它自己的面板
 function filmList() { const n = model.layers.length; return model.layers.map((L, i) => [L, i]).filter(([L, i]) => i > 0 && i < n - 1); }
 function refreshAdv() {
  const films = filmList().map(([L, i]) => `<option value="${i}">${esc(L.name || 'L' + i)}</option>`).join('');
@@ -979,10 +1061,10 @@ function refreshAdv() {
 function miniLayout(x, y, extra) { return layout(Object.assign({height: 260, margin: {l: 56, r: 12, t: 10, b: 40}, shapes: [], annotations: [], xaxis: {title: x, gridcolor: css('--line')}, yaxis: {title: y, gridcolor: css('--line')}}, extra || {})); }
 async function advRun(kind, opts, info) {
  const {job} = buildConfig();
- busy = true; setButtons(); progLabel = info.dataset.label || '進階分析'; info.textContent = '計算中…（第一次會等 Python 載入）';
+ busy = true; setButtons(); progLabel = info.dataset.label || '進階分析'; progEl = info; info.textContent = '計算中…（第一次會等 Python 載入）';
  try { return await call('advanced', {kind, cfg: JSON.stringify(job), opts: JSON.stringify(opts)}); }
  catch (e) { info.innerHTML = `<span class="err">${esc(e.error || e)}</span>`; return null; }
- finally { busy = false; progLabel = 'Auto fit'; setButtons(); }
+ finally { busy = false; progLabel = 'Auto fit'; progEl = null; setButtons(); }
 }
 $('btnPl').onclick = async () => {
  const p = $('plParam').value; if (!p) return;
@@ -1077,7 +1159,7 @@ function reportCsv() {
  const cn = r.corr_names || [];
  if (cn.length) { L.push('', '相關矩陣', ['', ...cn.map(pname)].map(csvCell).join(',')); r.correlation.forEach((row, i) => L.push([pname(cn[i]), ...row].map(csvCell).join(','))); }
  if (r.psi_fit) { L.push('', '擬合曲線'); const h = ['wavelength_nm']; r.angles.forEach(a => h.push(`psi_meas_${a}`, `psi_fit_${a}`, `delta_meas_${a}`, `delta_fit_${a}`)); if (r.T_fit) h.push('T_meas', 'T_fit'); L.push(h.join(','));
-  r.wavelength.forEach((w, i) => L.push([w, ...r.angles.flatMap((a, j) => [r.psi_meas[i][j], r.psi_fit[i][j], r.delta_meas[i][j], r.delta_fit[i][j]]), ...(r.T_fit ? [r.T_meas ? r.T_meas[i] : '', r.T_fit[i]] : [])].join(','))); }
+  r.wavelength.forEach((w, i) => L.push([w, ...r.angles.flatMap((a, j) => [r.psi_meas[i][j], r.psi_fit[i][j], dW(r.delta_meas[i][j]), dW(r.delta_fit[i][j])]), ...(r.T_fit ? [r.T_meas ? r.T_meas[i] : '', r.T_fit[i]] : [])].join(','))); }
  return L.join('\n');
 }
 async function plotImage(t) {
@@ -1488,7 +1570,7 @@ document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { autoS
 function syncAutoMode() {
  const m = autoModeNow(), q = m === 'Q';
  document.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === autoSpeed; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
- $('autoSpeedNote').textContent = q ? '只要選材料類別和大約厚度，幾秒內完成' : '完整流程：逐點 n,k、自動放振盪器、加振盪器測試，較慢';
+ $('autoSpeedNote').textContent = q ? '整個模型直接一次擬合，幾秒內完成' : '由簡入繁：先用簡單模型定厚度，再一次加一個振盪器，每一步要明顯改善才保留，較慢';
  document.querySelectorAll('#autoPanel .aq').forEach(e => e.hidden = !q);
  document.querySelectorAll('#autoPanel .af').forEach(e => e.hidden = q);
  if (q) {
@@ -1496,7 +1578,9 @@ function syncAutoMode() {
   const t = parseFloat($('autoThk').value); $('autoLibBox').hidden = !(t > 0 && t < 10);
  } else {
   $('autoKindBox').hidden = m === 'A';
-  $('autoNBox').hidden = m === 'A' || $('autoKind').value !== 'drude_lorentz';
+  const k = $('autoKind').value;
+  $('autoNBox').hidden = m === 'A' || (k !== 'drude_lorentz' && k !== 'simple');
+  $('autoNL').textContent = k === 'simple' ? 'Lorentz 最多幾個' : 'Lorentz 數';
  }
  $('autoLibList').innerHTML = materials.filter(x => x !== 'air').map(x => `<option value="${esc(x)}">`).join('');
  fillAutoLayers(); syncAutoSub();
@@ -1554,7 +1638,7 @@ async function autoB(extra) {
   const L = model.layers[film];
   $('autoInfo').innerHTML = `<b>逐步建模完成</b>（${out.elapsed.toFixed(0)} 秒）。挑一個候選套用到「${esc(L.name || 'L'+film)}」，會接著完整擬合：` +
    `<div class="scroll"><table><tr><th></th><th>候選</th><th class="num">MSE</th><th class="num">參數數</th><th class="num">最大相關</th><th class="num">厚度 nm</th></tr>` +
-   autoCands.map((c, i) => `<tr><td><button class="sm" data-cand="${i}">套用</button></td><td>${esc(c.label)}${c.rejected ? '（MSE 改善不夠或相關太高，未採用）' : ''}</td><td class="num">${fmt(c.mse)}</td><td class="num">${c.n_param ?? '—'}</td><td class="num" style="${(c.max_corr||0) > 0.95 ? 'color:var(--bad)' : ''}">${c.max_corr == null ? '—' : Math.min(c.max_corr, 1).toFixed(3)}</td><td class="num">${c.thickness == null ? '—' : fmt(c.thickness)}</td></tr>`).join('') + `</table></div>`;
+   autoCands.map((c, i) => `<tr><td><button class="sm" data-cand="${i}">套用</button></td><td>${esc(c.label)}${c.recommended ? ' <span class="tag">建議</span>' : ''}${c.rejected && !c.note ? '（MSE 改善不夠或相關太高，未採用）' : ''}${c.note ? `<div class="note" style="margin:0">${esc(c.note)}</div>` : ''}</td><td class="num">${fmt(c.mse)}</td><td class="num">${c.n_param ?? '—'}</td><td class="num" style="${(c.max_corr||0) > 0.95 ? 'color:var(--bad)' : ''}">${c.max_corr == null ? '—' : Math.min(c.max_corr, 1).toFixed(3)}</td><td class="num">${c.thickness == null ? '—' : fmt(c.thickness)}</td></tr>`).join('') + `</table></div>`;
  } catch(e) { $('autoInfo').textContent = '逐步建模失敗：' + (e.error || e); }
  busy = false; setButtons();
 }

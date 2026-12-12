@@ -59,3 +59,8 @@ webapp/dist/
 tests/ux/.site/
 tests/ux/.inputs/
 tests/ux/out/
+
+# UX 測試的產物
+tests/ux/.site/
+tests/ux/.inputs/
+tests/ux/out/
