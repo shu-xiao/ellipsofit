@@ -1639,7 +1639,8 @@ function syncAutoMode() {
  const m = autoModeNow(), q = m === 'Q';
  document.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === autoSpeed; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
  const mat = $('autoMat').value;
- $('autoSpeedNote').textContent = q ? `整個模型（${QUICK_NOTE[mat]}）直接一次擬合，幾秒內完成` : `${FULL_NOTE[mat]}，較慢`;
+ $('autoSpeedNote').textContent = q ? '整個模型直接一次擬合，幾秒內完成' : `${FULL_NOTE[mat]}，較慢`;   // Quick 說明保持一行，「開始 Auto fit」才在第一屏內
+ $('autoMat').title = q ? `Quick 的起始模型：${QUICK_NOTE[mat]}` : FULL_NOTE[mat];
  document.querySelectorAll('#autoPanel .aq').forEach(e => e.hidden = !q);
  document.querySelectorAll('#autoPanel .af').forEach(e => e.hidden = q);
  if (q) {
