@@ -154,7 +154,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <section class="panel autoonly" id="autoPanel">
   <h2>2 · Auto fit</h2>
   <div class="row" style="margin-bottom:10px">
-   <span class="seg" role="radiogroup" aria-labelledby="autoSpeedL"><button type="button" class="sm on" role="radio" aria-checked="true" data-speed="Q">Quick</button><button type="button" class="sm" role="radio" aria-checked="false" data-speed="F">徹底</button></span>
+   <span class="seg" role="radiogroup" aria-labelledby="autoSpeedL"><button type="button" class="sm on" role="radio" aria-checked="true" data-speed="Q">Quick</button><button type="button" class="sm" role="radio" aria-checked="false" data-speed="F">Full</button></span>
    <span class="note" id="autoSpeedNote" style="margin:0"></span><span id="autoSpeedL" hidden>Auto fit 速度</span>
   </div>
   <div class="grid2">
@@ -164,7 +164,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <div class="aq"><label for="autoThk">大約厚度 nm</label><input type="number" step="any" id="autoThk" placeholder="不知道就留空或填 0（自動）"></div>
    <div class="aq" id="autoEgBox"><label for="autoEg">大約帶隙 eV</label><input type="number" step="any" id="autoEg" placeholder="可留空"></div>
    <div class="aq" id="autoLibBox"><label for="autoLib">材料庫 ε（超薄膜用，可留空）</label><input type="text" id="autoLib" list="autoLibList"><datalist id="autoLibList"></datalist></div>
-   <div class="af"><label for="autoMode">徹底模式的方式</label><select id="autoMode"><option value="AB">兩種都跑，一起比較</option><option value="A">從過去紀錄找起點</option><option value="B">逐步建模（WVASE 流程）</option></select></div>
+   <div class="af"><label for="autoMode">Full 模式的方式</label><select id="autoMode"><option value="AB">兩種都跑，一起比較</option><option value="A">從過去紀錄找起點</option><option value="B">逐步建模（WVASE 流程）</option></select></div>
    <div class="af" id="autoKindBox"><label for="autoKind">膜的類型</label><select id="autoKind"><option value="simple">由簡入繁：Drude 起始，逐一加 Lorentz（吸收膜，預設）</option><option value="drude_lorentz">Drude + Lorentz（固定數目）</option><option value="auto">自動判斷振盪器</option><option value="dielectric">介電（透明）</option><option value="metal">金屬</option></select></div>
    <div class="af" id="autoNBox"><label for="autoN" id="autoNL">Lorentz 數</label><input type="number" id="autoN" value="3" min="1" max="5"></div>
   </div>
@@ -1677,11 +1677,14 @@ $('autoInfo').addEventListener('click', async (e) => {
  }
  else model.layers[c.film] = oscToLayer(model.layers[c.film], c);
  renderLayers(); save();
+ // 先用候選的參數算一次模型，馬上顯示曲線；完整擬合接著在背景（worker）跑，跑完再更新
+ await run('sim');
+ if (note) note.innerHTML = `已套用「${esc(c.label)}」：右邊先顯示這個候選的結果${c.mse != null ? `（Auto fit 的 MSE ${fmt(c.mse)}）` : ''}。完整擬合在背景跑，跑完會自動更新…`;
  const before = lastRes;
  await run('fit', {undo: start});
  if (note) note.innerHTML = lastRes && lastRes !== before && lastRes.kind === 'fit'
-  ? `✓ 已套用「${esc(c.label)}」並完整擬合，MSE ${fmt(lastRes.mse)}。結果已寫入手動模型，右邊是擬合曲線和參數。<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
-  : `已套用「${esc(c.label)}」，但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
+  ? `✓ 已套用「${esc(c.label)}」，完整擬合跑完並更新結果：MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}。結果已寫入手動模型，右邊是擬合曲線和參數。<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  : `已套用「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
 function quickToLayer(L, c) {

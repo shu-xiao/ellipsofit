@@ -124,6 +124,11 @@ const scenarios = {
     check('S2.9', '範例資料至少有一個候選不是紅燈', reds < cands.length, `🔴×${reds} / ${cands.length}`);
     if (cands.length) {
       await p.click('button[data-cand="0"]');
+      // 套用後先顯示候選的結果，完整擬合在背景跑（跑完前就要看得到曲線和說明）
+      let early = '';
+      for (let i = 0; i < 60; i++) { early = await txt(p, '#applyNote'); if (/先顯示/.test(early)) break; await p.waitForTimeout(250); }
+      const earlyFit = await p.evaluate(() => { const g = document.getElementById('plot'); return !!(g && g.data && g.data.some(t => /擬合/.test(t.name || ''))); });
+      check('S2.10a', '套用後先顯示候選結果，完整擬合在背景跑', /先顯示/.test(early) && earlyFit, early.slice(0, 120));
       const r = await waitFit(p);
       check('S2.10', '套用後擬合完成', /完成：/.test(r), r.slice(0, 160));
       const applied = await p.evaluate(() => [...document.querySelectorAll('tr, #applyNote, #autoInfo *')].some(e => e.offsetParent && /已套用/.test(e.textContent)));
@@ -312,12 +317,12 @@ const scenarios = {
     // S8.5 Lorentz style 選單
     const style = await p.evaluate(() => [...document.querySelectorAll('select option')].some(o => /Lor\.?\s*[0-7]|style/i.test(o.textContent)));
     check('S8.5', 'GenOsc 振盪器有 WVASE style（Lor.0/.2…）選擇', style);
-    // S8.14 徹底模式預設由簡入繁；Quick 是直接一次擬合
+    // S8.14 Full 模式預設由簡入繁；Quick 是直接一次擬合
     const kind = await p.$eval('#autoKind', e => e.value).catch(() => '');
     await p.click('[data-mode=auto]').catch(() => {}); await p.waitForTimeout(300);
     await p.click('[data-speed=Q]').catch(() => {}); await p.waitForTimeout(200);
     const qn = await txt(p, '#autoSpeedNote');
-    check('S8.14', '徹底模式預設「由簡入繁」，Quick 說明寫「直接一次擬合」', kind === 'simple' && /直接/.test(qn), `autoKind=${kind}；${qn}`);
+    check('S8.14', 'Full 模式預設「由簡入繁」，Quick 說明寫「直接一次擬合」', kind === 'simple' && /直接/.test(qn), `autoKind=${kind}；${qn}`);
     // S8.15 Auto 面板看得到擬合範圍
     const rng = await txt(p, '#autoRange');
     check('S8.15', 'Auto 面板顯示擬合範圍（Range Select）', /\d+.{0,3}\d+\s*nm/.test(rng), rng);

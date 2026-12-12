@@ -825,7 +825,7 @@ def _advice(material: str, thin: bool, has_T: bool) -> str:
     if thin:
         tips.append('提供 XRR 或輪廓儀厚度，或用材料庫 ε 固定光學常數')
     tips.append('同一材料不同厚度的第二片樣品做多樣品擬合')
-    tips.append('改跑徹底模式（staged_autofit）')
+    tips.append('改跑 Full 模式（staged_autofit）')
     return '建議：' + '；'.join(tips)
 
 
