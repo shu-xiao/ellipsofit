@@ -36,8 +36,37 @@ def fetch_pyodide(dist: Path):
         if not dst.exists():
             with urllib.request.urlopen(PYODIDE_CDN + name) as r:
                 dst.write_bytes(r.read())
+    slim_scipy(out / ('scipy-1.14.1-cp313-cp313-pyemscripten_2025_0_wasm32.whl.wasm'))
     total = sum(p.stat().st_size for p in out.iterdir())
     print(f'pyodide/: {len(list(out.iterdir()))} files, {total/1e6:.1f} MB')
+
+
+# scipy 瘦身：第一次載入最大的檔案（約 16 MB）。拿掉所有 tests/，以及 ellipsofit、lmfit、uncertainties
+# 都不會 import 的子套件（含 scipy.stats 的相依：stats 會用到 signal、spatial、ndimage、fft，所以保留）。
+SCIPY_DROP = {'io', 'misc', 'cluster', 'odr', 'fftpack', 'datasets'}
+
+
+def slim_scipy(path: Path):
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        if not any(n.startswith('scipy/io/') for n in names) and not any('/tests/' in n for n in names):
+            return                                                    # 已經瘦過
+        def drop(n):
+            parts = n.split('/')
+            return parts[0] == 'scipy' and (len(parts) > 2 and parts[1] in SCIPY_DROP or 'tests' in parts[1:-1])
+        tmp = path.with_suffix('.tmp')
+        with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as o:
+            for info in z.infolist():
+                if drop(info.filename):
+                    continue
+                data = z.read(info)
+                if info.filename.endswith('.dist-info/RECORD'):
+                    data = b''.join(l for l in data.splitlines(True) if not drop(l.split(b',')[0].decode()))
+                o.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    before = path.stat().st_size
+    tmp.replace(path)
+    print(f'scipy wheel: {before/1e6:.1f} MB → {path.stat().st_size/1e6:.1f} MB')
 
 
 def add_tree(out, base: Path, sub: str, exts):

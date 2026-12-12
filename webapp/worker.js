@@ -3,6 +3,26 @@
 // 從 cdn.jsdelivr.net fetch .wasm / stdlib / wheel 會被擋（pyodide.js 本身能載，但之後會無聲卡住）
 const PYO = new URL('pyodide/', self.location.href).href;
 const post = (m) => self.postMessage(m);
+// 第二次以後開頁不用重新下載：pyodide/ 底下的檔案（wasm、stdlib、wheel，共約 25 MB）存進瀏覽器 Cache Storage。
+// 換了 Pyodide 或 wheel 內容時改 PYO_CACHE 的版本號，舊快取會刪掉。瀏覽器不給用 Cache Storage 時（例如沙箱 iframe）照常下載。
+const PYO_CACHE = 'ef-pyodide-0.29.5-slim1';
+let pyoCache = null;
+try {
+  if (self.caches) pyoCache = caches.keys()
+    .then((ks) => Promise.all(ks.filter((k) => k.startsWith('ef-pyodide-') && k !== PYO_CACHE).map((k) => caches.delete(k))))
+    .then(() => caches.open(PYO_CACHE)).catch(() => null);
+} catch (e) { pyoCache = null; }
+const netFetch = self.fetch.bind(self);
+let cacheHits = 0;
+self.fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+  const c = url.startsWith(PYO) && pyoCache ? await pyoCache : null;
+  if (!c) return netFetch(input, init);
+  try { const hit = await c.match(url); if (hit) { cacheHits++; return hit; } } catch (e) {}
+  const r = await netFetch(input, init);
+  if (r.ok) c.put(url, r.clone()).catch(() => {});
+  return r;
+};
 // Pyodide 內部 fetch 失敗時是 unhandled rejection，不會讓 loadPyodide reject：在這裡接住，讓畫面顯示失敗而不是卡住
 self.addEventListener('unhandledrejection', (ev) => post({type: 'fatal', error: 'Pyodide 載入錯誤：' + String(ev.reason && ev.reason.message || ev.reason)}));
 self.addEventListener('securitypolicyviolation', (ev) => post({type: 'fatal', error: '瀏覽器安全政策擋住 ' + ev.blockedURI + '（' + ev.violatedDirective + '）'}));
@@ -57,7 +77,7 @@ sys.path.insert(0, '/app')
 import webapi
 `);
   const mats = py.runPython('webapi.materials()');
-  post({type: 'ready', materials: JSON.parse(mats)});
+  post({type: 'ready', materials: JSON.parse(mats), cacheHits});
 }
 
 const ready = init().catch(e => post({type: 'fatal', error: String(e && e.message || e)}));

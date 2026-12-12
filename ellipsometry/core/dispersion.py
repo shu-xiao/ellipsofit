@@ -588,7 +588,7 @@ class GenOscOscillator:
             style = 0 if t == 'gaussian' else 2
         style = int(style)
         if style not in (0, 1, 2, 5, 6, 7):
-            raise ValueError(f'不支援的 WVASE style: {style}')
+            raise ValueError(f'不支援的振幅 style: {style}')
         cm = style >= 5
         base = style - 5 if cm else style
         k = _CM1_TO_EV if cm else 1.0

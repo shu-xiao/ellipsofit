@@ -83,7 +83,7 @@ def transform(h: str) -> str:
             "async function download(name, text) { saveBlob(new Blob([text], {type: 'text/plain'}), name); setStatus(`已下載：${name}`); }\n" + h[end:]
         rep("download('generated_R.txt', genOut.R_text)", "download('generated_R.dat', genOut.R_text)")
         rep("download('generated_T.txt', genOut.T_text)", "download('generated_T.dat', genOut.T_text)")
-        rep('<p class="note" id="genDlNote" hidden>下載的檔案是 WVASE 格式的文字檔，只能存成 .txt；要給 WVASE 讀時把副檔名改成 .dat。這個網頁可以直接讀 .txt。</p>', '')
+        rep('<p class="note" id="genDlNote" hidden>下載的檔案是橢偏儀 .dat 格式的文字檔，只能存成 .txt；要給其他軟體讀時把副檔名改成 .dat。這個網頁可以直接讀 .txt。</p>', '')
         rep('<button class="sm" id="genDlR" hidden>下載 R（.txt）</button>', '<button class="sm" id="genDlR">下載 R .dat</button>')
         rep('<button class="sm" id="genDlT" hidden>下載 T（.txt）</button>', '<button class="sm" id="genDlT">下載 T .dat</button>')
     else:                                            # webapp/index.html already downloads with a Blob
