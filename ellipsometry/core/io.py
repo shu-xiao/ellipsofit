@@ -14,7 +14,11 @@ WVASE / 通用 .dat 檔讀取模組
        nm  Psi_65  Del_65  Psi_70  Del_70  Psi_75  Del_75
        300  22.14  150.32  25.67  148.11  29.01  145.88
 
-    3. 通用穿透格式
+    3. Ψ、Δ 分開的兩個檔（可沒有 header，用檔名含 psi / del 分辨）
+       read_psi_delta(['s_psi_70.dat'], ['s_del_70.dat'])
+       欄位：nm 值（角度從檔名）、nm 值1 值2 …、或 nm AOI 值
+
+    4. 通用穿透格式
        nm  T
        300  0.85
        ...
@@ -672,6 +676,157 @@ def _read_wvase_wide(path: Path) -> EllipsometryData:
         sigma_psi=sigma_psi, sigma_delta=sigma_delta,
         source=str(path),
     )
+
+
+# =============================================================================
+# Ψ、Δ 分開的檔案（可沒有 header，用檔名分辨）
+# =============================================================================
+
+_PSI_NAME = re.compile(r'psi|Ψ|ψ', re.IGNORECASE)
+_DEL_NAME = re.compile(r'(?<!mo)del|Δ|δ', re.IGNORECASE)   # model 不算
+# 檔名或 header 裡的角度：10–89.x 的數字，不接單位（15nm、300s 之類不算）
+_ANGLE_TOKEN = re.compile(r'(?<![\d.])(\d{2}(?:\.\d+)?)(?![\d.]|\s*(?:nm|um|µm|mm|s|min|h|k|K|C|°C|%))')
+
+
+def classify_psi_delta(name: str) -> Optional[str]:
+    """從檔名判斷是 Ψ 還是 Δ 檔；都不像就回 None"""
+    stem = Path(name).stem
+    p, d = bool(_PSI_NAME.search(stem)), bool(_DEL_NAME.search(stem))
+    if p != d:
+        return 'psi' if p else 'delta'
+    return None   # 都沒有，或兩個都有（合在一個檔）
+
+
+def angles_from_text(text: str) -> list[float]:
+    """抓出 10–89.x 之間的角度數字（依出現順序，去重）"""
+    out = []
+    for m in _ANGLE_TOKEN.finditer(text):
+        a = float(m.group(1))
+        if 10 <= a < 90 and a not in out:
+            out.append(a)
+    return out
+
+
+def _numeric_rows(text: str):
+    """回傳 (header 文字或 '', 數值列)。'%'/'#' 開頭當註解；第一個非數字行當 header"""
+    header, rows = '', []
+    for line in text.splitlines():
+        s = line.split('%')[0].split('#')[0].strip()
+        if not s:
+            continue
+        parts = re.split(r'[\s,;]+', s.strip(',; '))
+        try:
+            rows.append([float(x) for x in parts])
+        except ValueError:
+            if not rows and not header:
+                header = s
+    if not rows:
+        raise ValueError('找不到任何數據行')
+    n = min(len(r) for r in rows)
+    if n < 2:
+        raise ValueError('每行至少要有 2 欄（波長、數值）')
+    return header, np.array([r[:n] for r in rows], float)
+
+
+def _is_angle_column(col: np.ndarray) -> bool:
+    u = np.unique(col)
+    return 1 <= len(u) <= 12 and len(col) >= 2 * len(u) and np.all((u >= 5) & (u < 90))
+
+
+def _split_table(text: str, name: str, angles=None) -> dict:
+    """把一個 Ψ 或 Δ 檔讀成 {角度: (波長, 數值, σ 或 None)}
+
+    欄位猜法：
+      波長, 角度, 值[, σ]     第 2 欄只有少數幾個 5–90 的值、每個重複很多次
+      波長, 值               角度從 angles / header / 檔名來，只能一個
+      波長, 值1 … 值n        n 個角度
+      波長, 值1, σ1 … 值n, σn 欄數 = 2n+1
+    """
+    header, a = _numeric_rows(text)
+    ncol = a.shape[1]
+    if ncol >= 3 and _is_angle_column(a[:, 1]):
+        out = {}
+        for ang in np.unique(a[:, 1]):
+            g = a[a[:, 1] == ang]
+            g = g[np.argsort(g[:, 0])]
+            out[float(ang)] = (g[:, 0], g[:, 2], g[:, 3] if ncol >= 4 else None)
+        return out
+    hint = list(angles) if angles else (angles_from_text(header) or angles_from_text(Path(name).stem))
+    k = ncol - 1
+    a = a[np.argsort(a[:, 0])]
+    wl = a[:, 0]
+    if not hint:
+        raise ValueError(f'{name}：看不出入射角。請把角度寫在檔名（例如 psi_70.dat）或在網頁填角度')
+    n = len(hint)
+    if k == n:
+        return {float(hint[j]): (wl, a[:, 1 + j], None) for j in range(n)}
+    if k == 2 * n:
+        return {float(hint[j]): (wl, a[:, 1 + 2 * j], a[:, 2 + 2 * j]) for j in range(n)}
+    raise ValueError(f'{name}：有 {k} 個數值欄，但角度是 {hint}（{n} 個），對不起來')
+
+
+def read_psi_delta(psi_files, delta_files, angles=None, wvase_delta: bool = True) -> EllipsometryData:
+    """讀 Ψ、Δ 分開存的檔案並合併
+
+    psi_files, delta_files : 路徑，或 (名稱, 文字) tuple 的 list
+    angles : 指定入射角（覆蓋 header / 檔名）
+    wvase_delta : Δ 是 WVASE 慣例時轉成 tmm 慣例（Δ_tmm = 180° − Δ_WVASE），同 WVASE 原始檔
+    """
+    def load(items):
+        merged = {}
+        for it in items:
+            name, text = it if isinstance(it, tuple) else (str(it), Path(it).read_text(encoding='utf-8', errors='ignore'))
+            merged.update(_split_table(text, name, angles))
+        return merged
+
+    P, D = load(psi_files), load(delta_files)
+    if not P or not D:
+        raise ValueError('需要 Ψ 和 Δ 各至少一個檔')
+    angs = sorted(set(P) & set(D))
+    if not angs:
+        raise ValueError(f'Ψ 和 Δ 檔的角度對不上：Ψ={sorted(P)}，Δ={sorted(D)}')
+    wl = P[angs[0]][0]
+
+    def on_grid(x, y):
+        if len(x) == len(wl) and np.allclose(x, wl, rtol=1e-5, atol=1e-8):
+            return y
+        if wl[0] < x[0] - 1e-6 or wl[-1] > x[-1] + 1e-6:
+            raise ValueError('Ψ、Δ 或各角度的波長範圍不一致，無法對齊')
+        return np.interp(wl, x, y)
+
+    cols = {k: [] for k in ('psi', 'delta', 'sp', 'sd')}
+    for ang in angs:
+        pw, pv, ps = P[ang]
+        dw, dv, ds = D[ang]
+        cols['psi'].append(on_grid(pw, pv))
+        cols['delta'].append(on_grid(dw, dv))
+        cols['sp'].append(None if ps is None else on_grid(pw, ps))
+        cols['sd'].append(None if ds is None else on_grid(dw, ds))
+    delta = np.column_stack(cols['delta'])
+    if wvase_delta:
+        delta = (180.0 - delta + 180) % 360 - 180
+    sig = all(x is not None for x in cols['sp'] + cols['sd'])
+    return EllipsometryData(
+        wavelength=wl, angles=[float(x) for x in angs],
+        psi=np.column_stack(cols['psi']), delta=delta,
+        sigma_psi=np.column_stack(cols['sp']) if sig else None,
+        sigma_delta=np.column_stack(cols['sd']) if sig else None,
+        source=';'.join(str(x[0] if isinstance(x, tuple) else x) for x in list(psi_files) + list(delta_files)),
+    )
+
+
+def read_reflection_files(files, angles=None, wvase_delta: bool = True) -> EllipsometryData:
+    """一或多個反射檔：一個就照舊讀；多個就用檔名分 Ψ／Δ 後合併"""
+    files = list(files)
+    if len(files) == 1 and classify_psi_delta(str(files[0])) is None:
+        return read_reflection(files[0])
+    groups = {'psi': [], 'delta': []}
+    for f in files:
+        kind = classify_psi_delta(str(f))
+        if kind is None:
+            raise ValueError(f'{Path(f).name}：檔名看不出是 Ψ 還是 Δ（檔名要含 psi 或 del）')
+        groups[kind].append(f)
+    return read_psi_delta(groups['psi'], groups['delta'], angles=angles, wvase_delta=wvase_delta)
 
 
 # =============================================================================

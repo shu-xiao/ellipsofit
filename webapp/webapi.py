@@ -16,7 +16,7 @@ import numpy as np
 
 from ellipsometry.core.dispersion import MaterialLibrary, create_dispersion
 from ellipsometry.core.fitter import Fitter
-from ellipsometry.core.io import (EllipsometryData, read_reflection, read_transmission)
+from ellipsometry.core.io import (EllipsometryData, read_psi_delta, read_reflection, read_transmission)
 
 _DATA = {}          # 'R' / 'T' → 已讀入的資料物件
 
@@ -76,6 +76,17 @@ def _data_json(d: EllipsometryData):
 
 def load_reflection(path: str) -> str:
     d = read_reflection(path)
+    _DATA['R'] = d
+    _RAW.pop('R', None)
+    return json.dumps(_clean(_data_json(d)))
+
+
+def load_reflection_split(files_json: str, opts_json: str = '{}') -> str:
+    """Ψ、Δ 分開的檔：files = [{path, kind: 'psi'|'delta'}]；opts = {angles, wvase_delta}"""
+    files, opts = json.loads(files_json), json.loads(opts_json or '{}')
+    d = read_psi_delta([f['path'] for f in files if f['kind'] == 'psi'],
+                       [f['path'] for f in files if f['kind'] == 'delta'],
+                       angles=opts.get('angles') or None, wvase_delta=opts.get('wvase_delta', True))
     _DATA['R'] = d
     _RAW.pop('R', None)
     return json.dumps(_clean(_data_json(d)))

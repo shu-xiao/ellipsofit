@@ -103,7 +103,14 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <section class="panel">
   <h2>1 · 資料</h2>
   <div class="srcbox"><h3>A · 上傳數據檔（.dat）</h3>
-  <div class="file"><label for="fR">反射 Ψ/Δ（WVASE .dat）</label><input type="file" id="fR" accept=".dat,.txt,.csv"></div>
+  <div class="file"><label for="fR">反射 Ψ/Δ（WVASE .dat，或 Ψ、Δ 分開的檔，可一次選多個）</label><input type="file" id="fR" accept=".dat,.txt,.csv" multiple></div>
+  <div id="splitBox" hidden style="margin-top:6px">
+   <p class="note" id="splitInfo" style="margin:0 0 4px"></p>
+   <div class="row"><label for="splitAng" style="white-space:nowrap">入射角（度）</label><input id="splitAng" placeholder="空白＝自動，或填 65, 70, 75"></div>
+   <label class="row"><input type="checkbox" id="splitWv" checked> Δ 是 WVASE 慣例（從 VASE 匯出的檔通常是）</label>
+   <button id="splitApply" class="ghost">用這些設定重讀</button>
+  </div>
+  <p class="note" style="margin:4px 0 0">分開的檔不用 header，檔名要含 psi 或 del（例如 S1_psi_70.dat、S1_del_70.dat）；角度寫在檔名、表頭，或填在上面。</p>
   <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片（Claude 讀圖）</h3>
@@ -393,7 +400,7 @@ async function call(cmd, args) {
 async function afterReady() {
  // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去
  for (const f of uploaded.mats) { try { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); } catch(e) {} }
- if (uploaded.R) { try { const p = await rawCall('upload', uploaded.R); const d = await rawCall('load_reflection', [p]); if (!dataInfo) dataInfo = d; } catch(e) {} }
+ if (uploaded.R) { try { const d = await pyLoadReflection(uploaded.R); if (!dataInfo) dataInfo = d; } catch(e) {} }
  if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); await rawCall('load_transmission', [p]); } catch(e) {} }
  for (const s of msList) {
   try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
@@ -446,15 +453,17 @@ async function setReflection(f) {
  setStatus('讀取資料…');
  try {
   try {
-   jsData.R = EFCore.parseReflection(new TextDecoder().decode(f.bytes));
+   const dec = (b) => new TextDecoder().decode(b);
+   jsData.R = f.split ? EFCore.parsePsiDelta(f.split.map((x) => ({name: x.name, text: dec(x.bytes)})), {angles: f.opts.angles, wvaseDelta: f.opts.wvase_delta})
+                      : EFCore.parseReflection(dec(f.bytes));
    dataInfo = {wavelength: jsData.R.wavelength, angles: jsData.R.angles, psi: jsData.R.psi, delta: jsData.R.delta, depol: jsData.R.depol};
    uploaded.R = f;
-   if (pyReady) { const p = await rawCall('upload', f); await rawCall('load_reflection', [p]); }
+   if (pyReady) await pyLoadReflection(f);
   } catch(je) {
-   // JS 讀不懂的格式交給 Python
+   // 分開的檔 JS 已經照 Python 同樣規則讀過，錯誤直接顯示；其他 JS 讀不懂的格式交給 Python
+   if (f.split) throw {error: je.message || String(je)};
    jsData.R = null;
-   const p = await call('upload', f);
-   dataInfo = await call('load_reflection', [p]);
+   dataInfo = await pyLoadReflection(f, true);
    uploaded.R = f;
   }
   ensurePy();   // 有資料就可能要擬合：背景開始載 Python（不擋畫面）
@@ -465,7 +474,43 @@ async function setReflection(f) {
  } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = `<span class="err">${esc(e.error||e)}</span>`; }
  setButtons();
 }
-$('fR').onchange = async (e) => { if (e.target.files[0]) setReflection(await readFile(e.target.files[0])); };
+// Ψ、Δ 分開的檔：依檔名分類累積，兩種都有才合併
+let splitBuf = {psi: [], delta: []};
+$('fR').onchange = async (e) => {
+ const fs = [...e.target.files]; if (!fs.length) return;
+ const files = await Promise.all(fs.map(readFile));
+ const kinds = files.map((f) => EFCore.classifyPsiDelta(f.name));
+ if (files.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; return setReflection(files[0]); }
+ const bad = files.filter((f, i) => !kinds[i]);
+ if (bad.length) { $('dataInfo').innerHTML = `<span class="err">${esc(bad.map((f) => f.name).join('、'))}：檔名看不出是 Ψ 還是 Δ（檔名要含 psi 或 del）。Ψ、Δ 合在一個檔的話一次只選那一個檔。</span>`; return; }
+ for (const k of ['psi', 'delta']) { const sel = files.filter((f, i) => kinds[i] === k); if (sel.length) splitBuf[k] = sel; }
+ e.target.value = '';
+ setReflectionSplit();
+};
+$('splitApply').onclick = () => setReflectionSplit();
+function splitOpts() {
+ const a = $('splitAng').value.split(/[\s,，;、]+/).filter(Boolean).map(Number).filter((x) => isFinite(x) && x > 0 && x < 90);
+ return {angles: a.length ? a : null, wvase_delta: $('splitWv').checked};
+}
+async function setReflectionSplit() {
+ $('splitBox').hidden = false;
+ const all = [...splitBuf.psi, ...splitBuf.delta], names = (k) => splitBuf[k].map((f) => f.name).join('、') || '（還沒選）';
+ $('splitInfo').textContent = `Ψ：${names('psi')}　Δ：${names('delta')}`;
+ if (!splitBuf.psi.length || !splitBuf.delta.length) {
+  $('dataInfo').textContent = `已選 ${splitBuf.psi.length ? 'Ψ' : 'Δ'} 檔，再選 ${splitBuf.psi.length ? 'Δ' : 'Ψ'} 檔（可以一次選多個）`; return;
+ }
+ const o = splitOpts();
+ const f = {name: all.map((x) => x.name).join(' + '), split: all.map((x) => ({...x, kind: EFCore.classifyPsiDelta(x.name)})), opts: o};
+ await setReflection(f);
+}
+// Python 端：上傳每個檔再合併
+async function pyLoadReflection(f, viaCall) {
+ const c = viaCall ? call : rawCall;
+ if (!f.split) return c('load_reflection', [await c('upload', f)]);
+ const files = [];
+ for (const x of f.split) files.push({path: await c('upload', x), kind: x.kind});
+ return c('load_reflection_split', [JSON.stringify(files), JSON.stringify(f.opts || {})]);
+}
 async function setTransmission(f) {
  try { jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes)); }
  catch(je) { jsData.T = null; const p = await call('upload', f); await call('load_transmission', [p]); }

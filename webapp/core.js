@@ -584,6 +584,75 @@ function readWvaseWide(lines) {
   const sig = angles.every((a) => cols.sigma_psi[a] != null && cols.sigma_delta[a] != null);
   return {wavelength: rows.map((r) => r[0]), angles, psi: g('psi'), delta: g('delta'), sigma_psi: sig ? g('sigma_psi') : null, sigma_delta: sig ? g('sigma_delta') : null, depol: null};
 }
+// Ψ、Δ 分開的檔（io.read_psi_delta）：可沒有 header，用檔名含 psi / del 分辨
+const PSI_NAME = /psi|Ψ|ψ/i, DEL_NAME = /(?<!mo)del|Δ|δ/i;
+const stemOf = (name) => name.replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
+function classifyPsiDelta(name) {
+  const st = stemOf(name), p = PSI_NAME.test(st), d = DEL_NAME.test(st);
+  return p !== d ? (p ? 'psi' : 'delta') : null;
+}
+function anglesFromText(text) {
+  const re = /(?<![\d.])(\d{2}(?:\.\d+)?)(?![\d.]|\s*(?:nm|um|µm|mm|s|min|h|k|K|C|°C|%))/g, out = [];
+  let m; while ((m = re.exec(text))) { const a = +m[1]; if (a >= 10 && a < 90 && !out.includes(a)) out.push(a); }
+  return out;
+}
+function numericRows(text) {
+  let header = ''; const rows = [];
+  for (const line of text.split(/\r?\n/)) {
+    const s = line.split('%')[0].split('#')[0].trim(); if (!s) continue;
+    const v = s.replace(/^[,;]+|[,;]+$/g, '').split(/[\s,;]+/).map(Number);
+    if (v.every(isFinite)) rows.push(v); else if (!rows.length && !header) header = s;
+  }
+  if (!rows.length) throw new Error('找不到任何數據行');
+  const n = Math.min(...rows.map((r) => r.length));
+  if (n < 2) throw new Error('每行至少要有 2 欄（波長、數值）');
+  return {header, rows: rows.map((r) => r.slice(0, n))};
+}
+function splitTable(text, name, angles) {
+  const {header, rows} = numericRows(text), ncol = rows[0].length;
+  const byWl = (g) => argsort(g.map((r) => r[0])).map((i) => g[i]);
+  if (ncol >= 3) {
+    const u = [...new Set(rows.map((r) => r[1]))].sort((a, b) => a - b);
+    if (u.length >= 1 && u.length <= 12 && rows.length >= 2 * u.length && u.every((x) => x >= 5 && x < 90)) {
+      const out = new Map();
+      for (const a of u) { const g = byWl(rows.filter((r) => r[1] === a)); out.set(a, [g.map((r) => r[0]), g.map((r) => r[2]), ncol >= 4 ? g.map((r) => r[3]) : null]); }
+      return out;
+    }
+  }
+  const hint = angles && angles.length ? angles : (anglesFromText(header).length ? anglesFromText(header) : anglesFromText(stemOf(name)));
+  const g = byWl(rows), wl = g.map((r) => r[0]), k = ncol - 1, n = hint.length;
+  if (!n) throw new Error(`${name}：看不出入射角。請把角度寫在檔名（例如 psi_70.dat）或在下方填角度`);
+  const out = new Map();
+  if (k === n) hint.forEach((a, j) => out.set(+a, [wl, g.map((r) => r[1 + j]), null]));
+  else if (k === 2 * n) hint.forEach((a, j) => out.set(+a, [wl, g.map((r) => r[1 + 2 * j]), g.map((r) => r[2 + 2 * j])]));
+  else throw new Error(`${name}：有 ${k} 個數值欄，但角度是 ${hint.join(', ')}（${n} 個），對不起來`);
+  return out;
+}
+// files: [{name, text}]；opts: {angles, wvaseDelta(預設 true)}
+function parsePsiDelta(files, opts = {}) {
+  const P = new Map(), D = new Map();
+  for (const f of files) {
+    const kind = classifyPsiDelta(f.name);
+    if (!kind) throw new Error(`${f.name}：檔名看不出是 Ψ 還是 Δ（檔名要含 psi 或 del）`);
+    for (const [a, v] of splitTable(f.text, f.name, opts.angles)) (kind === 'psi' ? P : D).set(a, v);
+  }
+  if (!P.size || !D.size) throw new Error(`需要 Ψ 和 Δ 各至少一個檔（現在 Ψ ${P.size ? '有' : '沒有'}、Δ ${D.size ? '有' : '沒有'}）`);
+  const angs = [...P.keys()].filter((a) => D.has(a)).sort((a, b) => a - b);
+  if (!angs.length) throw new Error(`Ψ 和 Δ 檔的角度對不上：Ψ=${[...P.keys()].join(',')}，Δ=${[...D.keys()].join(',')}`);
+  const wl = P.get(angs[0])[0];
+  const onGrid = (x, y) => {
+    if (x.length === wl.length && x.every((w, i) => Math.abs(w - wl[i]) <= 1e-8 + 1e-5 * Math.abs(wl[i]))) return y;
+    if (wl[0] < x[0] - 1e-6 || wl[wl.length - 1] > x[x.length - 1] + 1e-6) throw new Error('Ψ、Δ 或各角度的波長範圍不一致，無法對齊');
+    return wl.map((w) => interp(w, x, y));
+  };
+  const cols = angs.map((a) => { const [pw, pv, ps] = P.get(a), [dw, dv, ds] = D.get(a);
+    return [onGrid(pw, pv), onGrid(dw, dv), ps ? onGrid(pw, ps) : null, ds ? onGrid(dw, ds) : null]; });
+  const wv = opts.wvaseDelta !== false;
+  const M = (k, f = (x) => x) => wl.map((_, i) => cols.map((c) => f(c[k][i])));
+  const sig = cols.every((c) => c[2] && c[3]);
+  return {wavelength: wl, angles: angs, psi: M(0), delta: M(1, (x) => wv ? (((180 - x + 180) % 360) + 360) % 360 - 180 : x),
+    sigma_psi: sig ? M(2) : null, sigma_delta: sig ? M(3) : null, depol: null};
+}
 function parseTransmission(text) {
   const lines = text.split(/\r?\n/), rows = [];
   if (/RTmethod\[/.test(lines.slice(0, 5).join('\n'))) {
@@ -680,5 +749,5 @@ function simulate(job, R, Tdat) {
 }
 
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps,
-  calculate, parseReflection, parseTransmission, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);
