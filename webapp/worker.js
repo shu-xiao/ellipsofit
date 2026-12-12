@@ -5,7 +5,7 @@ const PYO = new URL('pyodide/', self.location.href).href;
 const post = (m) => self.postMessage(m);
 // 第二次以後開頁不用重新下載：pyodide/ 底下的檔案（wasm、stdlib、wheel，共約 25 MB）存進瀏覽器 Cache Storage。
 // 換了 Pyodide 或 wheel 內容時改 PYO_CACHE 的版本號，舊快取會刪掉。瀏覽器不給用 Cache Storage 時（例如沙箱 iframe）照常下載。
-const PYO_CACHE = 'ef-pyodide-0.29.5-slim1';
+const PYO_CACHE = 'ef-pyodide-0.29.5-slim2';
 let pyoCache = null;
 try {
   if (self.caches) pyoCache = caches.keys()
@@ -14,12 +14,24 @@ try {
 } catch (e) { pyoCache = null; }
 const netFetch = self.fetch.bind(self);
 let cacheHits = 0;
+// pyodide.asm.wasm 改下載 gzip 版（8.6 → 2.8 MB）再自己解開；瀏覽器沒有 DecompressionStream 或 .gz 不存在時退回原檔
+const WASM = PYO + 'pyodide.asm.wasm';
+async function fetchWasmGz(input, init) {
+  if (typeof DecompressionStream === 'undefined') return netFetch(input, init);
+  try {
+    const r = await netFetch(PYO + 'pyodide.asm.gz.wasm');
+    if (!r.ok || !r.body) return netFetch(input, init);
+    return new Response(r.body.pipeThrough(new DecompressionStream('gzip')), {status: 200, headers: {'Content-Type': 'application/wasm'}});
+  } catch (e) { return netFetch(input, init); }
+}
 self.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : (input && input.url) || String(input);
-  const c = url.startsWith(PYO) && pyoCache ? await pyoCache : null;
-  if (!c) return netFetch(input, init);
+  if (!url.startsWith(PYO)) return netFetch(input, init);
+  const get = () => url.split('?')[0] === WASM ? fetchWasmGz(input, init) : netFetch(input, init);
+  const c = pyoCache ? await pyoCache : null;
+  if (!c) return get();
   try { const hit = await c.match(url); if (hit) { cacheHits++; return hit; } } catch (e) {}
-  const r = await netFetch(input, init);
+  const r = await get();
   if (r.ok) c.put(url, r.clone()).catch(() => {});
   return r;
 };
@@ -35,6 +47,23 @@ try {
   throw e;
 }
 
+// 套件和 ellipsofit 原始碼一開始就和 Python 執行環境同時下載（不用等執行環境好了才開始）
+const WHEELS = [
+  'numpy-2.2.5-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
+  'scipy-1.14.1-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
+  'pyyaml-6.0.2-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
+  'uncertainties-3.2.2-py3-none-any.whl',
+];
+const wheelBytes = WHEELS.map((w) => self.fetch(PYO + w + '.wasm').then(async (r) => {
+  if (!r.ok) throw new Error('下載 ' + w + ' 失敗：HTTP ' + r.status);
+  const b = new Uint8Array(await r.arrayBuffer());
+  post({type: 'status', text: '已下載 ' + w.split('-')[0], step: 2});
+  return b;
+}));
+const pylibJson = fetch(new URL('pylib.json', self.location.href)).then((r) => r.json());
+wheelBytes.forEach((p) => p.catch(() => {}));   // 錯誤在 init 裡 await 時再報
+pylibJson.catch(() => {});
+
 async function init() {
   post({type: 'status', text: '載入 Python 執行環境', step: 1});
   // .zip / .whl 不在 Artifact 可發佈的檔案類型裡，所以存成 *.wasm（內容不變，只是檔名），自己 fetch 後寫進 Pyodide 檔案系統再安裝
@@ -42,20 +71,10 @@ async function init() {
   // pandas 不載（約省 1/3 下載量）：ellipsofit 沒有 pandas 時改用 numpy 讀檔
   const pkgs = ['numpy', 'scipy', 'pyyaml', 'uncertainties'];
   post({type: 'status', text: '下載 ' + pkgs.join(' / '), step: 2});
-  const wheels = [
-    'numpy-2.2.5-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
-    'scipy-1.14.1-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
-    'pyyaml-6.0.2-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
-    'future-1.0.0-py3-none-any.whl',
-    'uncertainties-3.2.2-py3-none-any.whl',
-  ];
+  const wheels = WHEELS;
   py.FS.mkdirTree('/wheels');
-  await Promise.all(wheels.map(async (w) => {
-    const r = await fetch(PYO + w + '.wasm');
-    if (!r.ok) throw new Error('下載 ' + w + ' 失敗：HTTP ' + r.status);
-    py.FS.writeFile('/wheels/' + w, new Uint8Array(await r.arrayBuffer()));
-    post({type: 'status', text: '已下載 ' + w.split('-')[0], step: 2});
-  }));
+  const bytes = await Promise.all(wheelBytes);
+  wheels.forEach((w, i) => py.FS.writeFile('/wheels/' + w, bytes[i]));
   // 用 Pyodide 內部的 install（解壓 wheel + 載入 .so 動態函式庫），這是 loadPackage 本身用的同一個函式
   const site = py._api.package_loader.get_install_dir('site');
   for (const w of wheels) {
@@ -64,7 +83,7 @@ async function init() {
   }
   py.runPython('import importlib; importlib.invalidate_caches()');
   post({type: 'status', text: '載入 ellipsofit', step: 3});
-  const files = await (await fetch(new URL('pylib.json', self.location.href))).json();
+  const files = await pylibJson;
   for (const [p, txt] of Object.entries(files)) {
     const full = '/app/' + p;
     py.FS.mkdirTree(full.slice(0, full.lastIndexOf('/')));

@@ -24,7 +24,6 @@ PYODIDE_RENAMED = ['python_stdlib.zip',
                    'numpy-2.2.5-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
                    'scipy-1.14.1-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
                    'pyyaml-6.0.2-cp313-cp313-pyemscripten_2025_0_wasm32.whl',
-                   'future-1.0.0-py3-none-any.whl',
                    'uncertainties-3.2.2-py3-none-any.whl']
 
 
@@ -37,6 +36,14 @@ def fetch_pyodide(dist: Path):
             with urllib.request.urlopen(PYODIDE_CDN + name) as r:
                 dst.write_bytes(r.read())
     slim_scipy(out / ('scipy-1.14.1-cp313-cp313-pyemscripten_2025_0_wasm32.whl.wasm'))
+    # 最大的檔案 pyodide.asm.wasm（8.6 MB）多存一份 gzip（約 2.8 MB）：主機不一定會壓縮 .wasm，
+    # worker.js 用瀏覽器內建的 DecompressionStream 自己解開；不支援時才下載原檔
+    import gzip
+    gz = out / 'pyodide.asm.gz.wasm'
+    if not gz.exists():
+        gz.write_bytes(gzip.compress((out / 'pyodide.asm.wasm').read_bytes(), 9, mtime=0))
+    for old in ('future-1.0.0-py3-none-any.whl.wasm',):        # uncertainties 3.2 已不需要 future
+        (out / old).unlink(missing_ok=True)
     total = sum(p.stat().st_size for p in out.iterdir())
     print(f'pyodide/: {len(list(out.iterdir()))} files, {total/1e6:.1f} MB')
 
