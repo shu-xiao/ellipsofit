@@ -213,7 +213,16 @@ const scenarios = {
     const p = await open(b);
     await waitPy(p);
     await p.click('#demo'); await p.waitForTimeout(1000);
+    const globPos = (ref) => p.evaluate((ref) => {
+      const g = document.getElementById('globOn'), r = document.getElementById(ref);
+      return {inAuto: !!g.closest('#autoPanel'), below: g.getBoundingClientRect().top >= r.getBoundingClientRect().bottom - 1, vis: !!g.offsetParent};
+    }, ref);
+    const pa = await globPos('autoBack');
+    check('S5.5', 'Auto fit 模式：Global fit 開關在「算背面反射」下方', pa.inAuto && pa.below && pa.vis, JSON.stringify(pa));
+    check('S5.6', 'Auto fit 模式：狀態說明只影響「套用」後的完整擬合', /套用/.test(await txt(p, '#globHint')), await txt(p, '#globHint'));
     await p.click('[data-mode=man]');
+    const pm = await globPos('btnFit');
+    check('S5.7', '手動建模：Global fit 開關回到「開始擬合」下方', !pm.inAuto && pm.below && pm.vis, JSON.stringify(pm));
     const state = [await txt(p, '#globHint'), await p.isVisible('#globHint')];
     check('S5.1', '擬合按鈕附近看得到 Global fit 目前狀態', state[1] && /關閉|開啟|Grid|Random|WVASE|DE/.test(state[0]), state[0]);
     check('S5.2', 'Global fit 選單不在收合區內（看得到）', await p.isVisible('#glob'));
