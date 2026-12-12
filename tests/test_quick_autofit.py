@@ -118,3 +118,21 @@ def test_metal_class_on_lorentz_film_drops_dead_drude():
     assert drop[0]['light'] != 'red'                       # 不再卡在邊界
     assert out['candidates'][0] is drop[0]                  # 排第一（建議）
     assert all(o['type'] != 'drude' for o in drop[0]['oscillators'])
+
+
+def test_metal_thick_warning_and_starts():
+    """金屬：厚度 > 100 nm 給黃燈；沒填厚度時起點只到 100 nm"""
+    from ellipsometry.core.autofit import _judge, METAL_THK_LIMIT
+    c = {'min_e2': 0.0, 'at_bounds': [], 'max_corr': 0.5, 'thickness': 150.0}
+    light, why = _judge(c, None, None, 'metal')
+    assert light == 'yellow' and any('只有光學常數可信' in w for w in why)
+    assert _judge(c, None, None, 'insulator')[0] == 'green'
+    assert _judge({**c, 'thickness': 40.0}, None, None, 'metal')[0] == 'green'
+    # 沒填厚度的金屬：起點只到 100 nm，仍找回 18 nm
+    film = _genosc(2.5, [{'type': 'drude', 'amp': 40.0, 'br': 0.4},
+                         {'type': 'lorentz', 'amp': 4.0, 'en': 3.2, 'br': 1.8}])
+    sub = {'name': 'sub', 'material': 'Al2O3', 'thickness': 5e5, 'coherent': False}
+    start, d, T = _sim(film, 18.0, sub, include_T=True)
+    out = quick_autofit(start, d, T, material='metal', thickness_guess=None, variants=False)
+    assert max(th for th, _ in out['starts']) <= METAL_THK_LIMIT
+    assert out['candidates'][0]['thickness'] == pytest.approx(18.0, abs=1.5)

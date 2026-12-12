@@ -661,7 +661,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
 # ===========================================================================
 #
 #   1. 基板：反射量測預設不透明（不算背面反射）；有穿透數據才保留非相干背面。
-#   2. 定厚度：在厚度猜測值 ÷2～×2 取幾個起點（不知道厚度就 1～200 nm），
+#   2. 定厚度：在厚度猜測值 ÷2～×2 取幾個起點（不知道厚度就 1～200 nm，金屬 1～100 nm），
 #      用該類材料的固定少參數模型各做短擬合。
 #   3. 完整擬合：最好的起點整個模型（厚度 + 色散）直接一起擬合，不分步。
 #   4. 變體比較：e1 offset 放開／固定為 1、厚度放開／固定在猜測值、加或不加 UV pole，
@@ -790,7 +790,11 @@ def _at_bounds(r, spec, idx, thk_bounds, rel=1e-5) -> list:
     return hits
 
 
-def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict]) -> tuple:
+METAL_THK_LIMIT = 100.0   # nm：金屬膜超過約 50–100 nm 光到不了膜底，厚度擬不準（Woollam / HORIBA 教學）
+
+
+def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict],
+           material: Optional[str] = None) -> tuple:
     """燈號：回傳 ('green'|'yellow'|'red', [原因])"""
     red, yellow = [], []
     if c['min_e2'] < -1e-3:
@@ -806,6 +810,8 @@ def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict]) -> 
         ratio = c['thickness'] / thickness_guess
         if ratio > 3 or ratio < 1 / 3:
             yellow.append(f'厚度 {c["thickness"]:.1f} nm 和猜測的 {thickness_guess:g} nm 差超過 3 倍')
+    if material == 'metal' and c.get('thickness') is not None and c['thickness'] > METAL_THK_LIMIT:
+        yellow.append(f'厚度超過約 {METAL_THK_LIMIT:.0f} nm（{c["thickness"]:.0f} nm），只有光學常數可信')
     if rival is not None:
         yellow.append(f'另一個厚度起點（{rival["thickness"]:.1f} nm）MSE 只差 {rival["gap"]*100:.0f}%，'
                       '可能有多重解')
@@ -872,7 +878,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         starts = sorted(set(np.round(np.geomspace(g / 2, g * 2, 5), 2).tolist()) | {round(g, 2)})
         thk_bounds = (max(0.1, g / 10), g * 10)
     else:
-        starts = np.round(np.geomspace(1.0, 200.0, 8), 1).tolist()   # 沒填厚度：起點只試 200 nm 以內
+        # 沒填厚度：金屬起點只試 100 nm 以內（再厚就擬不出厚度），其他類別 200 nm 以內
+        starts = np.round(np.geomspace(1.0, METAL_THK_LIMIT if material == 'metal' else 200.0, 8), 1).tolist()
         thk_bounds = (0.1, 1000.0)   # 沒填厚度：上限 1 µm
 
     # ---- 超薄 + 材料庫：固定 ε，只擬厚度 ----
@@ -894,7 +901,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
              'material_spec': library_material, 'e1_offset': None, 'oscillators': [], 'pole': None,
              'min_e2': 0.0, 'at_bounds': _at_bounds(r, {}, idx, thk_bounds),
              'fom90': r.params_fom90 or {}, 'dAIC': 0.0}
-        c['light'], c['reasons'] = _judge(c, thickness_guess, None)
+        c['light'], c['reasons'] = _judge(c, thickness_guess, None, material)
         c['reasons'].append('光學常數來自材料庫，超薄膜的實際 ε 可能和塊材不同')
         c['advice'] = _advice(material, True, T is not None)
         return {'candidates': [c], 'starts': [(th, None) for th in starts], 'material': material,
@@ -973,7 +980,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
              'material_spec': quick_spec(rep_out, fit=False),
              'min_e2': float(np.min(np.imag(eps))), 'fom90': r.params_fom90 or {},
              'at_bounds': _at_bounds(r, spec, idx, thk_bounds if fit_thk else (0, np.inf))}
-        c['light'], c['reasons'] = _judge(c, thickness_guess, rival if base else None)
+        c['light'], c['reasons'] = _judge(c, thickness_guess, rival if base else None, material)
         return c
 
     n_osc = len(rep_b['oscs'])

@@ -1716,7 +1716,7 @@ async function autoQ() {
    autoCands.map((c, i) => `<div class="cand" data-ci="${i}"><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span>${LIGHT[c.light] || ''}</span><b>${esc(c.label)}</b>${i === 0 ? '<span class="tag">建議</span>' : ''}</div>` +
     `<div class="cand-st">MSE <b>${fmt(c.mse)}</b> · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span> · 厚度 ${fmt(c.thickness)} nm</div>` +
     `<div class="cand-why">${esc((c.reasons || []).join('；'))}</div></div>`).join('') +
-   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
+   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
    (best.advice ? `<div>${esc(best.advice)}</div>` : '');
  } catch(e) { $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }
  busy = false; setButtons();
