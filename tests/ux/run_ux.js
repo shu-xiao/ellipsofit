@@ -170,7 +170,8 @@ const scenarios = {
     const cramped = await p.$$eval('.layer .hd b', els => els.map(e => e.getBoundingClientRect()).filter(r => r.height > r.width * 1.5).length).catch(() => -1);
     check('S4.1', '膜層標頭沒有擠成直排', cramped === 0, `直排 ${cramped} 個`);
     await p.click('[data-t=eps]'); await p.waitForTimeout(800);
-    const hs = await p.$$eval('#epsSvg circle.h[data-h=peak]', a => a.map(x => +x.dataset.j));
+    // 把手：振盪器中心圓點（data-h=peak），Drude 是三角形（data-h=drude）
+    const hs = await p.$$eval('#epsSvg .h[data-h=peak], #epsSvg .h[data-h=drude]', a => a.map(x => +x.dataset.j));
     await (await p.$('#epsWrap')).screenshot({ path: path.join(OUT, 'shots', 'S4_eps_drag.png') });
     const model = await p.evaluate(() => JSON.parse(localStorage.getItem('ef_model')));
     const oscs = model.layers.flatMap(L => (L.osc || []).map(o => o.type || o.kind || '')).filter(Boolean);
@@ -186,6 +187,8 @@ const scenarios = {
       const before = await sig();
       await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await p.mouse.down();
       await p.mouse.move(bb.x + 60, bb.y - 30, { steps: 5 }); await p.mouse.up(); await p.waitForTimeout(1500);
+      // 主圖在拖曳分頁時是隱藏的：使用者會切回 Ψ/Δ 分頁看，這裡也一樣
+      await p.click('[data-t=pd]'); await p.waitForTimeout(800);
       check('S4.4', '還沒擬合前拖曳也會更新 Ψ/Δ 預覽（主圖曲線有變）', before !== await sig());
     }
     await p.click('[data-t=pd]');

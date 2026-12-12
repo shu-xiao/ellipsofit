@@ -44,7 +44,7 @@ button.sm{min-height:32px;padding:4px 9px;font-size:13px}
 .file input{font-size:14px;max-width:100%}
 .layer{background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}
 .layer .hd{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
-.layer .hd b{font-family:"Space Grotesk",sans-serif;font-size:15px;flex:0 0 auto;white-space:nowrap}
+.layer .hd b{font-family:"Space Grotesk",sans-serif;font-size:15px;flex:0 0 auto;white-space:nowrap;min-width:2em}
 .layer .hd input[type=text]{flex:1 1 5em;min-width:5em}.layer .hd select{flex:1 1 9em;min-width:0}.layer .hd button{flex:0 0 auto}
 .prm{display:grid;grid-template-columns:5.2em minmax(0,1fr) 22px minmax(0,.8fr) minmax(0,.8fr);gap:5px;align-items:center;margin:4px 0}
 .prm span{font-size:13px}.prm input[type=number]{padding:6px 4px;font-size:15px}
@@ -120,7 +120,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <label class="row"><input type="checkbox" id="splitWv" checked> Δ 是 WVASE 慣例（從 VASE 匯出的檔通常是）</label>
    <button id="splitApply" class="ghost">用這些設定重讀</button>
   </div>
-  <p class="note" style="margin:4px 0 0">分開的檔不用 header，檔名要含 psi 或 del（例如 S1_psi_70.dat、S1_del_70.dat）；角度寫在檔名、表頭，或填在上面。</p>
+  <p class="note" style="margin:4px 0 0" title="不用 header；角度寫在檔名（例如 S1_psi_70.dat、S1_del_70.dat）、表頭，或選完後填">Ψ、Δ 分開存：檔名含 psi／del，兩個一起選。</p>
   <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片（Claude 讀圖）</h3>
@@ -414,7 +414,7 @@ function startWorker() {
   if (m.type === 'status') { stage = m.text; $('prog').style.width = (m.step*25)+'%'; }
   else if (m.type === 'ready') { afterReady(); }
   else if (m.type === 'fatal') pyFail('Python 載入失敗：' + m.error);
-  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
+  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (progEl) progEl.textContent = '計算中… ' + t; else if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
   else if (pending[m.id]) { const {res, rej} = pending[m.id]; delete pending[m.id]; m.type === 'error' ? rej(m) : res(m.data); }
  };
 }
@@ -500,8 +500,19 @@ async function setReflection(f) {
   $('angleBox').innerHTML = dataInfo.angles.map((a,i)=>`<label class="row"><input type="checkbox" class="ang" data-a="${a}" checked> ${esc(a)}°</label>`).join('');
   $('dataInfo').textContent = `${f.name}：${wl.length} 個波長（${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm），角度 ${dataInfo.angles.join('°, ')}°` + (dataInfo.depol ? '，含 %Depol' : '');
   setStatus('資料已載入'); lastRes = null; enz = []; showEnz(); drawData();
- } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = `<span class="err">${esc(e.error||e)}</span>`; }
+ } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = readErrorHtml(f, e); }
  setButtons();
+}
+// 讀檔錯誤：白話說明＋怎麼修，原始訊息收在下面（去掉 Python 例外名稱和暫存路徑）
+function readErrorHtml(f, e) {
+ const raw = String(e && (e.error || e.message) || e).replace(/^\w+(Error|Exception):\s*/, '').replace(/\/upload\/[^\s,，)）]*/g, (m) => m.split('/').pop());
+ const name = f && f.name || '這個檔';
+ let why;
+ if (f && f.split) why = `Ψ、Δ 分開的檔讀不起來：${esc(raw)}`;
+ else if (/header|Psi_xx|欄|數據行|column/i.test(raw))
+  why = `讀不懂「${esc(name)}」的格式。可以用的格式：<br>・WVASE 匯出的 .dat（Ψ、Δ 在同一個檔），直接選這個檔；<br>・Ψ、Δ 分開存的兩個檔：<b>檔名要含 psi 或 del</b>（例如 S1_psi_70.dat、S1_del_70.dat），兩個一起選；角度寫在檔名、表頭，或選完後填。`;
+ else why = `讀不懂「${esc(name)}」：${esc(raw)}`;
+ return `<span class="err">${why}</span><details style="margin-top:4px"><summary class="note" style="margin:0">原始訊息</summary><span class="note">${esc(raw)}</span></details>`;
 }
 // Ψ、Δ 分開的檔：依檔名分類累積，兩種都有才合併
 let splitBuf = {psi: [], delta: []};
@@ -660,7 +671,7 @@ let liveT = null;
 function livePreview() {
  clearTimeout(liveT);
  liveT = setTimeout(() => {
-  if (busy || !ready || !jsData.R || !lastRes || multiRes) return;
+  if (busy || !ready || !jsData.R || multiRes) return;   // 還沒擬合過也即時畫模型曲線
   try {
    const r = EFCore.simulate(buildConfig().job, jsData.R, jsData.T);
    r.kind = 'sim'; lastRes = r; showResult();
@@ -961,9 +972,14 @@ $('globOn').onchange = () => {
  syncGlobHint();
 };
 $('globSugBtn').onclick = () => { const sg = globSuggest(nFree()); $('glob').value = sg.g; $('guess').value = sg.n; syncGlobHint(); };
+// 重新整理後保留 Global fit 設定
+try { const gs = JSON.parse(localStorage.getItem('ef_glob') || 'null'); if (gs && [...$('glob').options].some(o => o.value === gs.g)) { $('glob').value = gs.g; $('guess').value = gs.n; } } catch(e) {}
+const keepGlob = () => { try { localStorage.setItem('ef_glob', JSON.stringify({g: $('glob').value, n: $('guess').value})); } catch(e) {} };
 $('glob').addEventListener('change', syncGlobHint); $('guess').addEventListener('input', syncGlobHint); syncGlobHint();
+for (const id of ['glob', 'guess', 'globOn']) $(id).addEventListener('change', keepGlob);
+$('guess').addEventListener('input', keepGlob); $('globSugBtn').addEventListener('click', keepGlob);
 // ---------- 進階分析（Python：ellipsometry.core.advanced）----------
-let progLabel = 'Auto fit', plRes = {}, hpLast = null;
+let progLabel = 'Auto fit', progEl = null, plRes = {}, hpLast = null;   // progEl：進階分析進行中時，進度寫在它自己的面板
 function filmList() { const n = model.layers.length; return model.layers.map((L, i) => [L, i]).filter(([L, i]) => i > 0 && i < n - 1); }
 function refreshAdv() {
  const films = filmList().map(([L, i]) => `<option value="${i}">${esc(L.name || 'L' + i)}</option>`).join('');
@@ -979,10 +995,10 @@ function refreshAdv() {
 function miniLayout(x, y, extra) { return layout(Object.assign({height: 260, margin: {l: 56, r: 12, t: 10, b: 40}, shapes: [], annotations: [], xaxis: {title: x, gridcolor: css('--line')}, yaxis: {title: y, gridcolor: css('--line')}}, extra || {})); }
 async function advRun(kind, opts, info) {
  const {job} = buildConfig();
- busy = true; setButtons(); progLabel = info.dataset.label || '進階分析'; info.textContent = '計算中…（第一次會等 Python 載入）';
+ busy = true; setButtons(); progLabel = info.dataset.label || '進階分析'; progEl = info; info.textContent = '計算中…（第一次會等 Python 載入）';
  try { return await call('advanced', {kind, cfg: JSON.stringify(job), opts: JSON.stringify(opts)}); }
  catch (e) { info.innerHTML = `<span class="err">${esc(e.error || e)}</span>`; return null; }
- finally { busy = false; progLabel = 'Auto fit'; setButtons(); }
+ finally { busy = false; progLabel = 'Auto fit'; progEl = null; setButtons(); }
 }
 $('btnPl').onclick = async () => {
  const p = $('plParam').value; if (!p) return;
