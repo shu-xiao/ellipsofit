@@ -82,3 +82,28 @@ def test_staged_simple_recovers_drude_lorentz_without_cauchy():
     lor = [o for o in best['oscillators'] if o['type'] == 'lorentz']
     assert len(lor) == 1 and lor[0]['en'] == pytest.approx(3.2, abs=0.1)
     assert any(o['type'] == 'drude' for o in best['oscillators'])
+
+
+def test_full_mode_optional_steps_are_faster_and_still_find_answer():
+    """Full 模式關掉慢的步驟：厚度起點變少、逐點 n,k 只取部分波長，仍找回 18 nm + 1 個 Lorentz"""
+    from ellipsometry.core.autofit import _thk_grid, point_by_point, FULL_DEFAULTS
+    g = [3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450]
+    assert _thk_grid(g, FULL_DEFAULTS) == g
+    assert len(_thk_grid(g, {'scan': False})) == 5
+    assert _thk_grid(g, {'thickness_guess': 20}) == [12.0, 20.0, 32.0]
+    air = {'name': 'air', 'material': 'air', 'thickness': 'infinite'}
+    sub = {'name': 'sub', 'material': 'Al2O3', 'thickness': 5e5, 'coherent': False}
+    film = quick_spec({'e1': 2.5, 'oscs': [{'type': 'drude', 'amp': 40.0, 'br': 0.4},
+                       {'type': 'lorentz', 'amp': 4.0, 'en': 3.2, 'br': 1.8}], 'pole': None}, fit=False)
+    truth = {'layers': [air, {'name': 'film', 'material': film, 'thickness': 18.0, 'coherent': True}, sub],
+             'fit': {'target': 'both'}}
+    d, T = generate_data(truth, np.arange(300, 1701, 10.0), [65, 70, 75], noise_psi=0.02,
+                         noise_delta=0.05, noise_T=0.001, include_T=True, seed=1)
+    n, k, ok = point_by_point(truth, 1, d, None, 18.0, lambda w: (2.0, 2.0), max_points=20)
+    assert ok.sum() == 20
+    start = {**truth, 'layers': [air, {'name': 'film', 'material': 'air', 'thickness': 10}, sub]}
+    out = staged_autofit(start, d, T, film_index=1, kind='simple', n_lorentz=3,
+                         opts={'thickness_guess': 20, 'extras': False})
+    best = out['candidates'][0]
+    assert best['thickness'] == pytest.approx(18.0, abs=0.5)
+    assert sum(o['type'] == 'lorentz' for o in best['oscillators']) == 1

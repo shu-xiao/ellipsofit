@@ -288,7 +288,7 @@ def staged(cfg_json: str, opts_json: str, progress=None) -> str:
 
     out = staged_autofit(cfg['model'], d, T, film_index=int(opts.get('film', 1)),
                          kind=opts.get('kind', 'drude_lorentz'), progress=say,
-                         n_lorentz=int(opts.get('n_lorentz', 2)))
+                         n_lorentz=int(opts.get('n_lorentz', 2)), opts=opts.get('steps'))
     out['elapsed'] = time.time() - t0
     return json.dumps(_clean(out))
 

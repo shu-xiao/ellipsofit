@@ -95,6 +95,9 @@ body.m-auto .manual,body.m-man .autoonly{display:none!important}
 #autoInfo td:has(>button[data-cand])+td+td,#autoInfo tr:not(:has(td:nth-child(9))) td:has(>button[data-cand])+td{min-width:9em}
 .mini{height:260px;margin-top:6px}
 .advHead{margin:22px 0 6px;font-size:16px;color:var(--mute);border-top:1px solid var(--line);padding-top:14px}
+.advAll>summary{list-style:none;cursor:pointer;font-weight:600}.advAll>summary::-webkit-details-marker{display:none}
+.advAll>summary::before{content:'>';display:inline-block;width:1em;margin-right:6px;transition:transform .15s}.advAll[open]>summary::before{transform:rotate(90deg)}
+.flowDoc{max-width:1600px;margin:0 auto 32px;padding:0 20px}.flowBody{max-width:960px;font-size:14px;line-height:1.6}.flowBody h3{font-size:15px;margin:16px 0 6px}.flowBody li{margin:4px 0}
 button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 #autoPanel .grid2>div[hidden]{display:none}
 </style>
@@ -154,23 +157,28 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <section class="panel autoonly" id="autoPanel">
   <h2>2 · Auto fit</h2>
   <div class="row" style="margin-bottom:10px">
-   <span class="seg" role="radiogroup" aria-labelledby="autoSpeedL"><button type="button" class="sm on" role="radio" aria-checked="true" data-speed="Q">Quick</button><button type="button" class="sm" role="radio" aria-checked="false" data-speed="F">徹底</button></span>
+   <span class="seg" role="radiogroup" aria-labelledby="autoSpeedL"><button type="button" class="sm on" role="radio" aria-checked="true" data-speed="Q">Quick</button><button type="button" class="sm" role="radio" aria-checked="false" data-speed="F">Full</button></span>
    <span class="note" id="autoSpeedNote" style="margin:0"></span><span id="autoSpeedL" hidden>Auto fit 速度</span>
   </div>
   <div class="grid2">
    <div><label for="autoSub">基板</label><select id="autoSub"></select></div>
    <div id="autoLayerBox"><label for="autoLayer">要擬合的膜</label><select id="autoLayer"></select></div>
    <div class="aq"><label for="autoMat">薄膜材料類別</label><select id="autoMat"><option value="metal">金屬（Drude + 2 Lorentz）</option><option value="semiconductor">半導體（Tauc-Lorentz + UV pole）</option><option value="insulator">絕緣體／透明（ε∞ + UV pole）</option></select></div>
-   <div class="aq"><label for="autoThk">大約厚度 nm</label><input type="number" step="any" id="autoThk" placeholder="不知道就留空或填 0（自動）"></div>
+   <div id="autoThkBox"><label for="autoThk">大約厚度 nm</label><input type="number" step="any" id="autoThk" placeholder="不知道就留空或填 0（自動）"></div>
    <div class="aq" id="autoEgBox"><label for="autoEg">大約帶隙 eV</label><input type="number" step="any" id="autoEg" placeholder="可留空"></div>
    <div class="aq" id="autoLibBox"><label for="autoLib">材料庫 ε（超薄膜用，可留空）</label><input type="text" id="autoLib" list="autoLibList"><datalist id="autoLibList"></datalist></div>
-   <div class="af"><label for="autoMode">徹底模式的方式</label><select id="autoMode"><option value="AB">兩種都跑，一起比較</option><option value="A">從過去紀錄找起點</option><option value="B">逐步建模（WVASE 流程）</option></select></div>
+   <div class="af"><label for="autoMode">Full 模式的方式</label><select id="autoMode"><option value="AB">兩種都跑，一起比較</option><option value="A">從過去紀錄找起點</option><option value="B">逐步建模（WVASE 流程）</option></select></div>
    <div class="af" id="autoKindBox"><label for="autoKind">膜的類型</label><select id="autoKind"><option value="simple">由簡入繁：Drude 起始，逐一加 Lorentz（吸收膜，預設）</option><option value="drude_lorentz">Drude + Lorentz（固定數目）</option><option value="auto">自動判斷振盪器</option><option value="dielectric">介電（透明）</option><option value="metal">金屬</option></select></div>
    <div class="af" id="autoNBox"><label for="autoN" id="autoNL">Lorentz 數</label><input type="number" id="autoN" value="3" min="1" max="5"></div>
   </div>
-  <div class="row" style="margin-top:8px"><label for="autoBackThk">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:6em">
-   <label class="row"><input type="checkbox" id="autoBack"> 算背面反射（透明基板，而且有量穿透 T）</label></div>
-  <div style="margin-top:12px"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
+  <div class="af" id="autoStepsBox" style="margin-top:6px"><span class="note" style="margin:0">要跑的步驟（關掉比較快）</span>
+   <label class="row"><input type="checkbox" id="stScan" checked> 完整厚度掃描<span class="note" style="margin:0 0 0 4px" id="stScanNote"></span></label>
+   <label class="row"><input type="checkbox" id="stPbpAll"> 逐點 n,k 用全部波長<span class="note" style="margin:0 0 0 4px">（關掉時，由簡入繁和 Drude + Lorentz 最多取 40 個波長，快很多）</span></label>
+   <label class="row"><input type="checkbox" id="stExtras" checked> 最後試加振盪器、試拿掉 Drude</label></div>
+  <div class="row" style="margin-top:6px"><label for="autoBackThk">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:6em">
+   <label class="row"><input type="checkbox" id="autoBack"> 穿透：考慮背面反射</label></div>
+  <div id="globSlot"></div>
+  <div style="margin-top:8px"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
   <p class="note" id="autoRange" style="margin:6px 0 0"></p>
  </section>
  <section class="panel" style="border:0">
@@ -179,7 +187,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <button class="manual" id="btnSim" disabled>只計算模型</button>
    <button class="danger" id="btnStop" disabled>停止</button>
   </div>
-  <div class="row" style="margin:6px 0 0;gap:8px;align-items:center"><label class="row" style="margin:0;font-weight:600"><input type="checkbox" id="globOn"> Global fit 開</label><span class="note" id="globHint" style="margin:0"></span></div>
+  <div class="row" id="globRow" style="margin:6px 0 0;gap:8px;align-items:center"><label class="row" style="margin:0;font-weight:600"><input type="checkbox" id="globOn"> Global fit 開</label><span class="note" id="globHint" style="margin:0"></span></div>
   <div class="bar"><i id="prog"></i></div>
   <div id="runInfo" class="note"></div>
   <div class="row manual" style="margin-top:10px">
@@ -191,10 +199,10 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <textarea id="modelText" hidden aria-label="模型 JSON"></textarea>
   <div id="autoInfo" class="note autoonly"></div>
  </section>
- <h2 class="advHead">進階功能</h2>
+ <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
  <details class="panel adv" id="globBox" open>
   <summary>Global fit（多起點全域搜尋）</summary>
-  <p class="note">擬合容易卡在局部最小值時用：從多個起點各跑一次，留 MSE 最低的。<b>這裡只是設定，不會自己跑</b>：打開「開始擬合」下方的「Global fit 開」（或這裡方式選 Grid／Random）之後，按「開始擬合」（手動建模）或在 Auto fit 結果按「套用」接著做的完整擬合，才會先跑 Global fit。選「關閉」就是一般擬合。起點越多越久。</p>
+  <p class="note">擬合容易卡在局部最小值時用：從多個起點各跑一次，留 MSE 最低的。<b>這裡只是設定，不會自己跑</b>：打開「Global fit 開」（Auto fit 模式在「穿透：考慮背面反射」下方，手動建模在「開始擬合」下方；或這裡方式選 Grid／Random）之後，按「開始擬合」（手動建模）或在 Auto fit 結果按「套用」接著做的完整擬合，才會先跑 Global fit。選「關閉」就是一般擬合。起點越多越久。</p>
   <div class="grid2">
    <div><label for="glob">方式</label><select id="glob"><option value="off">關閉（Normal fit）</option><option value="grid">Grid：每個參數取幾個值排列組合</option><option value="random">Random：在上下限內隨機取起點</option></select></div>
    <div><label for="guess">每參數猜測數 / 起點數</label><input type="number" id="guess" value="3" min="1"></div>
@@ -298,6 +306,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <h3 style="font-size:15px;margin:12px 0 4px">最近的擬合紀錄</h3>
   <div id="recList" class="scroll"></div>
  </details>
+ </details>
 </aside>
 <div class="out">
  <div class="row" id="msView" hidden style="margin-bottom:8px"></div>
@@ -305,7 +314,8 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <div class="note" id="enzInfo" style="margin:-4px 0 10px"></div>
  <div class="row" style="justify-content:space-between;align-items:flex-end">
  <div class="tabs" role="tablist" style="flex:1 1 auto;margin-bottom:0">
-  <button role="tab" aria-selected="true" data-t="pd">Ψ / Δ</button>
+  <button role="tab" aria-selected="true" data-t="psi">Ψ</button>
+  <button role="tab" aria-selected="false" data-t="del">Δ</button>
   <button role="tab" aria-selected="false" data-t="res">殘差</button>
   <button role="tab" aria-selected="false" data-t="T">T</button>
   <button role="tab" aria-selected="false" data-t="nk">n, k</button>
@@ -337,6 +347,35 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <p class="note" style="margin-top:18px">計算核心是 ellipsofit（Python），以 Pyodide 在瀏覽器裡執行。MSE、90% 信賴區間與相關係數依 WVASE 手冊 Vol2 第 11 章定義。</p>
 </div>
 </main>
+<section class="flowDoc">
+ <details id="flowAll" class="advAll"><summary class="advHead">Auto fit 流程說明</summary>
+ <div class="flowBody">
+  <h3>Quick（直接一次擬合，幾秒）</h3>
+  <ol>
+   <li><b>起始模型：</b>依「薄膜材料類別」選固定的少參數模型。金屬：e1 offset + Drude + 2 Lorentz；半導體：e1 offset + UV pole（只擬強度）+ 1 個 Tauc-Lorentz；絕緣體：e1 offset + UV pole。基板預設不透明，有穿透數據才算背面。</li>
+   <li><b>厚度起點：</b>有填大約厚度就試它的 ½ 到 2 倍（5 個點），厚度範圍是它的 1/10 到 10 倍。沒填就試 1 到 200 nm 的 8 個點（金屬 1 到 100 nm），厚度範圍 0.1 到 1000 nm。每個起點短擬合 10 次。</li>
+   <li><b>完整擬合：</b>最好的起點把厚度和色散參數全部一起擬合（不分步），拿掉振幅接近 0 的振盪器。</li>
+   <li><b>變體比較：</b>e1 offset 放開或固定為 1、厚度放開或固定在大約厚度、加或不加 UV pole，依 AIC 排序，第一個是建議。</li>
+   <li><b>燈號：</b>ε2 &lt; 0、參數撞邊界、參數相關太高、厚度偏離大約厚度、金屬厚度超過約 100 nm、有別的解差不多好，會給黃燈或紅燈。</li>
+  </ol>
+  <h3>Full（由簡入繁，較慢）</h3>
+  <p>「Full 模式的方式」有三種：兩種都跑一起比較、從過去紀錄找起點（A）、逐步建模（B，WVASE 流程）。</p>
+  <p><b>A 從過去紀錄找起點：</b>把目前模型、套用材料預設的版本、同樣膜層數和基板的過去擬合紀錄（最多 25 個）都算一次 MSE，取最好的 3 個各短擬合 8 次，再用最好的做完整擬合。</p>
+  <p><b>B 逐步建模</b>，依「膜的類型」：</p>
+  <ul>
+   <li><b>由簡入繁（預設，吸收膜）：</b>① e1 + Drude 試 13 個厚度起點（3 到 450 nm），取最好的 2 個完整擬合；② 固定厚度求逐點 n,k，得到數據要的 ε2；③ 在 ε2 殘差最大的地方加一個 Lorentz，依序只放開新振盪器的 Amp → Amp、Br → Amp、Br、En，最後全部參數連厚度一起擬；MSE 降超過 10%、ΔAIC &lt; −10、參數相關 &lt; 0.98 才保留，否則停止，最多加到「Lorentz 最多幾個」；厚度變很多時重算一次逐點 n,k；④ Drude 振幅被壓到 0 時試拿掉 Drude。</li>
+   <li><b>Drude + Lorentz（固定數目）：</b>① e1 + Drude + n 個 Lorentz 試 13 個厚度起點，取最好的 2 個完整擬合；② 用逐點 ε 重新校正振盪器初值再擬一次；③ 另外試多一個 Lorentz，只當參考。</li>
+   <li><b>介電（透明）：</b>① 在長波長透明區用 Cauchy 試 12 個厚度起點（5 到 900 nm），留最多 3 個不同的厚度；② 各自求逐點 n,k；③ 在 ε2 峰上放 Lorentz（最多 3 個）加一個量測範圍外的 UV Lorentz，先對逐點 ε 擬合；④ 全部擬合，留最好的厚度；⑤ 在殘差最大處試加 Gaussian，最多 2 次。</li>
+   <li><b>金屬：</b>同介電，但第 ① 步用 Drude + UV Lorentz 試 9 個厚度起點（3 到 100 nm），不用 Cauchy。</li>
+   <li><b>自動判斷振盪器：</b>介電和金屬兩條都跑，一起比較。</li>
+  </ul>
+  <p><b>要跑的步驟（關掉比較快）：</b>「完整厚度掃描」關掉只試 5 個起點；有填大約厚度時只試它的 0.6、1、1.6 倍。「逐點 n,k 用全部波長」沒勾時，由簡入繁和 Drude + Lorentz 最多取 40 個波長（逐點 n,k 通常佔一半以上的時間）；介電、金屬、自動判斷照舊用全部波長，因為它們靠逐點 ε 放振盪器。「最後試加振盪器」關掉就跳過試加 Gaussian、多一個 Lorentz 和拿掉 Drude。</p>
+  <h3>套用候選</h3>
+  <p>按「套用」會把候選的厚度和振盪器寫進手動模型，圖上先顯示候選的結果，接著在背景跑一次完整擬合：照「擬合設定」的引擎，迭代最多 32 次，厚度上限 1000 nm（候選更厚時是它的 2 倍）；有勾「Global fit 開」會先跑多起點。跑完更新結果、±90% 和相關係數；按「復原到套用前」可以退回。</p>
+  <p class="note">Auto fit 裡的每一次擬合最多 32 次迭代。手動「開始擬合」照「擬合設定」。</p>
+ </div>
+ </details>
+</section>
 <!-- Plotly 放在 Artifact 自己的檔案裡（basic 版，只有 scatter/bar/pie，本頁只用 scatter）；載不到才退回 CDN -->
 <script src="plotly-basic.min.js"></script>
 <script src="core.js"></script>
@@ -381,7 +420,7 @@ let pyWait = null, pyWaitRes = null, pyWaitRej = null;
 const pending = {};
 let uploaded = {R:null, T:null, mats:[]};
 let msList = [], multiRes = null, genOut = null;
-let tab = 'pd';
+let tab = 'psi';
 
 function load(k){ try { return JSON.parse(localStorage.getItem(k)); } catch(e) { return null; } }
 function save(){ try { localStorage.setItem('ef_model', JSON.stringify(model)); } catch(e) {} if (typeof syncGlobHint === 'function' && $('glob')) syncGlobHint(); }
@@ -838,7 +877,7 @@ let enz = [];   // [{name, nm, eV, inRange, dir}]
 const enzIn = () => enz.filter(z => z.inRange);
 // 擬合範圍外的資料畫灰底（WVASE Range Select）
 function rangeShapes() {
- if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'pd' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
+ if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'psi' && tab !== 'del' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
  const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
  const a = num($('wmin').value, lo), b = num($('wmax').value, hi), out = [];
  const X = (w) => xUnit === 'eV' ? HC / w : w;
@@ -898,20 +937,24 @@ function draw() {
  $('empty').hidden = true; $('plot').hidden = false;
  const tr = [], wl = toX(d.wavelength);
  const col = (M, j) => M.map(r => r[j]);
- if (tab === 'pd' || tab === 'res') {
+ if (tab === 'psi' || tab === 'del') {
+  // Ψ、Δ 各一個分頁，各自一條 y 軸（量測虛線、擬合實線）
+  const isPsi = tab === 'psi', meas = isPsi ? d.psi_meas : d.delta_meas, fit = isPsi ? d.psi_fit : d.delta_fit, f = isPsi ? (v => v) : dW, sym = isPsi ? 'Ψ' : 'Δ';
   d.angles.forEach((a, j) => {
-   const c = C[j % C.length], cd = CD[j % CD.length], cf = CF[j % CF.length];
-   if (tab === 'pd') {
-    tr.push({x:wl, y:col(d.psi_meas,j), name:`Ψ ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
-    tr.push({x:wl, y:col(d.delta_meas,j).map(dW), name:`Δ ${a}° 量測`, yaxis:'y2', mode:'lines', line:{color:cd, width:1.8, dash:'dashdot'}});
-    if (d.psi_fit) { tr.push({x:wl, y:col(d.psi_fit,j), name:`Ψ ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
-     tr.push({x:wl, y:col(d.delta_fit,j).map(dW), name:`Δ ${a}° 擬合`, yaxis:'y2', mode:'lines', line:{color:cf, width:2, dash:'dot'}}); }
-   } else if (d.psi_fit) {
+   const cd = CD[j % CD.length], cf = CF[j % CF.length];
+   tr.push({x:wl, y:col(meas,j).map(f), name:`${sym} ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
+   if (fit) tr.push({x:wl, y:col(fit,j).map(f), name:`${sym} ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
+  });
+  plotReact('plot', tr, layout({yaxis:{title: isPsi ? 'Ψ (°)' : 'Δ (°，WVASE 慣例)', gridcolor:css('--line')}}), {responsive:true, displaylogo:false});
+ } else if (tab === 'res') {
+  d.angles.forEach((a, j) => {
+   const c = C[j % C.length];
+   if (d.psi_fit) {
     tr.push({x:wl, y:col(d.psi_fit,j).map((v,i)=>v-d.psi_meas[i][j]), name:`ΔΨ ${a}°`, mode:'lines', line:{color:c}});
     tr.push({x:wl, y:col(d.delta_fit,j).map((v,i)=>((d.delta_meas[i][j]-v+540)%360)-180), name:`ΔΔ ${a}°`, yaxis:'y2', mode:'lines', line:{color:c, dash:'dot'}});
    }
   });
-  plotReact('plot', tr, layout({yaxis:{title: tab==='pd'?'Ψ (°)':'Ψ 殘差 (°)', gridcolor:css('--line')}, yaxis2:{title: tab==='pd'?'Δ (°，WVASE 慣例)':'Δ 殘差 (°)', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
+  plotReact('plot', tr, layout({yaxis:{title:'Ψ 殘差 (°)', gridcolor:css('--line')}, yaxis2:{title:'Δ 殘差 (°)', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
  } else if (tab === 'T') {
   if (d.T_meas) tr.push({x:wl, y:d.T_meas, name:'T 量測', mode:'lines', line:{color:CD[0], width:1.8, dash:'dash'}});
   if (d.T_fit) tr.push({x:wl, y:d.T_fit, name:'T 擬合', mode:'lines', line:{color:CF[0], width:2}});
@@ -1013,7 +1056,19 @@ async function copyText(t, what) {
  catch(e) { const ta = $('modelText'); ta.hidden = false; ta.value = t; ta.select(); setStatus(`無法自動複製，請從文字框複製${what}`); }
 }
 
+// 進階功能整個收在可收合的框，記住上次展開或收合
+try { $('advAll').open = localStorage.getItem('ef_advOpen') === '1'; } catch(e) {}
+$('advAll').addEventListener('toggle', () => { try { localStorage.setItem('ef_advOpen', $('advAll').open ? '1' : '0'); } catch(e) {} });
+try { $('flowAll').open = localStorage.getItem('ef_flowOpen') === '1'; } catch(e) {}
+$('flowAll').addEventListener('toggle', () => { try { localStorage.setItem('ef_flowOpen', $('flowAll').open ? '1' : '0'); } catch(e) {} });
 // Global fit 狀態提示（設定在最下方「進階功能」）
+// 開關列 #globRow：Auto fit 模式放在「穿透：考慮背面反射」下方（#globSlot），手動建模放回「開始擬合」下方
+const globHome = $('globRow').nextElementSibling;
+function placeGlob(auto) {
+ const r = $('globRow');
+ if (auto) { r.style.margin = '4px 0 0'; $('globSlot').appendChild(r); }
+ else { r.style.margin = '6px 0 0'; globHome.parentNode.insertBefore(r, globHome); }
+}
 // 目前要擬合的參數個數（膜的光學參數、厚度、角度偏移等）
 function nFree() {
  const {job} = buildConfig(), m = job.model;
@@ -1028,8 +1083,12 @@ function syncGlobHint() {
  $('globSug').innerHTML = `目前有 <b>${N}</b> 個擬合參數。` + (g === 'grid' ? `Grid 每參數 ${esc(n)} 個值 → <b>${gridStarts > 1e6 ? '超過一百萬' : gridStarts.toLocaleString()}</b> 個起點${gridStarts > 300 ? '（太多，會跑很久）' : ''}。` : '') +
   `建議：<b>${sg.g === 'grid' ? `Grid，每參數 3 個值（${sg.starts} 個起點）` : `Random，${sg.n} 個起點`}</b>。每個起點先跑 5 次迭代，最好的再完整擬合。參數上下限要設合理，起點都在上下限內取。〔經驗值〕「套用建議值」會填入上面兩格並打開 Global fit，按「開始擬合」才會跑。`;
  $('globOn').checked = g !== 'off';
- $('globHint').innerHTML = (g === 'off' ? '關閉：擬合只從目前數值出發（一般擬合）' : `下一次擬合會先跑 ${g === 'grid' ? `Grid（每參數 ${esc(n)} 個值）` : `Random（${esc(n)} 個起點）`}`) + `　<a href="#globBox" id="globGo">設定</a>`;
- $('globGo').onclick = (e) => { e.preventDefault(); $('globBox').open = true; $('globBox').scrollIntoView({behavior: 'smooth', block: 'center'}); };
+ const what = g === 'grid' ? `Grid（每參數 ${esc(n)} 個值）` : `Random（${esc(n)} 個起點）`;
+ // Auto fit 本身不跑 Global fit（autofit 會拿掉 fit.global），只有按「套用」後接著的完整擬合會跑
+ $('globHint').innerHTML = (document.body.classList.contains('m-auto')
+   ? (g === 'off' ? '關閉：套用結果後的完整擬合只從目前數值出發' : `套用結果後的完整擬合會先跑 ${what}`)
+   : (g === 'off' ? '關閉：擬合只從目前數值出發（一般擬合）' : `下一次擬合會先跑 ${what}`)) + `　<a href="#globBox" id="globGo">設定</a>`;
+ $('globGo').onclick = (e) => { e.preventDefault(); $('advAll').open = true; $('globBox').open = true; $('globBox').scrollIntoView({behavior: 'smooth', block: 'center'}); };
 }
 // 開關：打開時用目前方式；原本關閉就套建議值
 $('globOn').onchange = () => {
@@ -1170,7 +1229,7 @@ async function plotImage(t) {
 async function reportHtml() {
  const r = lastRes, e = (s) => esc(s == null ? '' : s);
  const imgs = [];
- for (const [t, title] of [['pd', 'Ψ / Δ'], ['res', '殘差'], ['T', 'T'], ['nk', 'n, k'], ['e12', 'ε₁, ε₂']]) { if (t === 'T' && !r.T_fit) continue; const src = await plotImage(t); if (src) imgs.push(`<h3>${title}</h3><img src="${src}" alt="${title}">`); }
+ for (const [t, title] of [['psi', 'Ψ'], ['del', 'Δ'], ['res', '殘差'], ['T', 'T'], ['nk', 'n, k'], ['e12', 'ε₁, ε₂']]) { if (t === 'T' && !r.T_fit) continue; const src = await plotImage(t); if (src) imgs.push(`<h3>${title}</h3><img src="${src}" alt="${title}">`); }
  const layers = model.layers.map((L, i) => `<tr><td>${i === 0 ? '環境' : i === model.layers.length - 1 ? '基板' : '膜'}</td><td>${e(L.name || L.material || L.kind)}</td><td>${L.thk ? e(L.thk.v) + ' nm' : ''}</td></tr>`).join('');
  const params = r.vary.map(n => { const p = plRes[n]; return `<tr><td>${e(pname(n))}</td><td class="n">${e(fmt(r.params[n]))}</td><td class="n">${r.fom90[n] != null ? '± ' + e(fmt(r.fom90[n])) : '—'}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
  const cn = r.corr_names || [];
@@ -1552,7 +1611,7 @@ async function autoA(final = true) {
   model = top[0].m; renderLayers(); save();
   busy = false; setButtons();
   info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
-  await run('fit', {undo: start});
+  await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
   $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
  } catch(e) {
   info('Auto fit 失敗：' + (e.error || e.message || e));
@@ -1574,10 +1633,14 @@ function syncAutoMode() {
  document.querySelectorAll('#autoPanel .aq').forEach(e => e.hidden = !q);
  document.querySelectorAll('#autoPanel .af').forEach(e => e.hidden = q);
  if (q) {
+  $('autoThkBox').hidden = false;
   $('autoEgBox').hidden = $('autoMat').value !== 'semiconductor';
   const t = parseFloat($('autoThk').value); $('autoLibBox').hidden = !(t > 0 && t < 10);
  } else {
-  $('autoKindBox').hidden = m === 'A';
+  $('autoKindBox').hidden = $('autoStepsBox').hidden = $('autoThkBox').hidden = m === 'A';
+  const tg = parseFloat($('autoThk').value) > 0;
+  $('stScan').disabled = tg;
+  $('stScanNote').textContent = tg ? '（有填大約厚度：只試它附近 3 個起點）' : '（關掉只試 5 個起點）';
   const k = $('autoKind').value;
   $('autoNBox').hidden = m === 'A' || (k !== 'drude_lorentz' && k !== 'simple');
   $('autoNL').textContent = k === 'simple' ? 'Lorentz 最多幾個' : 'Lorentz 數';
@@ -1612,11 +1675,15 @@ function setMode(m) {
  document.body.classList.toggle('m-auto', m === 'auto'); document.body.classList.toggle('m-man', m !== 'auto');
  document.querySelectorAll('[data-mode]').forEach(b => { const on = b.dataset.mode === m; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
  if (m === 'auto') syncAutoMode();
+ placeGlob(m === 'auto'); syncGlobHint();
 }
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 setMode(uiMode);
 $('autoMode').onchange = syncAutoMode;
 $('autoKind').onchange = syncAutoMode;
+// Full 模式「要跑的步驟」記在瀏覽器裡
+try { const st = JSON.parse(localStorage.getItem('ef_fullSteps') || 'null'); if (st) for (const id of ['stScan', 'stPbpAll', 'stExtras']) if (id in st) $(id).checked = !!st[id]; } catch(e) {}
+for (const id of ['stScan', 'stPbpAll', 'stExtras']) $(id).onchange = () => { try { localStorage.setItem('ef_fullSteps', JSON.stringify({stScan: $('stScan').checked, stPbpAll: $('stPbpAll').checked, stExtras: $('stExtras').checked})); } catch(e) {} };
 const autoCands = [];
 function oscToLayer(L, c) {
  const B = {amp:[0, 1e4], en:[0.05, 30], br:[0.01, 20], Eg:[0.1, 10]};
@@ -1631,7 +1698,9 @@ async function autoB(extra) {
  const {job} = buildConfig();
  busy = true; setButtons();
  try {
-  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: $('autoKind').value, n_lorentz: num($('autoN').value, 2)})});
+  const tg = parseFloat($('autoThk').value);
+  const steps = {thickness_guess: tg > 0 ? tg : null, scan: $('stScan').checked, pbp_points: $('stPbpAll').checked ? null : 'auto', extras: $('stExtras').checked};
+  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: $('autoKind').value, n_lorentz: num($('autoN').value, 2), steps})});
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
   if (extra) autoCands.unshift(extra);
@@ -1659,16 +1728,22 @@ $('autoInfo').addEventListener('click', async (e) => {
  }
  else model.layers[c.film] = oscToLayer(model.layers[c.film], c);
  renderLayers(); save();
+ // 先用候選的參數算一次模型，馬上顯示曲線；完整擬合接著在背景（worker）跑，跑完再更新
+ await run('sim');
+ if (note) note.innerHTML = `已套用「${esc(c.label)}」：右邊先顯示這個候選的結果${c.mse != null ? `（Auto fit 的 MSE ${fmt(c.mse)}）` : ''}。完整擬合在背景跑，跑完會自動更新…`;
  const before = lastRes;
- await run('fit', {undo: start});
+ await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
  if (note) note.innerHTML = lastRes && lastRes !== before && lastRes.kind === 'fit'
-  ? `✓ 已套用「${esc(c.label)}」並完整擬合，MSE ${fmt(lastRes.mse)}。結果已寫入手動模型，右邊是擬合曲線和參數。<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
-  : `已套用「${esc(c.label)}」，但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
+  ? `✓ 已套用「${esc(c.label)}」，完整擬合跑完並更新結果：MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}。結果已寫入手動模型，右邊是擬合曲線和參數。<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  : `已套用「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
+const AUTO_MAX_ITER = 32;   // Auto fit：套用後的完整擬合最多 32 次迭代（手動「開始擬合」照擬合設定）
 function quickToLayer(L, c) {
- const thk = P(+(+c.thickness).toPrecision(6), !!c.fit_thickness, 0, 5000);
- if (typeof c.material_spec === 'string') return {kind:'lib', name: L.name, material: c.material_spec, thk: P(thk.v, true, 0, 5000)};
+ // 完整擬合的厚度上限和 Quick 一樣是 1000 nm（候選本身更厚時放寬到它的 2 倍，起點才不會超出範圍）
+ const tmax = Math.max(1000, 2 * (+c.thickness || 0));
+ const thk = P(+(+c.thickness).toPrecision(6), !!c.fit_thickness, 0, tmax);
+ if (typeof c.material_spec === 'string') return {kind:'lib', name: L.name, material: c.material_spec, thk: P(thk.v, true, 0, tmax)};
  const out = oscToLayer(L, c);
  out.thk = thk;
  out.e1 = P(+(+c.e1_offset).toPrecision(6), c.fit_e1 !== false, -20, 50);
@@ -1695,7 +1770,7 @@ async function autoQ() {
    autoCands.map((c, i) => `<div class="cand" data-ci="${i}"><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span>${LIGHT[c.light] || ''}</span><b>${esc(c.label)}</b>${i === 0 ? '<span class="tag">建議</span>' : ''}</div>` +
     `<div class="cand-st">MSE <b>${fmt(c.mse)}</b> · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span> · 厚度 ${fmt(c.thickness)} nm</div>` +
     `<div class="cand-why">${esc((c.reasons || []).join('；'))}</div></div>`).join('') +
-   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
+   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
    (best.advice ? `<div>${esc(best.advice)}</div>` : '');
  } catch(e) { $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }
  busy = false; setButtons();
@@ -1834,7 +1909,7 @@ $('genMs').onclick = async () => {
  genN++;
  try {
   await addSample({name: `模擬${genN}.dat`, bytes: genBytes(genOut.R_text)}, genOut.T_text ? {name: `模擬${genN}_T.dat`, bytes: genBytes(genOut.T_text)} : null);
-  $('msBox').open = true; setStatus('已加入多樣品清單');
+  $('advAll').open = $('msBox').open = true; setStatus('已加入多樣品清單');
  } catch(e) { setStatus('加入失敗：' + (e.error || e)); }
 };
 $('genDlR').onclick = () => genOut && download('generated_R.txt', genOut.R_text);

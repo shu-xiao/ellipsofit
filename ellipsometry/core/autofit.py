@@ -77,10 +77,13 @@ def _with_film(cfg, idx, material, thickness, fit_thk, thk_bounds=(0.5, 5000.0))
     return c
 
 
+AUTOFIT_MAX_ITER = 32   # Auto fit 裡每一次擬合最多 32 次迭代
+
+
 def _fit(cfg, data, T, max_iter=40):
     c = copy.deepcopy(cfg)
     c.setdefault('fit', {})
-    c['fit'].update({'engine': 'wvase', 'max_iter': max_iter, 'target': 'both'})
+    c['fit'].update({'engine': 'wvase', 'max_iter': min(int(max_iter), AUTOFIT_MAX_ITER), 'target': 'both'})
     c['fit'].pop('global', None)
     # Auto fit 的篩選擬合只給 10–60 次迭代，λ0 = 1e-3（接近 Gauss-Newton）才收斂得到；
     # 上下界仍用 fraction-to-boundary，不會像舊版一步把厚度撞到 0。
@@ -124,7 +127,7 @@ def _read_back(r, idx, e1, oscs):
 # 1. 厚度
 # ---------------------------------------------------------------------------
 
-def _thickness_dielectric(cfg, idx, data, T, say):
+def _thickness_dielectric(cfg, idx, data, T, say, o=None):
     wl = data.wavelength
     # 透明區：長波長那一半（至少 600 nm 起），避開吸收尾巴
     lo = max(float(wl.min()), min(max(600.0, 0.5 * float(wl.max())), float(np.percentile(wl, 50))))
@@ -133,7 +136,7 @@ def _thickness_dielectric(cfg, idx, data, T, say):
     mat = {'model': 'cauchy', 'params': {'A': 1.6, 'B': 0.01, 'C': 0.0}, 'fit': ['A', 'B'],
            'bounds': {'A': [1.0, 4.5], 'B': [-0.05, 0.5]}}
     results = []
-    grid = [5, 10, 20, 40, 70, 100, 150, 220, 320, 450, 650, 900]
+    grid = _thk_grid([5, 10, 20, 40, 70, 100, 150, 220, 320, 450, 650, 900], o or FULL_DEFAULTS)
     for k, th in enumerate(grid):
         say(f'定厚度（介電，{lo:.0f} nm 以上透明區）：起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -157,11 +160,11 @@ def _thickness_dielectric(cfg, idx, data, T, say):
     return dict(alts[0], alts=alts)
 
 
-def _thickness_metal(cfg, idx, data, T, say):
+def _thickness_metal(cfg, idx, data, T, say, o=None):
     oscs = [{'type': 'drude', 'amp': 60.0, 'br': 1.0},
             {'type': 'lorentz', 'amp': 3.0, 'en': 6.0, 'br': 3.0}]
     best = None
-    grid = [3, 6, 10, 15, 20, 30, 45, 70, 100]
+    grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100], o or FULL_DEFAULTS)
     for k, th in enumerate(grid):
         say(f'定厚度（金屬，Drude + UV Lorentz）：起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -179,6 +182,33 @@ def _thickness_metal(cfg, idx, data, T, say):
             'nk': lambda w, e1=e1, o2=o2: _nk_from_rep(e1, o2, w), 'e1': e1, 'oscs': o2}
 
 
+# Full 模式可以關掉的步驟（UI「要跑的步驟」）。預設照舊，只有逐點 n,k 預設取部分波長：
+# pbp_points='auto' → 由簡入繁、Drude + Lorentz 只取 40 個波長（逐點只拿來找殘差峰、校正初值）；
+# 介電／金屬／自動判斷靠逐點 ε 直接放振盪器，波長太少會放錯，所以照舊用全部波長。
+FULL_DEFAULTS = {'thickness_guess': None, 'scan': True, 'pbp_points': 'auto', 'extras': True}
+PBP_FAST_POINTS = 40
+
+
+def _full_opts(opts, kind=None) -> dict:
+    o = dict(FULL_DEFAULTS)
+    o.update({k: v for k, v in (opts or {}).items() if k in FULL_DEFAULTS})
+    if o['pbp_points'] == 'auto':
+        o['pbp_points'] = PBP_FAST_POINTS if kind in ('simple', 'drude_lorentz') else None
+    return o
+
+
+def _thk_grid(grid, o):
+    """厚度起點：有大約厚度就只試它附近 3 個；關掉完整掃描就從預設清單取 5 個"""
+    g = o.get('thickness_guess')
+    if g and float(g) > 0:
+        g = float(g)
+        return [round(g * f, 1) for f in (0.6, 1.0, 1.6)]
+    if not o.get('scan', True):
+        idx = np.unique(np.round(np.linspace(0, len(grid) - 1, 5)).astype(int))
+        return [grid[i] for i in idx]
+    return list(grid)
+
+
 def _nk_from_rep(e1, oscs, w):
     nc = np.sqrt(_eps_of(e1, oscs, np.atleast_1d(HC / np.asarray(w, dtype=float))))
     return float(np.real(nc)[0]), float(abs(np.imag(nc)[0]))
@@ -188,15 +218,18 @@ def _nk_from_rep(e1, oscs, w):
 # 2. 逐點 n, k
 # ---------------------------------------------------------------------------
 
-def point_by_point(cfg, idx, data, T, thk, nk0, say=None):
+def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
+    """逐波長求 n,k。max_points：波長太多時只均勻取這麼多個（只拿來放振盪器，不用每個波長都算）"""
     wl = data.wavelength
     order = np.argsort(wl)[::-1]
+    if max_points and order.size > int(max_points):
+        order = order[np.unique(np.round(np.linspace(0, order.size - 1, int(max_points))).astype(int))]
     n_out, k_out, ok = np.full(wl.size, np.nan), np.full(wl.size, np.nan), np.zeros(wl.size, bool)
     n, k = nk0(wl[order[0]])
     for c, i in enumerate(order):
         w = float(wl[i])
         if say and c % 20 == 0:
-            say(f'逐點求 n,k：{c+1}/{wl.size}（{w:.0f} nm）')
+            say(f'逐點求 n,k：{c+1}/{order.size}（{w:.0f} nm）')
         # 只用 Ψ/Δ：厚度還不準時，σ 很小的 T 會把逐點 n,k 拉到錯的解；T 留到後面全資料擬合再用
         d1, t1 = _crop(data, None, w - 1e-6, w + 1e-6)
         mat = {'model': 'constant', 'params': {'n': max(n, 0.05), 'k': max(k, 0.0)},
@@ -294,7 +327,7 @@ def drude_lorentz_start(n_lorentz: int = 2, Emin: float = 0.6, Emax: float = 4.1
     return oscs
 
 
-def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None, max_extra=1):
+def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None, max_extra=1, opts=None):
     """預設流程：固定 Drude + n 個 Lorentz 的結構
 
     1. 厚度 grid：每個厚度起點用 Drude + n Lorentz 全部參數短擬合
@@ -303,12 +336,15 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
     4. 另外試多一個 Lorentz（n+1），只當參考候選，不改預設結構
     """
     say = progress or (lambda s: None)
+    o = _full_opts(opts, 'drude_lorentz')
+    if not o['extras']:
+        max_extra = 0
     idx = film_index
     E = HC / data.wavelength
     e1_0, base = 2.0, drude_lorentz_start(n_lorentz, float(E.min()), float(E.max()))
     tag = f'Drude + {n_lorentz} Lorentz'
     trials = []
-    grid = [3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450]
+    grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
     for k, th in enumerate(grid):
         say(f'{tag}：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -335,7 +371,7 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
     r, thk, e1, oscs = best
     # 3. 逐點 ε 校正
     n, k, ok = point_by_point(cfg, idx, data, T, thk, lambda w: _nk_from_rep(e1, oscs, w),
-                              lambda s: say(f'{tag}：{s}'))
+                              lambda s: say(f'{tag}：{s}'), o['pbp_points'])
     pbp = {}
     if ok.sum() >= 5:
         eps = (n[ok] + 1j * k[ok]) ** 2
@@ -440,9 +476,10 @@ def _aic_r(r) -> float:
 
 
 def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
-                  min_gain=0.10, max_corr=0.98, daic_min=-10.0):
+                  min_gain=0.10, max_corr=0.98, daic_min=-10.0, opts=None):
     """由簡入繁（見本節說明）。回傳 {'candidates': [...], 'pbp': {...}, 'steps': [...]}"""
     say = progress or (lambda s: None)
+    o = _full_opts(opts, 'simple')
     idx = film_index
     E = HC / data.wavelength
     all_free = lambda e1, oscs: genosc_spec(e1, oscs)['fit']   # noqa: E731
@@ -451,7 +488,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
 
     # 1. Drude 定厚度
     trials = []
-    grid = [3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450]
+    grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
     for k, th in enumerate(grid):
         say(f'{tag} 第 1 步（e1 + Drude）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -481,7 +518,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     # 2. 逐點 ε（數據要的 ε2）
     def pbp_at(thk_, e1_, oscs_):
         n, k, ok = point_by_point(cfg, idx, data, T, thk_, lambda w: _nk_from_rep(e1_, oscs_, w),
-                                  lambda s: say(f'{tag}：{s}'))
+                                  lambda s: say(f'{tag}：{s}'), o['pbp_points'])
         return n, k, ok
     n, k, ok = pbp_at(thk, e1, oscs)
     pbp_thk, refreshed = thk, False
@@ -547,7 +584,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
 
     # 4. Drude 振幅被壓到 0 → 拿掉 Drude 試試
     dr = [jj for jj, o in enumerate(oscs) if o['type'] == 'drude']
-    if dr and len(oscs) > 1 and oscs[dr[0]]['amp'] <= 1e-3 * OSC_BOUNDS['amp'][1]:
+    if o['extras'] and dr and len(oscs) > 1 and oscs[dr[0]]['amp'] <= 1e-3 * OSC_BOUNDS['amp'][1]:
         o3 = [o for jj, o in enumerate(oscs) if jj not in dr]
         try:
             say(f'{tag}：Drude 振幅接近 0，試拿掉 Drude')
@@ -589,19 +626,26 @@ def steps_kept_aic(steps) -> float:
 def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionData] = None,
                    film_index: int = 1, kind: str = 'drude_lorentz',
                    progress: Optional[Callable[[str], None]] = None, max_extra: int = 2,
-                   n_lorentz: int = 2) -> dict:
+                   n_lorentz: int = 2, opts: Optional[dict] = None) -> dict:
+    """opts（都可省略）：thickness_guess 大約厚度 nm（有填就只試附近 3 個起點）、
+    scan 完整厚度掃描（False 只取 5 個起點）、pbp_points 逐點 n,k 最多取幾個波長
+    （None = 全部；'auto' = 由簡入繁和 Drude + Lorentz 取 40 個，其他全部）、
+    extras 最後試加振盪器／拿掉 Drude"""
     say = progress or (lambda s: None)
     if kind == 'simple':
-        return staged_simple(cfg, data, T, film_index, max_lorentz=max(1, int(n_lorentz)), progress=progress)
+        return staged_simple(cfg, data, T, film_index, max_lorentz=max(1, int(n_lorentz)), progress=progress, opts=opts)
     if kind == 'drude_lorentz':
-        return staged_drude_lorentz(cfg, data, T, film_index, n_lorentz, progress)
+        return staged_drude_lorentz(cfg, data, T, film_index, n_lorentz, progress, opts=opts)
+    o = _full_opts(opts, kind)
+    if not o['extras']:
+        max_extra = 0
     branches = ['dielectric', 'metal'] if kind == 'auto' else [kind]
     cands, pbp = [], {}
     wl = data.wavelength
     E = HC / wl
     for br in branches:
         name = '介電' if br == 'dielectric' else '金屬'
-        st = (_thickness_dielectric if br == 'dielectric' else _thickness_metal)(cfg, film_index, data, T, say)
+        st = (_thickness_dielectric if br == 'dielectric' else _thickness_metal)(cfg, film_index, data, T, say, o)
         if st is None:
             continue
         best = None
@@ -609,7 +653,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
             thk = st1['thk']
             tag = f'{name}（厚度起點 {thk:.0f} nm）' if len(st.get('alts') or []) > 1 else name
             n, k, ok = point_by_point(cfg, film_index, data, T, thk, st1['nk'],
-                                      lambda s, tag=tag: say(f'{tag}：{s}'))
+                                      lambda s, tag=tag: say(f'{tag}：{s}'), o['pbp_points'])
             if ok.sum() < 5:
                 continue
             eps1 = (n[ok] + 1j * k[ok]) ** 2
@@ -661,7 +705,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
 # ===========================================================================
 #
 #   1. 基板：反射量測預設不透明（不算背面反射）；有穿透數據才保留非相干背面。
-#   2. 定厚度：在厚度猜測值 ÷2～×2 取幾個起點（不知道厚度就 1 nm～2 µm），
+#   2. 定厚度：在厚度猜測值 ÷2～×2 取幾個起點（不知道厚度就 1～200 nm，金屬 1～100 nm），
 #      用該類材料的固定少參數模型各做短擬合。
 #   3. 完整擬合：最好的起點整個模型（厚度 + 色散）直接一起擬合，不分步。
 #   4. 變體比較：e1 offset 放開／固定為 1、厚度放開／固定在猜測值、加或不加 UV pole，
@@ -790,7 +834,11 @@ def _at_bounds(r, spec, idx, thk_bounds, rel=1e-5) -> list:
     return hits
 
 
-def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict]) -> tuple:
+METAL_THK_LIMIT = 100.0   # nm：金屬膜超過約 50–100 nm 光到不了膜底，厚度擬不準（Woollam / HORIBA 教學）
+
+
+def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict],
+           material: Optional[str] = None) -> tuple:
     """燈號：回傳 ('green'|'yellow'|'red', [原因])"""
     red, yellow = [], []
     if c['min_e2'] < -1e-3:
@@ -806,6 +854,8 @@ def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict]) -> 
         ratio = c['thickness'] / thickness_guess
         if ratio > 3 or ratio < 1 / 3:
             yellow.append(f'厚度 {c["thickness"]:.1f} nm 和猜測的 {thickness_guess:g} nm 差超過 3 倍')
+    if material == 'metal' and c.get('thickness') is not None and c['thickness'] > METAL_THK_LIMIT:
+        yellow.append(f'厚度超過約 {METAL_THK_LIMIT:.0f} nm（{c["thickness"]:.0f} nm），只有光學常數可信')
     if rival is not None:
         yellow.append(f'另一個厚度起點（{rival["thickness"]:.1f} nm）MSE 只差 {rival["gap"]*100:.0f}%，'
                       '可能有多重解')
@@ -825,7 +875,7 @@ def _advice(material: str, thin: bool, has_T: bool) -> str:
     if thin:
         tips.append('提供 XRR 或輪廓儀厚度，或用材料庫 ε 固定光學常數')
     tips.append('同一材料不同厚度的第二片樣品做多樣品擬合')
-    tips.append('改跑徹底模式（staged_autofit）')
+    tips.append('改跑 Full 模式（staged_autofit）')
     return '建議：' + '；'.join(tips)
 
 
@@ -872,8 +922,9 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         starts = sorted(set(np.round(np.geomspace(g / 2, g * 2, 5), 2).tolist()) | {round(g, 2)})
         thk_bounds = (max(0.1, g / 10), g * 10)
     else:
-        starts = np.round(np.geomspace(1.0, 2000.0, 10), 1).tolist()
-        thk_bounds = (0.1, 5000.0)
+        # 沒填厚度：金屬起點只試 100 nm 以內（再厚就擬不出厚度），其他類別 200 nm 以內
+        starts = np.round(np.geomspace(1.0, METAL_THK_LIMIT if material == 'metal' else 200.0, 8), 1).tolist()
+        thk_bounds = (0.1, 1000.0)   # 沒填厚度：上限 1 µm
 
     # ---- 超薄 + 材料庫：固定 ε，只擬厚度 ----
     if thin and library_material:
@@ -894,7 +945,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
              'material_spec': library_material, 'e1_offset': None, 'oscillators': [], 'pole': None,
              'min_e2': 0.0, 'at_bounds': _at_bounds(r, {}, idx, thk_bounds),
              'fom90': r.params_fom90 or {}, 'dAIC': 0.0}
-        c['light'], c['reasons'] = _judge(c, thickness_guess, None)
+        c['light'], c['reasons'] = _judge(c, thickness_guess, None, material)
         c['reasons'].append('光學常數來自材料庫，超薄膜的實際 ε 可能和塊材不同')
         c['advice'] = _advice(material, True, T is not None)
         return {'candidates': [c], 'starts': [(th, None) for th in starts], 'material': material,
@@ -973,7 +1024,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
              'material_spec': quick_spec(rep_out, fit=False),
              'min_e2': float(np.min(np.imag(eps))), 'fom90': r.params_fom90 or {},
              'at_bounds': _at_bounds(r, spec, idx, thk_bounds if fit_thk else (0, np.inf))}
-        c['light'], c['reasons'] = _judge(c, thickness_guess, rival if base else None)
+        c['light'], c['reasons'] = _judge(c, thickness_guess, rival if base else None, material)
         return c
 
     n_osc = len(rep_b['oscs'])

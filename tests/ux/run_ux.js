@@ -124,6 +124,11 @@ const scenarios = {
     check('S2.9', '範例資料至少有一個候選不是紅燈', reds < cands.length, `🔴×${reds} / ${cands.length}`);
     if (cands.length) {
       await p.click('button[data-cand="0"]');
+      // 套用後先顯示候選的結果，完整擬合在背景跑（跑完前就要看得到曲線和說明）
+      let early = '';
+      for (let i = 0; i < 60; i++) { early = await txt(p, '#applyNote'); if (/先顯示/.test(early)) break; await p.waitForTimeout(250); }
+      const earlyFit = await p.evaluate(() => { const g = document.getElementById('plot'); return !!(g && g.data && g.data.some(t => /擬合/.test(t.name || ''))); });
+      check('S2.10a', '套用後先顯示候選結果，完整擬合在背景跑', /先顯示/.test(early) && earlyFit, early.slice(0, 120));
       const r = await waitFit(p);
       check('S2.10', '套用後擬合完成', /完成：/.test(r), r.slice(0, 160));
       const applied = await p.evaluate(() => [...document.querySelectorAll('tr, #applyNote, #autoInfo *')].some(e => e.offsetParent && /已套用/.test(e.textContent)));
@@ -191,11 +196,11 @@ const scenarios = {
       const before = await sig();
       await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await p.mouse.down();
       await p.mouse.move(bb.x + 60, bb.y - 30, { steps: 5 }); await p.mouse.up(); await p.waitForTimeout(1500);
-      // 主圖在拖曳分頁時是隱藏的：使用者會切回 Ψ/Δ 分頁看，這裡也一樣
-      await p.click('[data-t=pd]'); await p.waitForTimeout(800);
+      // 主圖在拖曳分頁時是隱藏的：使用者會切回 Ψ 分頁看，這裡也一樣
+      await p.click('[data-t=psi]'); await p.waitForTimeout(800);
       check('S4.4', '還沒擬合前拖曳也會更新 Ψ/Δ 預覽（主圖曲線有變）', before !== await sig());
     }
-    await p.click('[data-t=pd]');
+    await p.click('[data-t=psi]');
     const thk = await p.$('input[data-p="layers.1.thk"][data-f="v"]');
     if (thk) { await thk.fill('0'); await thk.dispatchEvent('change'); }
     check('S4.5', '手動模式「開始擬合」可按，或停用時有說明', !(await p.isDisabled('#btnFit')) || (await p.isVisible('#autoWhy')));
@@ -213,10 +218,22 @@ const scenarios = {
     const p = await open(b);
     await waitPy(p);
     await p.click('#demo'); await p.waitForTimeout(1000);
+    const globPos = (ref) => p.evaluate((ref) => {
+      const g = document.getElementById('globOn'), r = document.getElementById(ref);
+      return {inAuto: !!g.closest('#autoPanel'), below: g.getBoundingClientRect().top >= r.getBoundingClientRect().bottom - 1, vis: !!g.offsetParent};
+    }, ref);
+    const pa = await globPos('autoBack');
+    check('S5.5', 'Auto fit 模式：Global fit 開關在「穿透：考慮背面反射」下方', pa.inAuto && pa.below && pa.vis, JSON.stringify(pa));
+    check('S5.6', 'Auto fit 模式：狀態說明只影響「套用」後的完整擬合', /套用/.test(await txt(p, '#globHint')), await txt(p, '#globHint'));
     await p.click('[data-mode=man]');
+    const pm = await globPos('btnFit');
+    check('S5.7', '手動建模：Global fit 開關回到「開始擬合」下方', !pm.inAuto && pm.below && pm.vis, JSON.stringify(pm));
     const state = [await txt(p, '#globHint'), await p.isVisible('#globHint')];
     check('S5.1', '擬合按鈕附近看得到 Global fit 目前狀態', state[1] && /關閉|開啟|Grid|Random|WVASE|DE/.test(state[0]), state[0]);
-    check('S5.2', 'Global fit 選單不在收合區內（看得到）', await p.isVisible('#glob'));
+    // 進階功能預設收合；按狀態旁的「設定」會展開並看得到 Global fit 選單
+    const advClosed = !(await p.evaluate(() => document.getElementById('advAll').open));
+    await p.click('#globGo'); await p.waitForTimeout(400);
+    check('S5.2', '進階功能預設收合；按「設定」會展開並看得到 Global fit 選單', advClosed && await p.isVisible('#glob'), `預設收合=${advClosed}`);
     await p.selectOption('#glob', { index: 1 }); await p.waitForTimeout(300);
     const state2 = await txt(p, '#globHint');
     check('S5.3', '改選單後狀態文字跟著變', state2 && state2 !== state[0], `${state[0]} → ${state2}`);
@@ -231,7 +248,7 @@ const scenarios = {
     await waitPy(p);
     await p.click('#demo'); await p.waitForTimeout(1000);
     await p.click('[data-mode=man]'); await p.click('#btnFit'); await waitFit(p);
-    for (const id of ['plBox', 'tsBox', 'hpBox', 'pbpBox', 'repBox']) await p.evaluate(i => { const e = document.getElementById(i); if (e) e.open = true; }, id);
+    for (const id of ['advAll', 'plBox', 'tsBox', 'hpBox', 'pbpBox', 'repBox']) await p.evaluate(i => { const e = document.getElementById(i); if (e) e.open = true; }, id);
     for (const [btn, info, name] of [['#btnPl', '#plInfo', 'Profile likelihood'], ['#btnTs', '#tsInfo', '厚度掃描'], ['#btnPbp', '#pbpInfo', '逐點 + KK'], ['#btnHp', '#hpInfo', 'Hampel 尖刺']]) {
       if (!(await p.$(btn))) { check('S6', name + ' 按鈕存在', false); continue; }
       const t0 = Date.now(); await p.click(btn);
@@ -276,7 +293,8 @@ const scenarios = {
     const p = await open(b);
     await waitPy(p);
     await p.click('#demo'); await p.waitForTimeout(1500);
-    // S8.1 Δ 用 WVASE 慣例顯示：主圖「Δ 70° 量測」等於 demo_R.dat 第 4 欄
+    // S8.1 Δ 用 WVASE 慣例顯示：Δ 分頁的「Δ 70° 量測」等於 demo_R.dat 第 4 欄
+    await p.click('[data-t=del]'); await p.waitForTimeout(800);
     const file = fs.readFileSync(path.join(ROOT, 'webapp', 'demo_R.dat'), 'utf8').split('\n').map(l => l.trim().split(/\s+/).map(Number)).filter(r => r.length >= 4 && r[1] === 70 && !isNaN(r[3]));
     const tr = await p.evaluate(() => { const g = document.getElementById('plot'); const t = g && g.data && g.data.find(t => /Δ/.test(t.name) && /70/.test(t.name) && /量測|Exp/.test(t.name)); return t ? [Array.from(t.x), Array.from(t.y)] : null; });
     let maxDiff = NaN;
@@ -293,7 +311,10 @@ const scenarios = {
     // S8.7 量測 ⟨ε⟩ 圖
     const tabs = await p.$$eval('[data-t]', a => a.map(x => x.textContent));
     check('S8.7', '有畫量測 ⟨ε⟩（pseudo ε）的分頁', tabs.some(t => /⟨ε|pseudo|偽/.test(t)), tabs.join('/'));
+    check('S8.16', 'Ψ 和 Δ 是兩個分頁', tabs.some(t => t.trim() === 'Ψ') && tabs.some(t => t.trim() === 'Δ'), tabs.join('/'));
     // S8.12 WVASE 用語
+    // 進階功能預設收合，先展開再看用語
+    await p.evaluate(() => { const d = document.getElementById('advAll'); if (d) d.open = true; });
     const body = await p.evaluate(() => document.body.innerText);
     const terms = ['Uniqueness', 'Point-by-point|Pt_by_Pt', 'Range', 'MSE'];
     const missing = terms.filter(t => !new RegExp(t, 'i').test(body));
@@ -301,12 +322,22 @@ const scenarios = {
     // S8.5 Lorentz style 選單
     const style = await p.evaluate(() => [...document.querySelectorAll('select option')].some(o => /Lor\.?\s*[0-7]|style/i.test(o.textContent)));
     check('S8.5', 'GenOsc 振盪器有 WVASE style（Lor.0/.2…）選擇', style);
-    // S8.14 徹底模式預設由簡入繁；Quick 是直接一次擬合
+    // S8.14 Full 模式預設由簡入繁；Quick 是直接一次擬合
     const kind = await p.$eval('#autoKind', e => e.value).catch(() => '');
     await p.click('[data-mode=auto]').catch(() => {}); await p.waitForTimeout(300);
     await p.click('[data-speed=Q]').catch(() => {}); await p.waitForTimeout(200);
     const qn = await txt(p, '#autoSpeedNote');
-    check('S8.14', '徹底模式預設「由簡入繁」，Quick 說明寫「直接一次擬合」', kind === 'simple' && /直接/.test(qn), `autoKind=${kind}；${qn}`);
+    check('S8.14', 'Full 模式預設「由簡入繁」，Quick 說明寫「直接一次擬合」', kind === 'simple' && /直接/.test(qn), `autoKind=${kind}；${qn}`);
+    // S8.17 Full 模式可以關掉比較慢的步驟
+    await p.click('[data-speed=F]').catch(() => {}); await p.waitForTimeout(200);
+    const st = await p.evaluate(() => ['stScan', 'stPbpAll', 'stExtras'].map(id => { const e = document.getElementById(id); return e && e.offsetParent !== null; }));
+    const thkVis = await p.isVisible('#autoThk');
+    check('S8.17', 'Full 模式有「要跑的步驟」勾選（厚度掃描、逐點 n,k、試加振盪器），也看得到大約厚度', st.every(Boolean) && thkVis, JSON.stringify({st, thkVis}));
+    await p.click('[data-speed=Q]').catch(() => {}); await p.waitForTimeout(200);
+    // S8.18 流程說明在頁面最後，可收合
+    const fl = await p.evaluate(() => { const d = document.getElementById('flowAll'); const m = document.querySelector('main');
+      return d ? {closed: !d.open, after: !!(m.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && !m.contains(d), q: /Quick/.test(d.textContent) && /由簡入繁/.test(d.textContent)} : null; });
+    check('S8.18', '頁面最後有可收合的 Auto fit 流程說明（預設收合）', fl && fl.closed && fl.after && fl.q, JSON.stringify(fl));
     // S8.15 Auto 面板看得到擬合範圍
     const rng = await txt(p, '#autoRange');
     check('S8.15', 'Auto 面板顯示擬合範圍（Range Select）', /\d+.{0,3}\d+\s*nm/.test(rng), rng);
