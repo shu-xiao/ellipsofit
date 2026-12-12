@@ -322,12 +322,14 @@ const scenarios = {
     // S8.5 Lorentz style 選單
     const style = await p.evaluate(() => [...document.querySelectorAll('select option')].some(o => /Lor\.?\s*[0-7]|style/i.test(o.textContent)));
     check('S8.5', 'GenOsc 振盪器有 WVASE style（Lor.0/.2…）選擇', style);
-    // S8.14 Full 模式預設由簡入繁；Quick 是直接一次擬合
-    const kind = await p.$eval('#autoKind', e => e.value).catch(() => '');
+    // S8.14 Full 和 Quick 用同一個「薄膜材料類別」選單；金屬在 Full 是由簡入繁，Quick 是直接一次擬合
     await p.click('[data-mode=auto]').catch(() => {}); await p.waitForTimeout(300);
+    await p.selectOption('#autoMat', 'metal').catch(() => {});
     await p.click('[data-speed=Q]').catch(() => {}); await p.waitForTimeout(200);
-    const qn = await txt(p, '#autoSpeedNote');
-    check('S8.14', 'Full 模式預設「由簡入繁」，Quick 說明寫「直接一次擬合」', kind === 'simple' && /直接/.test(qn), `autoKind=${kind}；${qn}`);
+    const qn = await txt(p, '#autoSpeedNote'), qMat = await p.isVisible('#autoMat');
+    await p.click('[data-speed=F]').catch(() => {}); await p.waitForTimeout(200);
+    const fn = await txt(p, '#autoSpeedNote'), fMat = await p.isVisible('#autoMat'), oldSel = await p.$('#autoKind, #autoMode');
+    check('S8.14', 'Full 和 Quick 都用「薄膜材料類別」；金屬 Full 是由簡入繁，Quick 寫「直接一次擬合」', qMat && fMat && !oldSel && /由簡入繁/.test(fn) && /直接/.test(qn), `${qn}；${fn}`);
     // S8.17 Full 模式可以關掉比較慢的步驟
     await p.click('[data-speed=F]').catch(() => {}); await p.waitForTimeout(200);
     const st = await p.evaluate(() => ['stScan', 'stPbpAll', 'stExtras'].map(id => { const e = document.getElementById(id); return e && e.offsetParent !== null; }));
@@ -338,6 +340,10 @@ const scenarios = {
     const fl = await p.evaluate(() => { const d = document.getElementById('flowAll'); const m = document.querySelector('main');
       return d ? {closed: !d.open, after: !!(m.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && !m.contains(d), q: /Quick/.test(d.textContent) && /由簡入繁/.test(d.textContent)} : null; });
     check('S8.18', '頁面最後有可收合的 Auto fit 流程說明（預設收合）', fl && fl.closed && fl.after && fl.q, JSON.stringify(fl));
+    // S8.19 進階功能有擬合範圍和穿透權重，兩種模式都看得到
+    await p.evaluate(() => { const d = document.getElementById('advAll'); if (d) d.open = true; });
+    const rb = await p.evaluate(() => ['wmin', 'wmax', 'tWeight'].map(id => { const e = document.getElementById(id); return e && e.offsetParent !== null ? e.value : null; }));
+    check('S8.19', 'Auto fit 模式在進階功能看得到擬合範圍和穿透權重（預設 100%）', rb.every(v => v != null) && rb[2] === '100', JSON.stringify(rb));
     // S8.15 Auto 面板看得到擬合範圍
     const rng = await txt(p, '#autoRange');
     check('S8.15', 'Auto 面板顯示擬合範圍（Range Select）', /\d+.{0,3}\d+\s*nm/.test(rng), rng);
