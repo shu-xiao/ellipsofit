@@ -264,6 +264,39 @@ const scenarios = {
       await p.context().close();
     }
   },
+  // S8 WVASE 使用者（P5）：慣例、範圍、單位、用語
+  async S8(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('#demo'); await p.waitForTimeout(1500);
+    // S8.1 Δ 用 WVASE 慣例顯示：主圖「Δ 70° 量測」等於 demo_R.dat 第 4 欄
+    const file = fs.readFileSync(path.join(ROOT, 'webapp', 'demo_R.dat'), 'utf8').split('\n').map(l => l.trim().split(/\s+/).map(Number)).filter(r => r.length >= 4 && r[1] === 70 && !isNaN(r[3]));
+    const tr = await p.evaluate(() => { const g = document.getElementById('plot'); const t = g && g.data && g.data.find(t => /Δ/.test(t.name) && /70/.test(t.name) && /量測|Exp/.test(t.name)); return t ? [Array.from(t.x), Array.from(t.y)] : null; });
+    let maxDiff = NaN;
+    if (tr && file.length) { maxDiff = 0; file.slice(0, 20).forEach(r => { const i = tr[0].findIndex(x => Math.abs(x - r[0]) < 1e-6); if (i >= 0) maxDiff = Math.max(maxDiff, Math.abs(tr[1][i] - r[3])); }); }
+    check('S8.1', '主圖的 Δ 量測值和 WVASE 檔案一致（±0.01°）', maxDiff < 0.01, `最大差 ${maxDiff}`);
+    // S8.3 擬合範圍跟著資料
+    await p.setInputFiles('#fR', path.join(INPUTS, 'W_400_1000.dat')); await p.waitForTimeout(2500);
+    const wr = [await p.inputValue('#wmin').catch(() => ''), await p.inputValue('#wmax').catch(() => '')];
+    check('S8.3', '載入 400–1000 nm 的資料後，擬合範圍跟著變（wmin ≥ 400、wmax ≤ 1000）', +wr[0] >= 399 && +wr[1] <= 1001, `wmin=${wr[0]} wmax=${wr[1]}`);
+    // S8.2 eV 單位行
+    await p.setInputFiles('#fR', path.join(INPUTS, 'W_eV.dat')); await p.waitForTimeout(2500);
+    const ev = await txt(p, '#dataInfo') + ' ' + await txt(p, '#status');
+    check('S8.2', '單位行是 eV 的 .dat 會換算成 300–2000 nm', /300.{0,3}2000/.test(ev), ev);
+    // S8.7 量測 ⟨ε⟩ 圖
+    const tabs = await p.$$eval('[data-t]', a => a.map(x => x.textContent));
+    check('S8.7', '有畫量測 ⟨ε⟩（pseudo ε）的分頁', tabs.some(t => /⟨ε|pseudo|偽/.test(t)), tabs.join('/'));
+    // S8.12 WVASE 用語
+    const body = await p.evaluate(() => document.body.innerText);
+    const terms = ['Uniqueness', 'Point-by-point|Pt_by_Pt', 'Range', 'MSE'];
+    const missing = terms.filter(t => !new RegExp(t, 'i').test(body));
+    check('S8.12', '頁面保留 WVASE 用語（括號附英文）', missing.length === 0, missing.length ? '缺：' + missing.join(', ') : '');
+    // S8.5 Lorentz style 選單
+    const style = await p.evaluate(() => [...document.querySelectorAll('select option')].some(o => /Lor\.?\s*[0-7]|style/i.test(o.textContent)));
+    check('S8.5', 'GenOsc 振盪器有 WVASE style（Lor.0/.2…）選擇', style);
+    check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
 };
 
 (async () => {
