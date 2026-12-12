@@ -313,6 +313,8 @@ const scenarios = {
     check('S8.7', '有畫量測 ⟨ε⟩（pseudo ε）的分頁', tabs.some(t => /⟨ε|pseudo|偽/.test(t)), tabs.join('/'));
     check('S8.16', 'Ψ 和 Δ 是兩個分頁', tabs.some(t => t.trim() === 'Ψ') && tabs.some(t => t.trim() === 'Δ'), tabs.join('/'));
     // S8.12 WVASE 用語
+    // 進階功能預設收合，先展開再看用語
+    await p.evaluate(() => { const d = document.getElementById('advAll'); if (d) d.open = true; });
     const body = await p.evaluate(() => document.body.innerText);
     const terms = ['Uniqueness', 'Point-by-point|Pt_by_Pt', 'Range', 'MSE'];
     const missing = terms.filter(t => !new RegExp(t, 'i').test(body));
