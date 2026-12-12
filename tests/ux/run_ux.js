@@ -326,6 +326,16 @@ const scenarios = {
     await p.click('[data-speed=Q]').catch(() => {}); await p.waitForTimeout(200);
     const qn = await txt(p, '#autoSpeedNote');
     check('S8.14', 'Full 模式預設「由簡入繁」，Quick 說明寫「直接一次擬合」', kind === 'simple' && /直接/.test(qn), `autoKind=${kind}；${qn}`);
+    // S8.17 Full 模式可以關掉比較慢的步驟
+    await p.click('[data-speed=F]').catch(() => {}); await p.waitForTimeout(200);
+    const st = await p.evaluate(() => ['stScan', 'stPbpAll', 'stExtras'].map(id => { const e = document.getElementById(id); return e && e.offsetParent !== null; }));
+    const thkVis = await p.isVisible('#autoThk');
+    check('S8.17', 'Full 模式有「要跑的步驟」勾選（厚度掃描、逐點 n,k、試加振盪器），也看得到大約厚度', st.every(Boolean) && thkVis, JSON.stringify({st, thkVis}));
+    await p.click('[data-speed=Q]').catch(() => {}); await p.waitForTimeout(200);
+    // S8.18 流程說明在頁面最後，可收合
+    const fl = await p.evaluate(() => { const d = document.getElementById('flowAll'); const m = document.querySelector('main');
+      return d ? {closed: !d.open, after: !!(m.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && !m.contains(d), q: /Quick/.test(d.textContent) && /由簡入繁/.test(d.textContent)} : null; });
+    check('S8.18', '頁面最後有可收合的 Auto fit 流程說明（預設收合）', fl && fl.closed && fl.after && fl.q, JSON.stringify(fl));
     // S8.15 Auto 面板看得到擬合範圍
     const rng = await txt(p, '#autoRange');
     check('S8.15', 'Auto 面板顯示擬合範圍（Range Select）', /\d+.{0,3}\d+\s*nm/.test(rng), rng);

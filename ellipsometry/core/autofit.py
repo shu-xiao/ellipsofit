@@ -127,7 +127,7 @@ def _read_back(r, idx, e1, oscs):
 # 1. 厚度
 # ---------------------------------------------------------------------------
 
-def _thickness_dielectric(cfg, idx, data, T, say):
+def _thickness_dielectric(cfg, idx, data, T, say, o=None):
     wl = data.wavelength
     # 透明區：長波長那一半（至少 600 nm 起），避開吸收尾巴
     lo = max(float(wl.min()), min(max(600.0, 0.5 * float(wl.max())), float(np.percentile(wl, 50))))
@@ -136,7 +136,7 @@ def _thickness_dielectric(cfg, idx, data, T, say):
     mat = {'model': 'cauchy', 'params': {'A': 1.6, 'B': 0.01, 'C': 0.0}, 'fit': ['A', 'B'],
            'bounds': {'A': [1.0, 4.5], 'B': [-0.05, 0.5]}}
     results = []
-    grid = [5, 10, 20, 40, 70, 100, 150, 220, 320, 450, 650, 900]
+    grid = _thk_grid([5, 10, 20, 40, 70, 100, 150, 220, 320, 450, 650, 900], o or FULL_DEFAULTS)
     for k, th in enumerate(grid):
         say(f'定厚度（介電，{lo:.0f} nm 以上透明區）：起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -160,11 +160,11 @@ def _thickness_dielectric(cfg, idx, data, T, say):
     return dict(alts[0], alts=alts)
 
 
-def _thickness_metal(cfg, idx, data, T, say):
+def _thickness_metal(cfg, idx, data, T, say, o=None):
     oscs = [{'type': 'drude', 'amp': 60.0, 'br': 1.0},
             {'type': 'lorentz', 'amp': 3.0, 'en': 6.0, 'br': 3.0}]
     best = None
-    grid = [3, 6, 10, 15, 20, 30, 45, 70, 100]
+    grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100], o or FULL_DEFAULTS)
     for k, th in enumerate(grid):
         say(f'定厚度（金屬，Drude + UV Lorentz）：起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -182,6 +182,33 @@ def _thickness_metal(cfg, idx, data, T, say):
             'nk': lambda w, e1=e1, o2=o2: _nk_from_rep(e1, o2, w), 'e1': e1, 'oscs': o2}
 
 
+# Full 模式可以關掉的步驟（UI「要跑的步驟」）。預設照舊，只有逐點 n,k 預設取部分波長：
+# pbp_points='auto' → 由簡入繁、Drude + Lorentz 只取 40 個波長（逐點只拿來找殘差峰、校正初值）；
+# 介電／金屬／自動判斷靠逐點 ε 直接放振盪器，波長太少會放錯，所以照舊用全部波長。
+FULL_DEFAULTS = {'thickness_guess': None, 'scan': True, 'pbp_points': 'auto', 'extras': True}
+PBP_FAST_POINTS = 40
+
+
+def _full_opts(opts, kind=None) -> dict:
+    o = dict(FULL_DEFAULTS)
+    o.update({k: v for k, v in (opts or {}).items() if k in FULL_DEFAULTS})
+    if o['pbp_points'] == 'auto':
+        o['pbp_points'] = PBP_FAST_POINTS if kind in ('simple', 'drude_lorentz') else None
+    return o
+
+
+def _thk_grid(grid, o):
+    """厚度起點：有大約厚度就只試它附近 3 個；關掉完整掃描就從預設清單取 5 個"""
+    g = o.get('thickness_guess')
+    if g and float(g) > 0:
+        g = float(g)
+        return [round(g * f, 1) for f in (0.6, 1.0, 1.6)]
+    if not o.get('scan', True):
+        idx = np.unique(np.round(np.linspace(0, len(grid) - 1, 5)).astype(int))
+        return [grid[i] for i in idx]
+    return list(grid)
+
+
 def _nk_from_rep(e1, oscs, w):
     nc = np.sqrt(_eps_of(e1, oscs, np.atleast_1d(HC / np.asarray(w, dtype=float))))
     return float(np.real(nc)[0]), float(abs(np.imag(nc)[0]))
@@ -191,15 +218,18 @@ def _nk_from_rep(e1, oscs, w):
 # 2. 逐點 n, k
 # ---------------------------------------------------------------------------
 
-def point_by_point(cfg, idx, data, T, thk, nk0, say=None):
+def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
+    """逐波長求 n,k。max_points：波長太多時只均勻取這麼多個（只拿來放振盪器，不用每個波長都算）"""
     wl = data.wavelength
     order = np.argsort(wl)[::-1]
+    if max_points and order.size > int(max_points):
+        order = order[np.unique(np.round(np.linspace(0, order.size - 1, int(max_points))).astype(int))]
     n_out, k_out, ok = np.full(wl.size, np.nan), np.full(wl.size, np.nan), np.zeros(wl.size, bool)
     n, k = nk0(wl[order[0]])
     for c, i in enumerate(order):
         w = float(wl[i])
         if say and c % 20 == 0:
-            say(f'逐點求 n,k：{c+1}/{wl.size}（{w:.0f} nm）')
+            say(f'逐點求 n,k：{c+1}/{order.size}（{w:.0f} nm）')
         # 只用 Ψ/Δ：厚度還不準時，σ 很小的 T 會把逐點 n,k 拉到錯的解；T 留到後面全資料擬合再用
         d1, t1 = _crop(data, None, w - 1e-6, w + 1e-6)
         mat = {'model': 'constant', 'params': {'n': max(n, 0.05), 'k': max(k, 0.0)},
@@ -297,7 +327,7 @@ def drude_lorentz_start(n_lorentz: int = 2, Emin: float = 0.6, Emax: float = 4.1
     return oscs
 
 
-def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None, max_extra=1):
+def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None, max_extra=1, opts=None):
     """預設流程：固定 Drude + n 個 Lorentz 的結構
 
     1. 厚度 grid：每個厚度起點用 Drude + n Lorentz 全部參數短擬合
@@ -306,12 +336,15 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
     4. 另外試多一個 Lorentz（n+1），只當參考候選，不改預設結構
     """
     say = progress or (lambda s: None)
+    o = _full_opts(opts, 'drude_lorentz')
+    if not o['extras']:
+        max_extra = 0
     idx = film_index
     E = HC / data.wavelength
     e1_0, base = 2.0, drude_lorentz_start(n_lorentz, float(E.min()), float(E.max()))
     tag = f'Drude + {n_lorentz} Lorentz'
     trials = []
-    grid = [3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450]
+    grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
     for k, th in enumerate(grid):
         say(f'{tag}：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -338,7 +371,7 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
     r, thk, e1, oscs = best
     # 3. 逐點 ε 校正
     n, k, ok = point_by_point(cfg, idx, data, T, thk, lambda w: _nk_from_rep(e1, oscs, w),
-                              lambda s: say(f'{tag}：{s}'))
+                              lambda s: say(f'{tag}：{s}'), o['pbp_points'])
     pbp = {}
     if ok.sum() >= 5:
         eps = (n[ok] + 1j * k[ok]) ** 2
@@ -443,9 +476,10 @@ def _aic_r(r) -> float:
 
 
 def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
-                  min_gain=0.10, max_corr=0.98, daic_min=-10.0):
+                  min_gain=0.10, max_corr=0.98, daic_min=-10.0, opts=None):
     """由簡入繁（見本節說明）。回傳 {'candidates': [...], 'pbp': {...}, 'steps': [...]}"""
     say = progress or (lambda s: None)
+    o = _full_opts(opts, 'simple')
     idx = film_index
     E = HC / data.wavelength
     all_free = lambda e1, oscs: genosc_spec(e1, oscs)['fit']   # noqa: E731
@@ -454,7 +488,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
 
     # 1. Drude 定厚度
     trials = []
-    grid = [3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450]
+    grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
     for k, th in enumerate(grid):
         say(f'{tag} 第 1 步（e1 + Drude）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
@@ -484,7 +518,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     # 2. 逐點 ε（數據要的 ε2）
     def pbp_at(thk_, e1_, oscs_):
         n, k, ok = point_by_point(cfg, idx, data, T, thk_, lambda w: _nk_from_rep(e1_, oscs_, w),
-                                  lambda s: say(f'{tag}：{s}'))
+                                  lambda s: say(f'{tag}：{s}'), o['pbp_points'])
         return n, k, ok
     n, k, ok = pbp_at(thk, e1, oscs)
     pbp_thk, refreshed = thk, False
@@ -550,7 +584,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
 
     # 4. Drude 振幅被壓到 0 → 拿掉 Drude 試試
     dr = [jj for jj, o in enumerate(oscs) if o['type'] == 'drude']
-    if dr and len(oscs) > 1 and oscs[dr[0]]['amp'] <= 1e-3 * OSC_BOUNDS['amp'][1]:
+    if o['extras'] and dr and len(oscs) > 1 and oscs[dr[0]]['amp'] <= 1e-3 * OSC_BOUNDS['amp'][1]:
         o3 = [o for jj, o in enumerate(oscs) if jj not in dr]
         try:
             say(f'{tag}：Drude 振幅接近 0，試拿掉 Drude')
@@ -592,19 +626,26 @@ def steps_kept_aic(steps) -> float:
 def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionData] = None,
                    film_index: int = 1, kind: str = 'drude_lorentz',
                    progress: Optional[Callable[[str], None]] = None, max_extra: int = 2,
-                   n_lorentz: int = 2) -> dict:
+                   n_lorentz: int = 2, opts: Optional[dict] = None) -> dict:
+    """opts（都可省略）：thickness_guess 大約厚度 nm（有填就只試附近 3 個起點）、
+    scan 完整厚度掃描（False 只取 5 個起點）、pbp_points 逐點 n,k 最多取幾個波長
+    （None = 全部；'auto' = 由簡入繁和 Drude + Lorentz 取 40 個，其他全部）、
+    extras 最後試加振盪器／拿掉 Drude"""
     say = progress or (lambda s: None)
     if kind == 'simple':
-        return staged_simple(cfg, data, T, film_index, max_lorentz=max(1, int(n_lorentz)), progress=progress)
+        return staged_simple(cfg, data, T, film_index, max_lorentz=max(1, int(n_lorentz)), progress=progress, opts=opts)
     if kind == 'drude_lorentz':
-        return staged_drude_lorentz(cfg, data, T, film_index, n_lorentz, progress)
+        return staged_drude_lorentz(cfg, data, T, film_index, n_lorentz, progress, opts=opts)
+    o = _full_opts(opts, kind)
+    if not o['extras']:
+        max_extra = 0
     branches = ['dielectric', 'metal'] if kind == 'auto' else [kind]
     cands, pbp = [], {}
     wl = data.wavelength
     E = HC / wl
     for br in branches:
         name = '介電' if br == 'dielectric' else '金屬'
-        st = (_thickness_dielectric if br == 'dielectric' else _thickness_metal)(cfg, film_index, data, T, say)
+        st = (_thickness_dielectric if br == 'dielectric' else _thickness_metal)(cfg, film_index, data, T, say, o)
         if st is None:
             continue
         best = None
@@ -612,7 +653,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
             thk = st1['thk']
             tag = f'{name}（厚度起點 {thk:.0f} nm）' if len(st.get('alts') or []) > 1 else name
             n, k, ok = point_by_point(cfg, film_index, data, T, thk, st1['nk'],
-                                      lambda s, tag=tag: say(f'{tag}：{s}'))
+                                      lambda s, tag=tag: say(f'{tag}：{s}'), o['pbp_points'])
             if ok.sum() < 5:
                 continue
             eps1 = (n[ok] + 1j * k[ok]) ** 2
