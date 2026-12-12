@@ -661,7 +661,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
 # ===========================================================================
 #
 #   1. 基板：反射量測預設不透明（不算背面反射）；有穿透數據才保留非相干背面。
-#   2. 定厚度：在厚度猜測值 ÷2～×2 取幾個起點（不知道厚度就 1 nm～2 µm），
+#   2. 定厚度：在厚度猜測值 ÷2～×2 取幾個起點（不知道厚度就 1～200 nm），
 #      用該類材料的固定少參數模型各做短擬合。
 #   3. 完整擬合：最好的起點整個模型（厚度 + 色散）直接一起擬合，不分步。
 #   4. 變體比較：e1 offset 放開／固定為 1、厚度放開／固定在猜測值、加或不加 UV pole，
@@ -872,7 +872,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         starts = sorted(set(np.round(np.geomspace(g / 2, g * 2, 5), 2).tolist()) | {round(g, 2)})
         thk_bounds = (max(0.1, g / 10), g * 10)
     else:
-        starts = np.round(np.geomspace(1.0, 2000.0, 10), 1).tolist()
+        starts = np.round(np.geomspace(1.0, 200.0, 8), 1).tolist()   # 沒填厚度：起點只試 200 nm 以內
         thk_bounds = (0.1, 5000.0)
 
     # ---- 超薄 + 材料庫：固定 ε，只擬厚度 ----
