@@ -82,6 +82,10 @@ textarea{width:100%;min-height:120px;background:var(--field);border:1px solid va
 .modebar .seg button.on{background:var(--acc);color:#fff}
 .modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 body.m-auto .manual,body.m-man .autoonly{display:none!important}
+#autoInfo button{white-space:nowrap}#autoInfo td{vertical-align:middle}
+#epsEdit table{border-collapse:collapse;margin-top:6px;font-size:13px}#epsEdit td,#epsEdit th{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+#epsEdit input{width:6.5em;padding:2px 4px}#epsEdit tr.on{background:var(--zone)}
+#epsSvg .val{font-size:12px;paint-order:stroke;stroke:#fff;stroke-width:3px}
 #autoInfo td:has(>button[data-cand])+td+td,#autoInfo tr:not(:has(td:nth-child(9))) td:has(>button[data-cand])+td{min-width:9em}
 .mini{height:260px;margin-top:6px}
 .advHead{margin:22px 0 6px;font-size:16px;color:var(--mute);border-top:1px solid var(--line);padding-top:14px}
@@ -188,6 +192,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <div><label for="glob">方式</label><select id="glob"><option value="off">關閉（Normal fit）</option><option value="grid">Grid：每個參數取幾個值排列組合</option><option value="random">Random：在上下限內隨機取起點</option></select></div>
    <div><label for="guess">每參數猜測數 / 起點數</label><input type="number" id="guess" value="3" min="1"></div>
   </div>
+  <p class="note" id="globSug" style="margin:8px 0 4px"></p><button class="sm" id="globSugBtn">套用建議值</button>
  </details>
  <details class="panel adv" id="plBox">
   <summary>Profile likelihood 信賴區間</summary>
@@ -307,7 +312,8 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <div id="epsWrap" hidden>
   <div class="row"><label for="epsLayer">膜層</label><select id="epsLayer" style="width:auto"></select><span id="epsMsg" class="note" style="margin:0"></span></div>
   <svg id="epsSvg" role="img" aria-label="ε1 ε2 對光子能量" style="width:100%;height:400px;touch-action:none;display:block;margin-top:6px"></svg>
-  <p class="note">藍線 ε₁、橘線 ε₂，橫軸光子能量。GenOsc 可以直接拖：圓點左右移動改中心能量 En、上下改振幅 Amp；方塊左右改展寬 Br；左側菱形上下改 ε₁ offset。放開後數值會寫回左邊的模型。</p>
+  <p class="note">藍線 ε₁、橘線 ε₂，虛線是各振盪器自己的 ε₂，旁邊標著它的模型（例如 osc2 Lorentz）。圓點左右拖改中心能量 En、上下拖改振幅 Amp；方塊左右拖改展寬 Br；左側菱形上下拖改 ε₁ offset。拖的時候會即時顯示數值，下表也可以直接輸入。Drude 沒有中心能量，只能在下表改。</p>
+  <div id="epsEdit"></div>
  </div></div>
  <h3 style="margin:18px 0 8px;font-size:18px">擬合參數</h3>
  <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num">± 90%</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="4" class="note">尚未擬合</td></tr></tbody></table></div>
@@ -351,6 +357,7 @@ function defaultModel() {
  ], mo:{aoi:P(0,false,-2,2), back:0, thkuni:P(0,false,0,20)}};
 }
 let model = load('ef_model') || defaultModel();
+clearDemoSub();
 let materials = ['air','Si'];
 let dataInfo = null, lastRes = null, undoModel = null;
 // ready：JS 計算核心（材料庫）可用；pyReady：Python（Pyodide）可用，只有擬合、Auto fit、多樣品等才需要
@@ -363,7 +370,16 @@ let msList = [], multiRes = null, genOut = null;
 let tab = 'pd';
 
 function load(k){ try { return JSON.parse(localStorage.getItem(k)); } catch(e) { return null; } }
-function save(){ try { localStorage.setItem('ef_model', JSON.stringify(model)); } catch(e) {} }
+function save(){ try { localStorage.setItem('ef_model', JSON.stringify(model)); } catch(e) {} if (typeof syncGlobHint === 'function' && $('glob')) syncGlobHint(); }
+// 範例的 0.5 mm 藍寶石只給範例用：換成自己的資料（或重新開頁）就回到預設（半無限；勾背面反射時 1 mm）
+function clearDemoSub() {
+ const S = model.layers[model.layers.length - 1];
+ const legacy = !localStorage.getItem('ef_sub_mig1') && S.subThk === '0.5' && /Al2O3/.test(S.material || '');   // 舊版範例留下的
+ try { localStorage.setItem('ef_sub_mig1', '1'); } catch(e) {}
+ if (!S.demo && !legacy) return false;
+ delete S.demo; S.subThk = ''; if ($('autoBackThk')) $('autoBackThk').value = 1;
+ return true;
+}
 
 // ---------- worker ----------
 let loadTimer = null;
@@ -386,7 +402,7 @@ function startWorker() {
   if (m.type === 'status') { stage = m.text; $('prog').style.width = (m.step*25)+'%'; }
   else if (m.type === 'ready') { afterReady(); }
   else if (m.type === 'fatal') pyFail('Python 載入失敗：' + m.error);
-  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; $('autoInfo').textContent = t; $('runInfo').textContent = t; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
+  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
   else if (pending[m.id]) { const {res, rej} = pending[m.id]; delete pending[m.id]; m.type === 'error' ? rej(m) : res(m.data); }
  };
 }
@@ -451,6 +467,7 @@ function setButtons(){
 async function readFile(file) { return {name:file.name, bytes: await file.arrayBuffer()}; }
 async function setReflection(f) {
  setStatus('讀取資料…');
+ if (f.name !== 'demo_R.dat' && clearDemoSub()) { save(); renderLayers(); }
  try {
   try {
    const dec = (b) => new TextDecoder().decode(b);
@@ -527,7 +544,7 @@ $('demo').onclick = async () => {
  const bytes = new TextEncoder().encode(txt).buffer;
  model = defaultModel();
  model.layers[1] = dlFilm('吸收膜', 30);
- model.layers[2] = {kind:'lib', name:'基板', material: materials.includes('Al2O3') ? 'Al2O3' : materials[0], role:'substrate', subThk:'0.5'};
+ model.layers[2] = {kind:'lib', name:'基板', material: materials.includes('Al2O3') ? 'Al2O3' : materials[0], role:'substrate', subThk:'0.5', demo:true};
  renderLayers(); save();
  const tb = new TextEncoder().encode(DEMO_T.trim()).buffer;
  try { await setTransmission({name:'demo_T.dat', bytes:tb}); } catch(e) {}
@@ -899,11 +916,23 @@ async function copyText(t, what) {
 }
 
 // Global fit 狀態提示（設定在最下方「進階功能」）
+// 目前要擬合的參數個數（膜的光學參數、厚度、角度偏移等）
+function nFree() {
+ const {job} = buildConfig(), m = job.model;
+ return m.layers.reduce((a, L) => a + ((L.material && L.material.fit) ? L.material.fit.length : 0) + (L.fit_thickness ? 1 : 0), 0) + m.model_options.fit.length;
+}
+// 建議：參數少（≤3）用 Grid 每參數 3 個值（≤27 個起點，完整掃過）；多了 Grid 會爆量（3^N），改 Random，起點數約 8×N（20–200）
+function globSuggest(N) { return N <= 3 ? {g: 'grid', n: 3, starts: Math.pow(3, N)} : {g: 'random', n: Math.min(200, Math.max(20, 8 * N)), starts: Math.min(200, Math.max(20, 8 * N))}; }
 function syncGlobHint() {
  const g = $('glob').value, n = $('guess').value;
+ let N = 0; try { N = nFree(); } catch(e) {}
+ const sg = globSuggest(N), gridStarts = Math.pow(Math.max(1, num(n, 3)), N);
+ $('globSug').innerHTML = `目前有 <b>${N}</b> 個擬合參數。` + (g === 'grid' ? `Grid 每參數 ${esc(n)} 個值 → <b>${gridStarts > 1e6 ? '超過一百萬' : gridStarts.toLocaleString()}</b> 個起點${gridStarts > 300 ? '（太多，會跑很久）' : ''}。` : '') +
+  `建議：<b>${sg.g === 'grid' ? `Grid，每參數 3 個值（${sg.starts} 個起點）` : `Random，${sg.n} 個起點`}</b>。每個起點先跑 5 次迭代，最好的再完整擬合。參數上下限要設合理，起點都在上下限內取。〔經驗值〕`;
  $('globHint').innerHTML = `Global fit：<b>${g === 'off' ? '關閉' : g === 'grid' ? `Grid（每參數 ${esc(n)} 個值）` : `Random（${esc(n)} 個起點）`}</b>　<a href="#globBox" id="globGo">設定</a>`;
  $('globGo').onclick = (e) => { e.preventDefault(); $('globBox').open = true; $('globBox').scrollIntoView({behavior: 'smooth', block: 'center'}); };
 }
+$('globSugBtn').onclick = () => { const sg = globSuggest(nFree()); $('glob').value = sg.g; $('guess').value = sg.n; syncGlobHint(); };
 $('glob').addEventListener('change', syncGlobHint); $('guess').addEventListener('input', syncGlobHint); syncGlobHint();
 // ---------- 進階分析（Python：ellipsometry.core.advanced）----------
 let progLabel = 'Auto fit', plRes = {}, hpLast = null;
@@ -1191,6 +1220,31 @@ async function photoTRows(raw, unit, src) {
 }
 
 // ---------- ε1 ε2 編輯（拖曳振盪器）----------
+const OSC_LABEL = {lorentz:'Lorentz', gaussian:'Gaussian', harmonic:'Harmonic', drude:'Drude', tauc_lorentz:'Tauc-Lorentz', cody_lorentz:'Cody-Lorentz', tolo:'Tauc-Lorentz（TOLO）', cpm0:'CPM0', tanguy:'Tanguy'};
+const PRM_LABEL = {amp:'Amp', en:'En (eV)', br:'Br (eV)', Eg:'Eg (eV)', Ep:'Ep (eV)', Et:'Et (eV)', Eu:'Eu (eV)', elo:'Elo (eV)', blo:'Blo (eV)', R:'R', lng:'lng'};
+// 下方數值表：可直接輸入；拖曳時即時更新
+function epsEditRows(L, i) {
+ const inp = (path, p, lab) => `<label style="display:inline-flex;gap:4px;align-items:center;margin-right:8px">${lab}<input type="number" step="any" data-ep="${path}" value="${esc(p.v)}" aria-label="${esc(lab)}"></label>`;
+ let h = `<table><tr><th>項目</th><th>模型</th><th>參數</th></tr>`;
+ h += `<tr data-row="e1"><td>ε₁ offset</td><td>常數</td><td>${inp(`layers.${i}.e1`, L.e1, 'ε∞')}</td></tr>`;
+ h += `<tr><td>UV pole</td><td>Sellmeier pole</td><td>${inp(`layers.${i}.uvE`, L.uvE, '位置 (eV)')}${inp(`layers.${i}.uvA`, L.uvA, '強度')}</td></tr>`;
+ h += `<tr><td>IR pole</td><td>Drude-like pole</td><td>${inp(`layers.${i}.irA`, L.irA, '強度')}</td></tr>`;
+ L.osc.forEach((o, j) => { h += `<tr data-row="${j}"><td>osc${j+1}</td><td>${esc(OSC_LABEL[o.type] || o.type)}</td><td>${OSC[o.type].map(k => inp(`layers.${i}.osc.${j}.${k}`, o[k], PRM_LABEL[k] || k)).join('')}</td></tr>`; });
+ return h + '</table>';
+}
+function syncEpsEdit(L, i) {
+ const box = $('epsEdit');
+ if (!L || L.kind !== 'genosc') { box.innerHTML = ''; box.dataset.key = ''; return; }
+ const key = i + ':' + L.osc.map(o => o.type).join(',');
+ if (box.dataset.key !== key) { box.innerHTML = epsEditRows(L, i); box.dataset.key = key; }
+ else box.querySelectorAll('input[data-ep]').forEach(el => { if (el !== document.activeElement) { const v = getRef(el.dataset.ep).v; if (String(el.value) !== String(v)) el.value = v; } });
+ box.querySelectorAll('tr[data-row]').forEach(tr => tr.classList.toggle('on', !!eps.drag && (eps.drag.kind === 'e1' ? 'e1' : String(eps.drag.j)) === tr.dataset.row));
+}
+$('epsEdit').addEventListener('change', (e) => {
+ const el = e.target.closest('input[data-ep]'); if (!el || el.value === '' || !isFinite(+el.value)) return;
+ getRef(el.dataset.ep).v = +el.value;
+ renderLayers(); save(); refreshEps(); livePreview();
+});
 const EGRID = Array.from({length: 296}, (_, i) => +(0.6 + i*0.02).toFixed(3));
 const eps = {data:null, busy:false, queued:false, drag:null};
 function epsLayers() {
@@ -1240,21 +1294,24 @@ function drawEps() {
    g += `<path d="${path(p)}" fill="none" stroke="#e8590c" stroke-width="1" stroke-dasharray="4 3" opacity=".7"/>`;
    const En = num(o.en.v, 3), yE = at(p, En);
    if (En >= EGRID[0] && En <= EGRID[EGRID.length-1]) {
-    g += `<circle class="h" data-h="peak" data-j="${j}" cx="${s.x(En)}" cy="${s.y(yE)}" r="9" fill="#e8590c" stroke="#fff" stroke-width="2"><title>osc${j+1}：拖曳改 En / Amp</title></circle><text x="${s.x(En)+12}" y="${s.y(yE)-10}">osc${j+1}</text>`;
+    g += `<circle class="h" data-h="peak" data-j="${j}" cx="${s.x(En)}" cy="${s.y(yE)}" r="9" fill="#e8590c" stroke="#fff" stroke-width="2"><title>osc${j+1} ${OSC_LABEL[o.type] || o.type}：拖曳改 En / Amp</title></circle><text x="${s.x(En)+(s.x(En) > s.W - 170 ? -12 : 12)}" y="${s.y(yE)-10}" text-anchor="${s.x(En) > s.W - 170 ? 'end' : 'start'}">osc${j+1} ${esc(OSC_LABEL[o.type] || o.type)}</text>`;
+    if (eps.drag && eps.drag.j === j) g += `<text class="val" x="${s.x(En)+(s.x(En) > s.W - 260 ? -12 : 12)}" y="${s.y(yE)+8}" text-anchor="${s.x(En) > s.W - 260 ? 'end' : 'start'}">En ${(+o.en.v).toFixed(3)} eV · Amp ${+(+o.amp.v).toPrecision(4)}${o.br ? ` · Br ${(+o.br.v).toFixed(3)} eV` : ''}</text>`;
     if (o.br) { const Eb = En + num(o.br.v, 0.5) / 2; if (Eb <= EGRID[EGRID.length-1]) g += `<rect class="h" data-h="br" data-j="${j}" x="${s.x(Eb)-7}" y="${s.y(at(p, Eb))-7}" width="14" height="14" fill="#fff" stroke="#e8590c" stroke-width="2.5"><title>osc${j+1}：拖曳改 Br</title></rect>`; }
    }
   });
   const y1 = d.e1[0] ?? 0, cx = s.x(EGRID[0]) + 10, cy = s.y(y1);
   g += `<path class="h" data-h="e1" d="M${cx},${cy-10}L${cx+10},${cy}L${cx},${cy+10}L${cx-10},${cy}Z" fill="#1240e0" stroke="#fff" stroke-width="2"><title>拖曳改 ε₁ offset</title></path>`;
+  if (eps.drag && eps.drag.kind === 'e1') g += `<text class="val" x="${cx+14}" y="${cy+4}">ε₁ offset ${+(+L.e1.v).toPrecision(4)}</text>`;
  }
  svg.innerHTML = g;
+ syncEpsEdit(L, +$('epsLayer').value);
 }
 $('epsSvg').addEventListener('pointerdown', (e) => {
  const h = e.target.closest('.h'); if (!h || !eps.data) return;
  const L = model.layers[+$('epsLayer').value], j = +h.dataset.j, o = L.osc && L.osc[j];
  const s = epsScale(), r = $('epsSvg').getBoundingClientRect();
  const y0 = s.iy(e.clientY - r.top);
- eps.drag = {kind:h.dataset.h, L, o, y0, amp0: o ? num(o.amp.v, 1) : 0, e10: num(L.e1.v, 1),
+ eps.drag = {kind:h.dataset.h, j: h.dataset.h === 'e1' ? undefined : j, L, o, y0, amp0: o ? num(o.amp.v, 1) : 0, e10: num(L.e1.v, 1),
   peak0: o && eps.data.parts[j] ? at(eps.data.parts[j], num(o.en.v, 3)) : 1};
  $('epsSvg').setPointerCapture(e.pointerId); e.preventDefault();
 });
@@ -1497,6 +1554,7 @@ async function autoQ() {
  busy = false; setButtons();
 }
 $('btnAuto').onclick = async () => {
+ $('runInfo').textContent = '';   // 範例說明等舊訊息清掉，Auto fit 的進度只顯示在下方一處
  const mode = autoModeNow();
  if (mode === 'Q') return autoQ();
  if (mode === 'A') return autoA(true);
