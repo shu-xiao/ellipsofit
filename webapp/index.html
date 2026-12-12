@@ -170,8 +170,8 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   </div>
   <div class="row" style="margin-top:8px"><label for="autoBackThk">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:6em">
    <label class="row"><input type="checkbox" id="autoBack"> 算背面反射（透明基板，而且有量穿透 T）</label></div>
-  <p class="note" id="autoRange" style="margin:6px 0 0"></p>
   <div style="margin-top:12px"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
+  <p class="note" id="autoRange" style="margin:6px 0 0"></p>
  </section>
  <section class="panel" style="border:0">
   <div class="row">
@@ -212,14 +212,14 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div id="plInfo" class="note"></div><div id="plPlot" class="mini" hidden></div>
  </details>
  <details class="panel adv" id="pbpBox">
-  <summary>逐點 n,k ＋ KK 檢查</summary>
+  <summary>逐點 n,k（Point-by-point）＋ KK 檢查</summary>
   <p class="note">厚度和其他層固定在目前值，每個波長各自解 n,k（不靠色散模型），再檢查 ε₁ 能不能由 ε₂ 經 Kramers–Kronig 算出（範圍外的吸收用 ε∞、UV pole、IR pole 吸收）。不一致通常表示厚度錯、逐點解跳支，或模型漏了吸收峰。</p>
   <div class="grid2"><div><label for="pbpLayer">膜層</label><select id="pbpLayer"></select></div></div>
   <div class="row" style="margin-top:8px"><button class="sm" id="btnPbp" disabled>逐點擬合並檢查</button></div>
   <div id="pbpInfo" class="note"></div><div id="pbpPlot" class="mini" hidden></div><div id="pbpKK" class="mini" hidden></div>
  </details>
  <details class="panel adv" id="tsBox">
-  <summary>厚度掃描（MSE 地圖）</summary>
+  <summary>厚度掃描（MSE 地圖，Uniqueness）</summary>
   <p class="note">厚度固定在每個值、其他參數重擬，畫 MSE 對厚度。厚膜的干涉會讓 MSE 有好幾個谷，用來確認目前的解是不是最深的那個。</p>
   <div class="grid2">
    <div><label for="tsLayer">膜層</label><select id="tsLayer"></select></div>
@@ -310,6 +310,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <button role="tab" aria-selected="false" data-t="T">T</button>
   <button role="tab" aria-selected="false" data-t="nk">n, k</button>
   <button role="tab" aria-selected="false" data-t="e12">ε₁, ε₂</button>
+  <button role="tab" aria-selected="false" data-t="pe" title="由量測 Ψ、Δ 直接換算的 pseudo ε（把樣品當成單一半無限介質）">⟨ε⟩ 量測</button>
   <button role="tab" aria-selected="false" data-t="eps" title="在 ε₁、ε₂ 圖上直接拖曳振盪器，手動調整模型">拖曳調振盪器</button>
  </div>
  <span class="seg" role="radiogroup" aria-label="橫軸單位" style="margin-bottom:4px"><button type="button" class="sm" role="radio" data-xu="nm">波長 nm</button><button type="button" class="sm" role="radio" data-xu="eV">能量 eV</button></span>
@@ -837,7 +838,7 @@ let enz = [];   // [{name, nm, eV, inRange, dir}]
 const enzIn = () => enz.filter(z => z.inRange);
 // 擬合範圍外的資料畫灰底（WVASE Range Select）
 function rangeShapes() {
- if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'pd' && tab !== 'res' && tab !== 'T')) return [];
+ if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'pd' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
  const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
  const a = num($('wmin').value, lo), b = num($('wmax').value, hi), out = [];
  const X = (w) => xUnit === 'eV' ? HC / w : w;
@@ -858,7 +859,7 @@ function showRange() {
  if (!dataInfo || !dataInfo.wavelength) { el.textContent = ''; return; }
  const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
  const n = wl.filter((w) => w >= a && w <= b).length;
- el.textContent = `擬合範圍（Range Select）：${+a.toFixed(2)}–${+b.toFixed(2)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍：手動建模 → 進階「環境介質、入射角、波長範圍」。';
+ el.textContent = `擬合範圍（Range Select）：${+a.toFixed(1)}–${+b.toFixed(1)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍：手動建模 → 進階「環境介質、入射角、波長範圍」。';
 }
 ['wmin', 'wmax'].forEach((id) => $(id).addEventListener('change', () => { showRange(); drawData(); }));
 function enzShapes() { return enzIn().map(z => ({type:'line', xref:'x', yref:'paper', x0: xUnit === 'eV' ? z.eV : z.nm, x1: xUnit === 'eV' ? z.eV : z.nm, y0:0, y1:1, line:{color:'#c92a2a', width:1.5, dash:'dash'}})); }
@@ -922,6 +923,28 @@ function draw() {
    tr.push({x:wl, y:L.n.map((n, i) => 2*n*L.k[i]), name:`${L.name} ε₂`, yaxis:'y2', mode:'lines', line:{color:c, width:2, dash:'dot'}});
   });
   plotReact('plot', tr, layout({yaxis:{title:'ε₁', gridcolor:css('--line'), zeroline:true, zerolinecolor:'#c92a2a'}, yaxis2:{title:'ε₂', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
+ } else if (tab === 'pe') {
+  // pseudo ε：ρ = rp/rs = −tanΨ·e^{iΔ}（Δ 是內部慣例 arg(−rp/rs)），⟨ε⟩ = sin²φ [1 + tan²φ ((1−ρ)/(1+ρ))²]
+  const pe = (psi, del, aoi) => {
+   if (psi == null || del == null || !isFinite(psi) || !isFinite(del)) return [NaN, NaN];
+   const r = Math.PI / 180, t = Math.tan(psi * r), pr = -t * Math.cos(del * r), pi = -t * Math.sin(del * r);
+   const nr = 1 - pr, ni = -pi, dr = 1 + pr, di = pi, dd = dr * dr + di * di;
+   const qr = (nr * dr + ni * di) / dd, qi = (ni * dr - nr * di) / dd;
+   const s = Math.sin(aoi * r), tt = Math.tan(aoi * r);
+   return [s * s * (1 + tt * tt * (qr * qr - qi * qi)), s * s * tt * tt * 2 * qr * qi];
+  };
+  d.angles.forEach((a, j) => {
+   const cd = CD[j % CD.length], cf = CF[j % CF.length];
+   const m = d.psi_meas.map((r, i) => pe(r[j], d.delta_meas[i][j], a));
+   tr.push({x:wl, y:m.map(v => v[0]), name:`⟨ε₁⟩ ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
+   tr.push({x:wl, y:m.map(v => v[1]), name:`⟨ε₂⟩ ${a}° 量測`, yaxis:'y2', mode:'lines', line:{color:cd, width:1.8, dash:'dashdot'}});
+   if (d.psi_fit) {
+    const f = d.psi_fit.map((r, i) => pe(r[j], d.delta_fit[i][j], a));
+    tr.push({x:wl, y:f.map(v => v[0]), name:`⟨ε₁⟩ ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
+    tr.push({x:wl, y:f.map(v => v[1]), name:`⟨ε₂⟩ ${a}° 擬合`, yaxis:'y2', mode:'lines', line:{color:cf, width:2, dash:'dot'}});
+   }
+  });
+  plotReact('plot', tr, layout({yaxis:{title:'⟨ε₁⟩', gridcolor:css('--line'), zeroline:true}, yaxis2:{title:'⟨ε₂⟩', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
  } else if (tab === 'nk') {
   filmsNk(d).forEach((L, j) => {
    const c = C[j % C.length];
