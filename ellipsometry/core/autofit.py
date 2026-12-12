@@ -873,7 +873,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         thk_bounds = (max(0.1, g / 10), g * 10)
     else:
         starts = np.round(np.geomspace(1.0, 200.0, 8), 1).tolist()   # 沒填厚度：起點只試 200 nm 以內
-        thk_bounds = (0.1, 5000.0)
+        thk_bounds = (0.1, 1000.0)   # 沒填厚度：上限 1 µm
 
     # ---- 超薄 + 材料庫：固定 ε，只擬厚度 ----
     if thin and library_material:
