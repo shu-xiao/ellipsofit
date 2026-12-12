@@ -33,6 +33,7 @@ jobs:
         run: |
           npm install --no-save --prefix /tmp/pw playwright
           /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
+          sudo apt-get install -y -q fonts-noto-cjk   # 版面量測（S1.4 等）要有中文字型，否則字高和使用者看到的不同
       - name: Run UX tests
         run: |
           (cd tests/ux/.site && python -m http.server 8811 >/dev/null 2>&1 &)
