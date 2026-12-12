@@ -1,0 +1,80 @@
+name: Deploy web app
+
+# main 每次更新：重建網頁版（webapp/build_bundle.py），推到公開 repo 的 gh-pages 分支，
+# 由 GitHub Pages 發佈成 https://<owner>.github.io/ellipsofit-web/
+# 只放建置結果（HTML、JS、Pyodide、打包的 Python 程式），不放量測資料、不放 WVASE .mat。
+#
+# 需要的設定（只做一次）：
+#   1. 建一個公開的空 repo：<owner>/ellipsofit-web
+#   2. 建 fine-grained personal access token：只給 ellipsofit-web 的 Contents: Read and write
+#   3. 在本 repo Settings → Secrets and variables → Actions 加 secret：WEB_DEPLOY_TOKEN
+#   4. ellipsofit-web 第一次部署後：Settings → Pages → Source 選 gh-pages 分支
+# 沒有設定 secret 時，這個 workflow 只建置、不部署（不會失敗）。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: true
+
+env:
+  WEB_REPO: ${{ github.repository_owner }}/ellipsofit-web
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install pure-Python packages bundled into the web app
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy scipy lmfit tmm asteval dill
+
+      - name: Build
+        run: |
+          SP=$(python -c "import lmfit, os; print(os.path.dirname(os.path.dirname(lmfit.__file__)))")
+          python webapp/build_bundle.py --site-packages "$SP" --no-mat --out site
+          touch site/.nojekyll
+          printf '# ellipsofit web app\n\nBuilt automatically from %s@%s. Do not edit here.\n' \
+            "${{ github.repository }}" "${{ github.sha }}" > site/README.md
+          du -sh site
+
+      - name: Check that no measurement data or WVASE files are included
+        run: |
+          python - <<'PY'
+          import json, sys
+          files = json.load(open('site/pylib.json'))
+          bad = [k for k in files if k.endswith('.mat') or k.startswith(('data/', 'tests/'))]
+          if bad:
+              sys.exit(f'refusing to publish: {bad}')
+          print(len(files), 'files in pylib.json, no .mat / data / tests')
+          PY
+
+      - name: Deploy to gh-pages of the public web repo
+        env:
+          TOKEN: ${{ secrets.WEB_DEPLOY_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::WEB_DEPLOY_TOKEN is not set; built only, nothing deployed."
+            exit 0
+          fi
+          cd site
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Deploy ${{ github.sha }}"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${WEB_REPO}.git" gh-pages
+          echo "Deployed to https://${{ github.repository_owner }}.github.io/ellipsofit-web/"
