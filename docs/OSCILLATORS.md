@@ -1,6 +1,6 @@
 # 振盪器類型對照表
 
-ellipsofit GenOsc 模型支援的振盪器類型與其物理意義。對應 WVASE32 GenOsc Layer 的振盪器選項。
+ellipsofit 多振盪器模型（程式內部名稱 GenOsc）支援的振盪器類型與其物理意義。
 
 ## 公式對照
 
@@ -65,7 +65,7 @@ ellipsofit GenOsc 模型支援的振盪器類型與其物理意義。對應 WVAS
 ε(E) = Amp · En² / (En² − E² − i·Br·E)
 ```
 
-- **物理：** 同 Lorentz（在 WVASE 是別名）
+- **物理：** 同 Lorentz（在常見商用軟體是別名）
 - **參數：** Amp / En / Br
 - **適用：** 等同 Lorentz
 
@@ -115,7 +115,7 @@ GenOsc 整層的設定，**不屬於任何單一振盪器**：
 
 ## 參考資料
 
-- WVASE32 Manual: General Oscillator Layer 章節
+- 商用橢偏軟體手冊的 General Oscillator Layer 章節
 - Jellison & Modine, *Appl. Phys. Lett.* 69, 371 (1996) — Tauc-Lorentz 解析 KK
 - Rakić et al., *Appl. Opt.* 34, 4755 (1995) — Drude-Lorentz for Au/Ag/Al/Cu
 - Johnson & Christy, *Phys. Rev. B* 6, 4370 (1972) — Au/Ag/Cu 經典資料

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ellipsofit 橢偏擬合</title>
-<meta name="claude:search" content="A browser ellipsometry fitting tool: upload Psi/Delta data in WVASE format, build a layer stack with library materials, Cauchy or general oscillator models, and run a least-squares fit with MSE, 90% confidence limits and correlations. Dense engineering panel layout with a cobalt title strip, controls on the left and fit plots on the right. Similar to WVASE or CompleteEASE model fitting.">
+<meta name="claude:search" content="A browser ellipsometry fitting tool: upload Psi/Delta data exported from a spectroscopic ellipsometer, build a layer stack with library materials, Cauchy or general oscillator models, and run a least-squares fit with MSE, 90% confidence limits and correlations. Dense engineering panel layout with a cobalt title strip, controls on the left and fit plots on the right. Similar to WVASE or CompleteEASE model fitting.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
 <style>
@@ -116,11 +116,11 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <section class="panel">
   <h2>1 · 資料</h2>
   <div class="srcbox"><h3>A · 上傳數據檔（.dat）</h3>
-  <div class="file"><label for="fR">反射 Ψ/Δ（WVASE .dat，或 Ψ、Δ 分開的檔，可一次選多個）</label><input type="file" id="fR" accept=".dat,.txt,.csv" multiple></div>
+  <div class="file"><label for="fR">反射 Ψ/Δ（橢偏儀匯出的 .dat，或 Ψ、Δ 分開的檔，可一次選多個）</label><input type="file" id="fR" accept=".dat,.txt,.csv" multiple></div>
   <div id="splitBox" hidden style="margin-top:6px">
    <p class="note" id="splitInfo" style="margin:0 0 4px"></p>
    <div class="row"><label for="splitAng" style="white-space:nowrap">入射角（度）</label><input id="splitAng" placeholder="空白＝自動，或填 65, 70, 75"></div>
-   <label class="row"><input type="checkbox" id="splitWv" checked> Δ 是 WVASE 慣例（從 VASE 匯出的檔通常是）</label>
+   <label class="row"><input type="checkbox" id="splitWv" checked> Δ 是儀器匯出檔的慣例（0–360°，橢偏儀匯出的檔通常是）</label>
    <button id="splitApply" class="ghost">用這些設定重讀</button>
   </div>
   <p class="note" style="margin:4px 0 0" title="檔名沒有 psi／del 的話，檔案第一行要寫 header（例如 nm  Psi_70、nm  Delta_70）。角度寫在檔名（例如 S1_psi_70.dat）、表頭，或選完後填">Ψ、Δ 分開存：檔名含 psi／del，兩個一起選。</p>
@@ -149,7 +149,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <section class="panel manual">
   <h2>3 · 擬合設定</h2>
   <div class="grid2">
-   <div><label for="engine">引擎</label><select id="engine"><option value="wvase">WVASE Marquardt</option><option value="lmfit">lmfit leastsq</option></select></div>
+   <div><label for="engine">引擎</label><select id="engine"><option value="wvase">Marquardt（預設）</option><option value="lmfit">lmfit leastsq</option></select></div>
    <div><label for="maxit">最大迭代數</label><input type="number" id="maxit" value="50" min="1"></div>
   </div>
   <div id="mo" style="margin-top:8px"></div>
@@ -172,9 +172,11 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
    <label class="row"><input type="checkbox" id="stScan" checked> 完整厚度掃描<span class="note" style="margin:0 0 0 4px" id="stScanNote"></span></label>
    <label class="row"><input type="checkbox" id="stPbpAll"> 逐點 n,k 用全部波長<span class="note" style="margin:0 0 0 4px">（關掉時，金屬的由簡入繁最多取 40 個波長，快很多）</span></label>
    <label class="row"><input type="checkbox" id="stExtras" checked> 最後試加振盪器、試拿掉 Drude</label></div>
-  <div class="row" style="margin-top:6px"><label for="autoBackThk">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:6em">
-   <label class="row"><input type="checkbox" id="autoBack"> 穿透：考慮背面反射</label></div>
-  <div id="globSlot"></div>
+  <div class="checks" style="margin-top:8px">
+   <div class="row" style="margin:0;gap:8px;align-items:center"><label class="row" style="margin:0"><input type="checkbox" id="autoBack"> 穿透：考慮背面反射</label>
+    <label for="autoBackThk" style="margin:0">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:5em;padding:3px 6px;min-height:0"></div>
+   <div id="globSlot"></div>
+  </div>
   <div style="margin-top:8px"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
   <p class="note" id="autoRange" style="margin:6px 0 0"></p>
  </section>
@@ -217,7 +219,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  </details>
  <details class="panel adv" id="plBox">
   <summary>Profile likelihood 信賴區間</summary>
-  <p class="note">把一個參數固定在一串值上、其他參數重擬，看 χ² 怎麼升高。曲線兩側都超過門檻 → 90% 區間有界；一側一直平 → 這個參數和別的參數簡併，WVASE 的 ±90% 會低估不確定度。要先做過一次擬合。</p>
+  <p class="note">把一個參數固定在一串值上、其他參數重擬，看 χ² 怎麼升高。曲線兩側都超過門檻 → 90% 區間有界；一側一直平 → 這個參數和別的參數簡併，參數表的 ±90% 會低估不確定度。要先做過一次擬合。</p>
   <div class="grid2">
    <div><label for="plParam">參數</label><select id="plParam"><option value="">（先擬合）</option></select></div>
    <div><label for="plN">點數</label><input type="number" id="plN" value="11" min="5" max="41"></div>
@@ -289,7 +291,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   </div>
   <div class="row" style="margin-top:8px"><button id="btnGen" disabled>產生資料</button></div>
   <div id="genInfo" class="note"></div>
-  <p class="note" id="genDlNote" hidden>下載的檔案是 WVASE 格式的文字檔，只能存成 .txt；要給 WVASE 讀時把副檔名改成 .dat。這個網頁可以直接讀 .txt。</p>
+  <p class="note" id="genDlNote" hidden>下載的檔案是橢偏儀 .dat 格式的文字檔，只能存成 .txt；要給其他軟體讀時把副檔名改成 .dat。這個網頁可以直接讀 .txt。</p>
   <div class="row" id="genActs" hidden style="margin-top:6px">
    <button class="sm" id="genLoad">載入當成第 1 個樣品</button>
    <button class="sm" id="genMs">加入成多樣品</button>
@@ -345,7 +347,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <div class="row" style="margin-top:8px"><button class="sm" id="copyRes" disabled>複製結果（文字）</button><button class="sm" id="copyCurve" disabled>複製擬合曲線（CSV）</button></div>
  <details style="margin-top:12px"><summary>相關係數矩陣</summary><div class="scroll"><table id="corr"></table></div></details>
  <details><summary>Global fit 前 10 名起點</summary><div class="scroll"><table id="gtab"></table></div></details>
- <p class="note" style="margin-top:18px">計算核心是 ellipsofit（Python），以 Pyodide 在瀏覽器裡執行。MSE、90% 信賴區間與相關係數依 WVASE 手冊 Vol2 第 11 章定義。</p>
+ <p class="note" style="margin-top:18px">計算核心是 ellipsofit（Python），以 Pyodide 在瀏覽器裡執行。MSE、90% 信賴區間與相關係數採用橢偏分析常用的定義。</p>
 </div>
 </main>
 <section class="flowDoc">
@@ -553,7 +555,7 @@ function readErrorHtml(f, e) {
  let why;
  if (f && f.split) why = `Ψ、Δ 分開的檔讀不起來：${esc(raw)}`;
  else if (/header|Psi_xx|欄|數據行|column/i.test(raw))
-  why = `讀不懂「${esc(name)}」的格式。可以用的格式：<br>・WVASE 匯出的 .dat（Ψ、Δ 在同一個檔），直接選這個檔；<br>・Ψ、Δ 分開存的兩個檔：<b>檔名要含 psi 或 del</b>（例如 S1_psi_70.dat、S1_del_70.dat），<b>或檔案第一行寫 header</b>（例如 nm  Psi_70），兩個一起選；角度寫在檔名、表頭，或選完後填。`;
+  why = `讀不懂「${esc(name)}」的格式。可以用的格式：<br>・橢偏儀匯出的 .dat（Ψ、Δ 在同一個檔），直接選這個檔；<br>・Ψ、Δ 分開存的兩個檔：<b>檔名要含 psi 或 del</b>（例如 S1_psi_70.dat、S1_del_70.dat），<b>或檔案第一行寫 header</b>（例如 nm  Psi_70），兩個一起選；角度寫在檔名、表頭，或選完後填。`;
  else why = `讀不懂「${esc(name)}」：${esc(raw)}`;
  return `<span class="err">${why}</span><details style="margin-top:4px"><summary class="note" style="margin:0">原始訊息</summary><span class="note">${esc(raw)}</span></details>`;
 }
@@ -643,7 +645,7 @@ function prmRow(label, key, p, path) {
   <input type="number" step="any" value="${esc(p.max)}" data-p="${path}" data-f="max" placeholder="上限" aria-label="${esc(label)} 上限"></div>`;
 }
 const head = `<div class="prm head"><span></span><span>值</span><span>✓</span><span>下限</span><span>上限</span></div>`;
-const SUBS = [['Al2O3','藍寶石 Sapphire (Al₂O₃)'],['Sapphire_o_sell','藍寶石 o 光 Sellmeier（WVASE .mat）'],['Sapphire_tl','藍寶石 TL（WVASE .mat）'],['MgO','MgO'],['MgO_g','MgO（WVASE .mat）'],['Si','Si'],['Silicon','Si（WVASE .mat）'],['SiO2','SiO₂ 熔融石英'],['SiO2_thermal','熱氧化 SiO₂（WVASE .mat）'],['Glass_SodaLime','鈉鈣玻璃（窗玻璃、載玻片）'],['Glass_BK7','光學玻璃 N-BK7'],['Quartz_o','石英晶體（o 光）']];
+const SUBS = [['Al2O3','藍寶石 Sapphire (Al₂O₃)'],['Sapphire_o_sell','藍寶石 o 光 Sellmeier（.mat）'],['Sapphire_tl','藍寶石 TL（.mat）'],['MgO','MgO'],['MgO_g','MgO（.mat）'],['Si','Si'],['Silicon','Si（.mat）'],['SiO2','SiO₂ 熔融石英'],['SiO2_thermal','熱氧化 SiO₂（.mat）'],['Glass_SodaLime','鈉鈣玻璃（窗玻璃、載玻片）'],['Glass_BK7','光學玻璃 N-BK7'],['Quartz_o','石英晶體（o 光）']];
 function matSelect(L, i) {
  const o = (m, label) => `<option value="${esc(m)}" ${m===L.material?'selected':''}>${esc(label || m)}</option>`;
  let opts = materials.map(m => o(m)).join('');
@@ -662,7 +664,7 @@ function renderLayers() {
   const kindSel = role === 'film' || role === 'substrate' ? `<select data-p="layers.${i}.kind" data-f="kind" aria-label="材料模型">
     <option value="lib" ${L.kind==='lib'?'selected':''}>材料庫</option>
     <option value="cauchy" ${L.kind==='cauchy'?'selected':''}>Cauchy</option>
-    <option value="genosc" ${L.kind==='genosc'?'selected':''}>GenOsc 振盪器</option></select>` : '';
+    <option value="genosc" ${L.kind==='genosc'?'selected':''}>多振盪器</option></select>` : '';
   if (L.kind === 'lib') body += `<div><label>材料</label>${matSelect(L, i)}</div>`;
   if (role === 'film') body += head + prmRow('厚度 nm（0 = 自動）', 'thk', L.thk, `layers.${i}.thk`);
   if (L.kind === 'cauchy') { if (role!=='film') body += head; body += ['A','B','C'].map(k => prmRow(k + (k==='A'?'':' µm'+(k==='B'?'²':'⁴')), k, L[k], `layers.${i}.${k}`)).join(''); }
@@ -686,7 +688,7 @@ function renderLayers() {
  const mo = model.mo;
  $('moAdv').innerHTML = head + prmRow('角度偏移 °', 'aoi', mo.aoi, 'mo.aoi');
  $('mo').innerHTML = head + prmRow('厚度不均 %', 'thkuni', mo.thkuni, 'mo.thkuni') +
-  `<div style="margin-top:6px"><label for="back">背面光束數（0 = WVASE 預設，inf = 全部；只對有限厚度基板）</label><input type="text" id="back" value="${esc(mo.back)}" data-p="mo.back" data-f="raw"></div>`;
+  `<div style="margin-top:6px"><label for="back">背面光束數（0 = 只算前表面，inf = 全部；只對有限厚度基板）</label><input type="text" id="back" value="${esc(mo.back)}" data-p="mo.back" data-f="raw"></div>`;
  try { syncAutoSub(); } catch(e) {}   // Auto 面板的基板／厚度跟著模型走（否則勾背面反射會用面板上的舊值覆寫模型）
 }
 // WVASE GenOsc 振幅 style（手冊 Vol2 8-9、8-10）：照抄 WVASE 的 Amp/En/Br 時要選同一個 style，ε 才一致
@@ -695,7 +697,7 @@ const STYLE_DESC = {0: 'Amp = ε₂ 峰高', 1: 'Amp/Br = ε₂ 峰高', 2: 'Amp
 function styleSel(o, path) {
  const pre = STYLE_OSC[o.type]; if (!pre) return '';
  const def = o.type === 'lorentz' || o.type === 'harmonic' ? 2 : 0, cur = o.style == null || o.style === '' ? '' : String(o.style);
- return `<select data-p="${path}" data-f="ostyle" aria-label="WVASE style" title="WVASE GenOsc style：照抄 WVASE 的數值時要選一樣的 style" style="width:auto">` +
+ return `<select data-p="${path}" data-f="ostyle" aria-label="振幅 style" title="振幅 style（Lor.0/1/2…）：照抄其他軟體的數值時要選一樣的 style" style="width:auto">` +
   `<option value="" ${cur === '' ? 'selected' : ''}>${pre}.${def}（預設 style）</option>` +
   [0, 1, 2, 5, 6, 7].map((k) => `<option value="${k}" ${cur === String(k) ? 'selected' : ''}>${pre}.${k}：${STYLE_DESC[k]}</option>`).join('') + '</select>';
 }
@@ -947,7 +949,7 @@ function draw() {
    tr.push({x:wl, y:col(meas,j).map(f), name:`${sym} ${a}° 量測`, mode:'lines', line:{color:cd, width:1.8, dash:'dash'}});
    if (fit) tr.push({x:wl, y:col(fit,j).map(f), name:`${sym} ${a}° 擬合`, mode:'lines', line:{color:cf, width:2}});
   });
-  plotReact('plot', tr, layout({yaxis:{title: isPsi ? 'Ψ (°)' : 'Δ (°，WVASE 慣例)', gridcolor:css('--line')}}), {responsive:true, displaylogo:false});
+  plotReact('plot', tr, layout({yaxis:{title: isPsi ? 'Ψ (°)' : 'Δ (°)', gridcolor:css('--line')}}), {responsive:true, displaylogo:false});
  } else if (tab === 'res') {
   d.angles.forEach((a, j) => {
    const c = C[j % C.length];
@@ -1090,7 +1092,7 @@ function syncGlobHint() {
  const what = g === 'grid' ? `Grid（每參數 ${esc(n)} 個值）` : `Random（${esc(n)} 個起點）`;
  // Auto fit 本身不跑 Global fit（autofit 會拿掉 fit.global），只有按「套用」後接著的完整擬合會跑
  $('globHint').innerHTML = (document.body.classList.contains('m-auto')
-   ? (g === 'off' ? '關閉：套用結果後的完整擬合只從目前數值出發' : `套用結果後的完整擬合會先跑 ${what}`)
+   ? `<span title="${g === 'off' ? '關閉：套用結果後的完整擬合只從目前數值出發' : '套用結果後的完整擬合會先跑 ' + what}">${g === 'off' ? '（套用後的完整擬合用）' : what}</span>`
    : (g === 'off' ? '關閉：擬合只從目前數值出發（一般擬合）' : `下一次擬合會先跑 ${what}`)) + `　<a href="#globBox" id="globGo">設定</a>`;
  $('globGo').onclick = (e) => { e.preventDefault(); $('advAll').open = true; $('globBox').open = true; $('globBox').scrollIntoView({behavior: 'smooth', block: 'center'}); };
 }
@@ -1137,7 +1139,7 @@ $('btnPl').onclick = async () => {
  const [lo, hi] = r.ci90, w = r.fom90;
  $('plInfo').innerHTML = `<b>${esc(pname(p))}</b>：最佳 ${fmt(r.best)}，Profile 90% 區間 ` +
   `[${lo == null ? '掃描範圍內無下界' : fmt(lo)}, ${hi == null ? '掃描範圍內無上界' : fmt(hi)}]` +
-  (w != null ? `；WVASE ±90% = ± ${fmt(w)}` : '') + `（${r.elapsed.toFixed(1)} 秒）` +
+  (w != null ? `；參數表 ±90% = ± ${fmt(w)}` : '') + `（${r.elapsed.toFixed(1)} 秒）` +
   (r.bounded ? '' : '。<span class="err">至少一側沒有約束：這個參數可能和其他參數簡併，試著加範圍或固定相關的參數。</span>');
  $('plPlot').hidden = false;
  plotReact('plPlot', [{x: r.values, y: r.chi2, mode: 'lines+markers', name: 'χ²', line: {color: CF[0]}},
@@ -1217,7 +1219,7 @@ function csvCell(v) { const s = v == null ? '' : String(v); return /[",\n]/.test
 function reportCsv() {
  const r = lastRes, L = [];
  L.push('# ellipsofit 擬合報告', `# 時間,${new Date().toISOString()}`, `# 起始 MSE,${r.mse_start ?? ''}`, `# MSE,${r.mse}`, `# MSE0 (M=0),${r.mse0 ?? ''}`, `# 引擎,${r.engine || ''}`, `# 迭代,${r.n_iter ?? ''}`, '');
- L.push('參數,代號,值,±90% (WVASE),Profile 90% 下限,Profile 90% 上限');
+ L.push('參數,代號,值,±90%,Profile 90% 下限,Profile 90% 上限');
  r.vary.forEach(n => { const p = plRes[n]; L.push([pname(n), n, r.params[n], r.fom90[n], p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
  const cn = r.corr_names || [];
  if (cn.length) { L.push('', '相關矩陣', ['', ...cn.map(pname)].map(csvCell).join(',')); r.correlation.forEach((row, i) => L.push([pname(cn[i]), ...row].map(csvCell).join(','))); }
@@ -1243,7 +1245,7 @@ async function reportHtml() {
 <h1>ellipsofit 擬合報告</h1><p>${e(new Date().toLocaleString())}　資料：${e(uploaded.R ? uploaded.R.name : '')}${uploaded.T ? '、' + e(uploaded.T.name) : ''}</p>
 <p>${r.mse_start != null ? '起始 MSE ' + e(fmt(r.mse_start)) + '　' : ''}MSE <b>${e(fmt(r.mse))}</b>　MSE0（M=0）${e(fmt(r.mse0))}　引擎 ${e(r.engine)}　${e(r.n_iter)} 次迭代　入射角 ${e(r.angles.join('°, '))}°</p>
 <h2>模型</h2><table><tr><th></th><th>名稱</th><th>厚度</th></tr>${layers}</table>
-<h2>擬合參數</h2><table><tr><th>參數</th><th>值</th><th>±90%（WVASE）</th><th>Profile 90% 區間</th></tr>${params}</table>
+<h2>擬合參數</h2><table><tr><th>參數</th><th>值</th><th>±90%</th><th>Profile 90% 區間</th></tr>${params}</table>
 <h2>相關係數矩陣</h2>${corr}<h2>圖</h2>${imgs.join('')}
 <h2>模型 JSON</h2><pre style="font-size:11px;white-space:pre-wrap">${e(JSON.stringify(model))}</pre></body></html>`;
 }
@@ -1422,7 +1424,7 @@ const EGRID = Array.from({length: 296}, (_, i) => +(0.6 + i*0.02).toFixed(3));
 const eps = {data:null, busy:false, queued:false, drag:null};
 function epsLayers() {
  const n = model.layers.length;
- const opts = model.layers.map((L, i) => i === 0 ? '' : `<option value="${i}">${esc(i === n-1 ? '基板' : (L.name || 'L'+i))}（${L.kind === 'genosc' ? 'GenOsc' : L.kind === 'cauchy' ? 'Cauchy' : esc(L.material)}）</option>`).join('');
+ const opts = model.layers.map((L, i) => i === 0 ? '' : `<option value="${i}">${esc(i === n-1 ? '基板' : (L.name || 'L'+i))}（${L.kind === 'genosc' ? '多振盪器' : L.kind === 'cauchy' ? 'Cauchy' : esc(L.material)}）</option>`).join('');
  const cur = $('epsLayer').value; $('epsLayer').innerHTML = opts;
  const firstOsc = model.layers.findIndex((L, i) => i > 0 && L.kind === 'genosc');
  $('epsLayer').value = cur && model.layers[+cur] ? cur : String(firstOsc > 0 ? firstOsc : 1);
@@ -1639,7 +1641,7 @@ function syncAutoMode() {
  const m = autoModeNow(), q = m === 'Q';
  document.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === autoSpeed; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
  const mat = $('autoMat').value;
- $('autoSpeedNote').textContent = q ? `整個模型（${QUICK_NOTE[mat]}）直接一次擬合，幾秒內完成` : `${FULL_NOTE[mat]}，較慢`;
+ $('autoSpeedNote').textContent = q ? `${QUICK_NOTE[mat]} 一次直接擬合，幾秒` : `${FULL_NOTE[mat]}，較慢`;
  document.querySelectorAll('#autoPanel .aq').forEach(e => e.hidden = !q);
  document.querySelectorAll('#autoPanel .af').forEach(e => e.hidden = q);
  if (q) {

@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/shu-xiao/ellipsofit/actions/workflows/test.yml/badge.svg)](https://github.com/shu-xiao/ellipsofit/actions/workflows/test.yml)
 
-擬合 ellipsometry 量測資料 (Ψ, Δ, T) 到光學模型，對應 WVASE 工作流程。
+擬合 ellipsometry 量測資料 (Ψ, Δ, T) 到光學模型，採用橢偏分析的標準工作流程。
 
 ## 快速啟動
 
@@ -50,9 +50,9 @@ Linux 桌面環境另可把 `ellipsofit.desktop` 拖到 `~/.local/share/applicat
 - **CLI 介面** — `python -m ellipsometry.core.fitter` 批次處理
 - 14 個內建材料 (Si, SiO2, MgO, Al2O3, TiO2, Au×3, Al)
 - 10 種色散模型 (Cauchy, Drude-Lorentz, GenOsc, Tauc-Lorentz, ...)
-- WVASE-style MSE + Levenberg-Marquardt 擬合
+- 橢偏標準 MSE + Levenberg-Marquardt 擬合
 - 三種 fit 模式 (both / e2_only / e1_only)
-- 透明基板背面非相干處理（對應 WVASE backside correction）
+- 透明基板背面非相干處理（backside correction）
 
 ## 安裝
 
@@ -67,7 +67,7 @@ python3 materials/download_materials.py  # 下載內建材料 (已下載則跳�
 ellipsofit/
 ├── gui/app.py            ← Streamlit GUI 入口
 ├── ellipsometry/core/    ← 核心模組
-│   ├── io.py             ← 讀 WVASE .dat
+│   ├── io.py             ← 讀橢偏儀匯出的 .dat
 │   ├── dispersion.py     ← 色散模型
 │   ├── tmm_calc.py       ← TMM 計算
 │   ├── fitter.py         ← lmfit 擬合引擎

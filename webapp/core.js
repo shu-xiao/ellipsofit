@@ -142,7 +142,7 @@ function kkOnGrid(eps2fn, E, Emax = 60, h = 0.004) {
 function peakParams(o) {
   const t = o.type.toLowerCase();
   let style = o.style == null ? (t === 'gaussian' ? 0 : 2) : +o.style;
-  if (![0, 1, 2, 5, 6, 7].includes(style)) throw new Unsupported('不支援的 WVASE style ' + style);
+  if (![0, 1, 2, 5, 6, 7].includes(style)) throw new Unsupported('不支援的振幅 style ' + style);
   const cm = style >= 5, base = cm ? style - 5 : style, k = cm ? CM1_TO_EV : 1;
   const en = (o.en || 0) * k, br = (o.br || 0) * k, amp = (o.amp || 0) * (style === 6 ? k : 1);
   const a = base === 0 ? amp : base === 1 ? amp / br : amp * en / br;

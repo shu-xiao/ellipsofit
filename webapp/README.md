@@ -3,7 +3,7 @@
 瀏覽器裡跑的 ellipsofit，不需要安裝。兩層計算核心：
 
 - **JS 核心**（`core.js` + `jsmat.json`）：開頁約 0.5 秒就能用。讀資料檔、色散模型、多層膜 TMM（Ψ/Δ、T）、
-  WVASE MSE，負責「只計算模型」、改參數即時預覽、ε₁ε₂ 拖曳調振盪器、ENZ。逐式移植自 Python 核心，
+  MSE，負責「只計算模型」、改參數即時預覽、ε₁ε₂ 拖曳調振盪器、ENZ。逐式移植自 Python 核心，
   `tests/test_js_core.py` 用 node 逐點比對（Ψ、Δ、T、n、k、ε 誤差 < 1e-8）。
 - **Python 核心**（Pyodide）：擬合、Auto fit、多樣品、Generate Data。上傳資料後才在背景載入（第一次約 30 MB），
   JS 不支援的情況（例如上傳 .mat 材料、非相干膜層）也自動交給 Python。
@@ -19,7 +19,7 @@
 
     python3 webapp/build_bundle.py --site-packages <site-packages 目錄>
 
-`--mat-dir` 預設是 `private/data/substrate/`（只有私人 repo 有 WVASE .mat）；公開 repo 沒有這個資料夾，
+`--mat-dir` 預設是 `private/data/substrate/`（只有私人 repo 有 .mat 材料檔）；公開 repo 沒有這個資料夾，
 打包出來就不含 .mat，基板改用 refractiveindex.info 的對應資料。
 
 然後把 `dist/` 的三個檔案和 `dist/pyodide/` 整個資料夾（約 31 MB）發佈成 Artifact。
