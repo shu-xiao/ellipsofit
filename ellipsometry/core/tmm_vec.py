@@ -1,0 +1,404 @@
+"""
+向量化 TMM — 整批處理所有波長同時計算
+
+對 typical 樣品（ambient + N films + substrate, N=1-5）達 10-30× 加速。
+若堆疊太複雜（>10 層）或邊角，fallback 回 tmm 套件純量版本。
+
+API 對 tmm.coh_tmm / tmm.ellips 相容（介面類似）。
+
+實作：標準 Abeles transfer matrix，純 numpy 向量化波長軸。
+
+公式（每個 wavelength）：
+    Snell:      n_i sin(θ_i) = n_0 sin(θ_0)
+    Fresnel s:  r_s_{ij} = (n_i cosθ_i - n_j cosθ_j) / (n_i cosθ_i + n_j cosθ_j)
+    Fresnel p:  r_p_{ij} = (n_j cosθ_i - n_i cosθ_j) / (n_j cosθ_i + n_i cosθ_j)
+    Phase:      β_i = 2π n_i d_i cos(θ_i) / λ
+    Total r (recursive Abeles):
+        r_eff = r_{01} + r_rest · e^{-2iβ_1} / (1 + r_{01} · r_rest · e^{-2iβ_1})
+"""
+from __future__ import annotations
+
+import numpy as np
+
+
+def _snell_cos(n_first, theta_first, n_layers):
+    """從第一層的 (n, θ) 用 Snell 算出所有層的 cos(θ_i)，全 wavelength 同時
+
+    n_first:    (Nw,) complex
+    theta_first: scalar (rad), real
+    n_layers:   list of (Nw,) complex
+
+    回傳: list of (Nw,) complex cos(θ_i) — 主分支取 Im≥0
+    """
+    sin_first = np.sin(theta_first)
+    # Snell: n_0 sin(θ_0) = n_i sin(θ_i) → sin(θ_i) = n_0 sin(θ_0) / n_i
+    n0_sin0 = n_first * sin_first    # (Nw,) complex
+    cos_list = []
+    for n_i in n_layers:
+        sin_i = n0_sin0 / n_i
+        cos_i = np.sqrt(1.0 - sin_i * sin_i)
+        # 主分支：使 forward 方向能量正確（Im(n·cosθ) ≥ 0 是常用判準）
+        bad = (n_i * cos_i).imag < 0
+        cos_i = np.where(bad, -cos_i, cos_i)
+        cos_list.append(cos_i)
+    return cos_list
+
+
+def _fresnel_rt(n1, cos1, n2, cos2, polarization='s'):
+    """Fresnel r, t 係數，向量化
+
+    polarization: 's' or 'p'
+    回傳 (r, t) 都是 (Nw,) complex
+    """
+    if polarization == 's':
+        # r_s = (n1 cosθ1 - n2 cosθ2) / (n1 cosθ1 + n2 cosθ2)
+        num = n1 * cos1 - n2 * cos2
+        den = n1 * cos1 + n2 * cos2
+    else:  # p
+        # r_p = (n2 cosθ1 - n1 cosθ2) / (n2 cosθ1 + n1 cosθ2)
+        num = n2 * cos1 - n1 * cos2
+        den = n2 * cos1 + n1 * cos2
+    r = num / den
+    t = 1.0 + r if polarization == 's' else (1.0 + r) * (n1 / n2)
+    return r, t
+
+
+def coh_tmm_vec(polarization: str,
+                n_list: list,
+                d_list: list,
+                theta_first: float,
+                wl_arr: np.ndarray) -> dict:
+    """全相干 TMM，向量化整批波長
+
+    Parameters
+    ----------
+    polarization : 's' or 'p'
+    n_list : list of (Nw,) complex
+        每層的 complex refractive index，按波長已展開
+    d_list : list of float
+        每層厚度 (nm)，第一個與最後一個必為 np.inf
+    theta_first : float (rad)
+        第一層的入射角
+    wl_arr : (Nw,) ndarray (nm)
+
+    Returns
+    -------
+    dict with keys:
+        r       : (Nw,) complex 總反射係數
+        R       : (Nw,) real 反射強度
+        t       : (Nw,) complex 總透射係數
+        T       : (Nw,) real 透射強度
+        cos_th  : list of (Nw,) cos(θ_i)
+    """
+    Nlayer = len(n_list)
+    assert len(d_list) == Nlayer
+    assert np.isinf(d_list[0]) and np.isinf(d_list[-1]), \
+        '第一層與最後一層厚度必為 np.inf'
+
+    Nw = len(wl_arr)
+    # 1) Snell：算每層 cosθ
+    cos_list = _snell_cos(n_list[0], theta_first, n_list)
+
+    # 2) 從最內層（substrate 端）往外遞迴算 r_eff
+    #    最後一層（exit）沒有「下一層」→ r_last_to_exit 即可
+    #    用 Abeles 遞迴形式
+    r_eff = np.zeros(Nw, dtype=complex)   # 從 substrate 看出去
+
+    # 從第 N-2 個介面（最後一層與其上一層的界面）開始累加
+    # 先算最內層介面的 r
+    r_last, _ = _fresnel_rt(
+        n_list[-2], cos_list[-2], n_list[-1], cos_list[-1], polarization,
+    )
+    r_eff = r_last
+
+    # 從內往外：對每個中間層 i = N-2, N-3, ..., 1
+    # phase: β_i = 2π n_i d_i cos(θ_i) / λ
+    # r_eff_new = (r_{i-1,i} + r_eff · e^{-2iβ_i}) / (1 + r_{i-1,i} · r_eff · e^{-2iβ_i})
+    for i in range(Nlayer - 2, 0, -1):
+        beta_i = 2 * np.pi * n_list[i] * d_list[i] * cos_list[i] / wl_arr
+        # phase 慣例：tmm 套件用 e^{+2iβ}（physics e^{-iωt}, forward wave e^{ikz}）
+        exp_2ib = np.exp(2j * beta_i)
+        r_iface, _ = _fresnel_rt(
+            n_list[i - 1], cos_list[i - 1],
+            n_list[i],     cos_list[i],     polarization,
+        )
+        r_eff = (r_iface + r_eff * exp_2ib) / (1.0 + r_iface * r_eff * exp_2ib)
+
+    R = np.abs(r_eff) ** 2
+    # 透射係數簡化 — 對 ellipsometry Ψ/Δ 計算不需要 t/T，回 0 占位
+    t = np.zeros(Nw, dtype=complex)
+    T = np.zeros(Nw)
+
+    return {'r': r_eff, 'R': R, 't': t, 'T': T, 'cos_th': cos_list}
+
+
+def ellips_vec(n_list: list, d_list: list,
+               theta_first: float, wl_arr: np.ndarray) -> dict:
+    """向量化版的 tmm.ellips：一次回傳所有波長的 Ψ, Δ
+
+    輸入同 coh_tmm_vec（n_list 每元素是 (Nw,) 複數）
+
+    輸出：{'psi': (Nw,) rad, 'Delta': (Nw,) rad}
+    對應 tmm 套件慣例：Δ = arg(-rp/rs)
+    """
+    res_s = coh_tmm_vec('s', n_list, d_list, theta_first, wl_arr)
+    res_p = coh_tmm_vec('p', n_list, d_list, theta_first, wl_arr)
+    rho = -res_p['r'] / res_s['r']     # tmm 慣例
+    psi = np.arctan(np.abs(rho))
+    delta = np.angle(rho)
+    return {'psi': psi, 'Delta': delta, 'r_s': res_s['r'], 'r_p': res_p['r']}
+
+
+# =============================================================================
+# 完整 r, t 向量化（tmm.coh_tmm 相同慣例）＋ 非相干厚基板（WVASE Eb 背面修正）
+# =============================================================================
+
+_EPS = np.finfo(float).eps
+
+
+def forward_cos(n, nsin):
+    """給定層折射率 n 與 Snell 不變量 n0·sinθ0，算前進波的 cosθ（tmm 的 is_forward_angle 規則）
+
+    - |Im(n·cosθ)| 明顯非零（吸收或倏逝波）→ 取 Im(n·cosθ) > 0（衰減方向）
+    - 否則 → 取 Re(n·cosθ) > 0（Poynting 向量朝前）
+    """
+    n = np.asarray(n, dtype=complex)
+    sin_t = nsin / n
+    cos_t = np.sqrt(1.0 - sin_t * sin_t + 0j)
+    ncos = n * cos_t
+    lossy = np.abs(ncos.imag) > 100 * _EPS
+    forward = np.where(lossy, ncos.imag > 0, ncos.real > 0)
+    return np.where(forward, cos_t, -cos_t)
+
+
+def _iface(pol, n_i, c_i, n_f, c_f):
+    """介面 Fresnel r, t（與 tmm.interface_r / interface_t 同式）"""
+    if pol == 's':
+        den = n_i * c_i + n_f * c_f
+        return (n_i * c_i - n_f * c_f) / den, 2 * n_i * c_i / den
+    den = n_f * c_i + n_i * c_f
+    return (n_f * c_i - n_i * c_f) / den, 2 * n_i * c_i / den
+
+
+def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr):
+    """相干堆疊的振幅 r, t，整批波長向量化（tmm.coh_tmm 的 transfer matrix 寫法）
+
+    n_list : list of (Nw,) complex，第一、最後一層為半無限
+    d_list : list of float (nm)，首尾為 inf（不使用）
+    nsin   : (Nw,) 或 scalar，Snell 不變量 n0·sinθ0
+    回傳 (r, t, cos_list)
+    """
+    cos_list = [forward_cos(n, nsin) for n in n_list]
+    N = len(n_list)
+    wl_arr = np.asarray(wl_arr, dtype=float)
+
+    # Mtilde = (1/t01)[[1, r01],[r01, 1]] · Π_i M_i
+    r01, t01 = _iface(pol, n_list[0], cos_list[0], n_list[1], cos_list[1])
+    a = 1.0 / t01;  b = r01 / t01
+    c = r01 / t01;  d = 1.0 / t01
+    for i in range(1, N - 1):
+        delta = 2 * np.pi * n_list[i] * cos_list[i] * d_list[i] / wl_arr
+        # 與 tmm.coh_tmm 相同：單程吸收超過 e^-35 視為不透光，夾住 Im(δ) 避免溢位成 NaN
+        delta = np.where(delta.imag > 35, delta.real + 35j, delta)
+        r_i, t_i = _iface(pol, n_list[i], cos_list[i], n_list[i + 1], cos_list[i + 1])
+        em = np.exp(-1j * delta) / t_i
+        ep = np.exp(1j * delta) / t_i
+        # M_i = [[em, r·em], [r·ep, ep]]
+        m00, m01, m10, m11 = em, r_i * em, r_i * ep, ep
+        a, b, c, d = (a * m00 + b * m10, a * m01 + b * m11,
+                      c * m00 + d * m10, c * m01 + d * m11)
+    r = c / a
+    t = 1.0 / a
+    return r, t, cos_list
+
+
+def power_T(pol, t, n_i, c_i, n_f, c_f):
+    """振幅 t → 功率穿透率（與 tmm.T_from_t 同式）"""
+    if pol == 's':
+        return np.abs(t) ** 2 * (n_f * c_f).real / (n_i * c_i).real
+    return np.abs(t) ** 2 * (n_f * np.conj(c_f)).real / (n_i * np.conj(c_i)).real
+
+
+def _beam_weight_sum(c, z, n_back):
+    """Σ_{k=1..} w_k · c · z^{k-1}，w_k = 1（k ≤ floor(N)），frac(N)（k = floor(N)+1）
+
+    n_back = inf → 幾何級數 c / (1 - z)
+    """
+    if not np.isfinite(n_back):
+        return c / (1.0 - z)
+    m = int(np.floor(n_back))
+    frac = n_back - m
+    total = np.zeros_like(c)
+    term = c.copy()
+    for _ in range(m):
+        total = total + term
+        term = term * z
+    if frac > 0:
+        total = total + frac * term
+    return total
+
+
+def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
+                             n_sub, d_sub: float, n_exit,
+                             theta0: float, wl_arr,
+                             n_back: float = np.inf,
+                             first_frac: float = 1.0,
+                             want_T: bool = False) -> dict:
+    """ambient | 相干膜堆疊 | 非相干有限厚基板 | exit 的反射（與穿透）
+
+    依 WVASE Gen_Data 章節 (Vol4 9-3/9-4, eq. 9.3/9.4)：各出射光束彼此非相干、
+    光束內 p/s 相干，於偵測器以強度（Stokes）疊加：
+        tanΨ_eff = √(Σ|Rp|² / Σ|Rs|²)
+        cosΔ_eff = Re(Σ Rp·Rs*) / √(Σ|Rp|² · Σ|Rs|²)
+    光束：Rf（權重 first_frac）、Tf·Rb·Tfr·(Rfr·Rb)^{k-1}（k = 1..n_back，可為分數）
+
+    回傳 dict：
+        psi, delta (rad；delta 用 tmm 慣例 ρ = -rp/rs，Δ ∈ (-π, π])
+        Spp, Sss, Sps（強度/相關和，供 R 與去偏振計算）
+        depol（1 - 偏振度，0 = 完全偏振）
+        T（want_T=True 時，所有穿透光束強度和；以 theta0 計算）
+    """
+    wl_arr = np.asarray(wl_arr, dtype=float)
+    n_ambient = np.asarray(n_ambient, dtype=complex)
+    nsin = n_ambient * np.sin(theta0)
+
+    fwd_n = [n_ambient] + list(films_n) + [n_sub]
+    fwd_d = [np.inf] + list(films_d) + [np.inf]
+    rev_n = [n_sub] + list(films_n)[::-1] + [n_ambient]
+    rev_d = [np.inf] + list(films_d)[::-1] + [np.inf]
+
+    c_sub = forward_cos(n_sub, nsin)
+    c_exit = forward_cos(n_exit, nsin)
+    # 基板單程強度衰減
+    kz_sub = 2 * np.pi * n_sub * c_sub / wl_arr
+    single_pass = np.exp(-2 * (kz_sub * d_sub).imag)
+    A = single_pass ** 2          # 來回
+
+    out = {}
+    coef = {}
+    for pol in ('s', 'p'):
+        rf, tf, cf = coh_rt_vec(pol, fwd_n, fwd_d, nsin, wl_arr)
+        rfr, tfr, _ = coh_rt_vec(pol, rev_n, rev_d, nsin, wl_arr)
+        rb, tb = _iface(pol, n_sub, c_sub, n_exit, c_exit)
+        coef[pol] = dict(rf=rf, tf=tf, rfr=rfr, tfr=tfr, rb=rb, tb=tb, c0=cf[0])
+
+    def pair_sum(P, S):
+        """Σ_beams X_P · X_S*"""
+        c = (P['tf'] * P['rb'] * P['tfr']) * np.conj(S['tf'] * S['rb'] * S['tfr']) * A
+        z = (P['rfr'] * P['rb']) * np.conj(S['rfr'] * S['rb']) * A
+        back = _beam_weight_sum(c, z, n_back) if n_back > 0 else np.zeros_like(c)
+        return first_frac * P['rf'] * np.conj(S['rf']) + back
+
+    p, s = coef['p'], coef['s']
+    Spp = pair_sum(p, p).real
+    Sss = pair_sum(s, s).real
+    Sps = pair_sum(p, s)
+
+    psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
+    out.update(psi=psi, delta=delta, Spp=Spp, Sss=Sss, Sps=Sps, depol=depol)
+
+    if want_T:
+        T_pol = []
+        for pol in ('s', 'p'):
+            C = coef[pol]
+            Tf = power_T(pol, C['tf'], n_ambient, C['c0'], n_sub, c_sub)
+            Tb = power_T(pol, C['tb'], n_sub, c_sub, n_exit, c_exit)
+            Rfr = np.abs(C['rfr']) ** 2
+            Rb = np.abs(C['rb']) ** 2
+            T_pol.append(Tf * single_pass * Tb / (1.0 - Rfr * Rb * A))
+        out['T'] = 0.5 * (T_pol[0] + T_pol[1])
+    return out
+
+
+def stokes_to_ellips(Spp, Sss, Sps):
+    """非相干疊加後的強度量 → (Ψ, Δ, 去偏振) ，單位 rad（tmm 的 Δ 慣例）
+
+    Spp = Σ|rp|²、Sss = Σ|rs|²、Sps = Σ rp·rs*（WVASE Vol4 eq. 9.3/9.4）
+    """
+    Spp = np.asarray(Spp, dtype=float)
+    Sss = np.asarray(Sss, dtype=float)
+    norm = np.sqrt(np.maximum(Spp * Sss, 1e-300))
+    psi = np.arctan(np.sqrt(np.maximum(Spp, 0) / np.maximum(Sss, 1e-300)))
+    # tmm 慣例 ρ = -rp/rs → 相關項取負號
+    X = -np.asarray(Sps)
+    cos_d = np.clip(X.real / norm, -1.0, 1.0)
+    # Im 幾乎為 0（如裸透明基板）時符號不定 → 取 Δ ≥ 0（RAE 只量得到 cosΔ）
+    neg = X.imag < -1e-12 * norm
+    delta = np.arccos(cos_d) * np.where(neg, -1.0, 1.0)
+    # 偏振度（強度加權的 Stokes 向量長度 / 總強度）
+    I = Spp + Sss
+    dop = np.sqrt((Spp - Sss) ** 2 + 4 * np.abs(X) ** 2) / np.maximum(I, 1e-300)
+    return psi, delta, 1.0 - np.clip(dop, 0, 1)
+
+
+def coherent_full_vec(n_list: list, d_list: list, theta0: float, wl_arr,
+                      want_T: bool = False) -> dict:
+    """全相干堆疊（含有限厚 coherent 基板 + exit）的 Ψ, Δ, R（, T）"""
+    wl_arr = np.asarray(wl_arr, dtype=float)
+    nsin = np.asarray(n_list[0], dtype=complex) * np.sin(theta0)
+    res = {}
+    for pol in ('s', 'p'):
+        r, t, cl = coh_rt_vec(pol, n_list, d_list, nsin, wl_arr)
+        res[pol] = (r, t, cl)
+    rs, rp = res['s'][0], res['p'][0]
+    rho = -rp / rs
+    out = dict(psi=np.arctan(np.abs(rho)), delta=np.angle(rho),
+               Spp=np.abs(rp) ** 2, Sss=np.abs(rs) ** 2, Sps=rp * np.conj(rs),
+               depol=np.zeros(len(wl_arr)))
+    if want_T:
+        Ts = power_T('s', res['s'][1], n_list[0], res['s'][2][0], n_list[-1], res['s'][2][-1])
+        Tp = power_T('p', res['p'][1], n_list[0], res['p'][2][0], n_list[-1], res['p'][2][-1])
+        out['T'] = 0.5 * (Ts + Tp)
+    return out
+
+
+# =============================================================================
+# 與 scalar tmm 對比測試
+# =============================================================================
+
+if __name__ == '__main__':
+    import time
+    import sys, os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import tmm as _tmm
+    from ellipsometry.core.dispersion import MaterialLibrary
+
+    wl = np.linspace(300, 2000, 171)
+    aoi_deg = 70.0
+    theta = np.deg2rad(aoi_deg)
+
+    # 模擬「Au 50 nm on sapphire」單層
+    n_air = np.ones_like(wl, dtype=complex)
+    n_Au = MaterialLibrary.get('Au').n_complex(wl)
+    n_sub = MaterialLibrary.get('Al2O3').n_complex(wl)
+
+    n_list_vec = [n_air, n_Au, n_sub]
+    d_list = [np.inf, 50.0, np.inf]
+
+    # ---- Vectorized ----
+    t0 = time.time()
+    for _ in range(10):
+        r_vec = ellips_vec(n_list_vec, d_list, theta, wl)
+    t_vec = (time.time() - t0) / 10
+
+    # ---- Scalar tmm (loop over wavelength) ----
+    t0 = time.time()
+    for _ in range(10):
+        psi_arr = np.zeros_like(wl)
+        delta_arr = np.zeros_like(wl)
+        for i, w in enumerate(wl):
+            n_scalar = [n_air[i], n_Au[i], n_sub[i]]
+            r = _tmm.ellips(n_scalar, d_list, theta, w)
+            psi_arr[i] = r['psi']
+            delta_arr[i] = r['Delta']
+    t_scalar = (time.time() - t0) / 10
+
+    diff_psi = np.max(np.abs(r_vec['psi'] - psi_arr))
+    diff_delta = np.max(np.abs(((r_vec['Delta'] - delta_arr + np.pi) % (2*np.pi)) - np.pi))
+
+    print(f'=== Au 50nm / sapphire, 171 wl, AOI=70° ===')
+    print(f'  Scalar tmm:  {t_scalar*1000:.1f} ms/call')
+    print(f'  Vectorized:  {t_vec*1000:.1f} ms/call')
+    print(f'  Speedup:     {t_scalar/t_vec:.1f}×')
+    print(f'  Max diff Ψ:  {np.rad2deg(diff_psi):.2e}°')
+    print(f'  Max diff Δ:  {np.rad2deg(diff_delta):.2e}°')

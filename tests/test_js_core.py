@@ -1,0 +1,199 @@
+"""JS 計算核心（webapp/core.js）與 Python 核心逐點比對
+
+網頁版開頁時用 core.js 預覽模型、拖曳調參（不用等 Pyodide），擬合才交給 Python。
+這裡把同一組模型、資料丟給兩邊，檢查 Ψ、Δ、T、n、k、ε、MSE 一致。需要 node。
+"""
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / 'webapp'
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(WEB))
+
+pytestmark = pytest.mark.skipif(shutil.which('node') is None, reason='需要 node')
+
+NODE_RUNNER = r"""
+const fs = require('fs');
+global.self = global;
+// 載入本 repo 自己的 webapp/core.js（瀏覽器 classic script，掛在 self 上）
+eval(fs.readFileSync(process.argv[2], 'utf8'));
+const inp = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+EFCore.loadLibrary(inp.lib);
+const R = EFCore.parseReflection(inp.R), T = EFCore.parseTransmission(inp.T);
+const out = {data: {R, T}, sims: inp.jobs.map(j => EFCore.simulate(j, R, T)),
+  eps: inp.eps.map(c => EFCore.materialEps(c.spec, c.E))};
+fs.writeFileSync(process.argv[4], JSON.stringify(out));
+"""
+
+
+def _osc_film(name, oscs, e1=2.0, thk=40.0, uv=None):
+    poles = {'uv': uv} if uv else {}
+    return {'name': name, 'thickness': thk, 'coherent': True, 'fit_thickness': True,
+            'material': {'model': 'gen_osc', 'layer': {'e1_offset': e1, 'egap': 0, 'poles': poles},
+                         'oscillators': oscs,
+                         'params': {'e1_offset': e1, 'poles': poles,
+                                    'oscillators': [{k: v for k, v in o.items() if k != 'type'} for o in oscs]},
+                         'fit': ['e1_offset', 'oscillators[0].amp'], 'bounds': {}}}
+
+
+DL = [{'type': 'drude', 'amp': 20.0, 'br': 0.3},
+      {'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5},
+      {'type': 'lorentz', 'amp': 3.0, 'en': 6.0, 'br': 3.0}]
+
+
+def _job(films, sub='Al2O3', sub_thk='infinite', back=0, aoi=0.0, thkuni=0.0, use_T=False, angles=None,
+         rng=(300, 2000)):
+    sub_layer = {'name': '基板', 'material': sub, 'thickness': sub_thk}
+    if sub_thk != 'infinite':
+        sub_layer.update(coherent=False, fit_thickness=False)
+    return {'model': {'layers': [{'name': 'air', 'material': 'air', 'thickness': 'infinite'}] + films + [sub_layer],
+                      'model_options': {'angle_offset': aoi, 'thickness_nonuniformity': thkuni,
+                                        'backside_reflections': back, 'fit': [], 'bounds': {}},
+                      'fit': {'target': 'both', 'engine': 'wvase', 'max_iter': 5,
+                              'weighting': {'sigma_psi': 0.05, 'sigma_delta': 0.1, 'sigma_T': 0.005}}},
+            'angles': angles or [], 'wavelength_range': list(rng), 'use_T': use_T}
+
+
+JOBS = [
+    _job([_osc_film('膜', DL)]),
+    _job([_osc_film('膜', DL)], sub_thk=0.5e6, back=0, use_T=True),
+    _job([_osc_film('膜', DL)], sub_thk=0.5e6, back='inf', use_T=True, aoi=0.3),
+    _job([_osc_film('膜', DL)], sub_thk=0.5e6, back=1.5, use_T=True, thkuni=5.0),
+    _job([{'name': 'c', 'thickness': 120.0, 'coherent': True, 'fit_thickness': False,
+           'material': {'model': 'cauchy', 'params': {'A': 1.46, 'B': 0.004, 'C': 0.0}, 'fit': [], 'bounds': {}}}],
+         sub='Si', angles=[70.0], rng=(400, 900)),
+    _job([_osc_film('a', DL, thk=12.0),
+          _osc_film('b', [{'type': 'tauc_lorentz', 'amp': 80.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.6}],
+                    e1=1.5, thk=60.0, uv={'position': 9.0, 'magnitude': 2.0})], sub='MgO'),
+    _job([_osc_film('g', [{'type': 'gaussian', 'amp': 2.0, 'en': 3.0, 'br': 1.0}], thk=25.0)], sub='Au_JC'),
+]
+
+E = list(np.round(np.linspace(0.5, 6.5, 121), 6))
+EPS = [{'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5, 'style': 0},
+       {'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5, 'style': 6},
+       {'type': 'harmonic', 'amp': 2.0, 'en': 3.0, 'br': 0.8},
+       {'type': 'gaussian', 'amp': 2.0, 'en': 3.0, 'br': 1.0},
+       {'type': 'drude', 'amp': 30.0, 'br': 0.2},
+       {'type': 'tauc_lorentz', 'amp': 100.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.5},
+       {'type': 'cody_lorentz', 'amp': 100.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.5, 'Ep': 1.0, 'Et': 0.1, 'Eu': 0.05},
+       {'type': 'tolo', 'amp': 1.0, 'elo': 0.12, 'blo': 0.01, 'en': 0.1, 'br': 0.01},
+       {'type': 'cpm0', 'amp': 5.0, 'en': 3.0, 'br': 0.5},
+       {'type': 'cpm1', 'amp': 5.0, 'en': 3.0, 'br': 0.5},
+       {'type': 'tanguy', 'amp': 5.0, 'Eg': 3.0, 'br': 0.1, 'R': 0.02, 'lng': 1.0}]
+
+
+def _eps_cases():
+    cases = [{'spec': {'model': 'gen_osc', 'layer': {'e1_offset': 1.2, 'egap': 0,
+                                                     'poles': {'uv': {'position': 10.0, 'magnitude': 3.0}}},
+                       'oscillators': [o]}, 'E': E} for o in EPS]
+    cases += [{'spec': name, 'E': E} for name in ('Si', 'Au_JC', 'SiO2', 'Al2O3')]
+    return cases
+
+
+def _pointwise_lib():
+    from ellipsometry.core.dispersion import MaterialLibrary, Pointwise
+    lib = {}
+    for name in MaterialLibrary.list_available():
+        if name == 'air':
+            continue
+        try:
+            m = MaterialLibrary.get(name)
+        except Exception:
+            continue
+        if isinstance(m, Pointwise):
+            lib[name] = {'wl': m.wl.tolist(), 'n': m.n.tolist(), 'k': m.k.tolist()}
+    return lib
+
+
+@pytest.fixture(scope='module')
+def both(tmp_path_factory):
+    import webapi
+    tmp = tmp_path_factory.mktemp('js')
+    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(), 'T': (WEB / 'demo_T.dat').read_text(),
+           'jobs': JOBS, 'eps': _eps_cases()}
+    (tmp / 'in.json').write_text(json.dumps(inp))
+    (tmp / 'run.js').write_text(NODE_RUNNER)
+    subprocess.run(['node', str(tmp / 'run.js'), str(WEB / 'core.js'), str(tmp / 'in.json'), str(tmp / 'out.json')],
+                   check=True)
+    js = json.loads((tmp / 'out.json').read_text())
+
+    webapi.load_reflection(str(WEB / 'demo_R.dat'))
+    webapi.load_transmission(str(WEB / 'demo_T.dat'))
+    py = {'sims': [json.loads(webapi.simulate(json.dumps(j))) for j in JOBS],
+          'eps': [json.loads(webapi.material_eps(json.dumps(c['spec']), json.dumps(c['E']))) for c in _eps_cases()]}
+    return js, py
+
+
+def _close(a, b, atol, rtol=1e-6):
+    a = np.array(a, dtype=float)
+    b = np.array(b, dtype=float)
+    assert a.shape == b.shape
+    np.testing.assert_allclose(a, b, atol=atol, rtol=rtol)
+
+
+def test_data_parsing(both):
+    from ellipsometry.core.io import read_reflection, read_transmission
+    js, _ = both
+    d = read_reflection(WEB / 'demo_R.dat')
+    t = read_transmission(WEB / 'demo_T.dat')
+    _close(js['data']['R']['wavelength'], d.wavelength, 1e-12)
+    assert js['data']['R']['angles'] == list(d.angles)
+    _close(js['data']['R']['psi'], d.psi, 1e-12)
+    _close(js['data']['R']['delta'], d.delta, 1e-9)
+    _close(js['data']['R']['sigma_psi'], d.sigma_psi, 1e-12)
+    _close(js['data']['T']['T'], t.T, 1e-12)
+
+
+@pytest.mark.parametrize('i', range(len(JOBS)))
+def test_simulate_matches_python(both, i):
+    js, py = both
+    a, b = js['sims'][i], py['sims'][i]
+    _close(a['psi_fit'], b['psi_fit'], 1e-8)
+    d = (np.array(a['delta_fit']) - np.array(b['delta_fit']) + 180) % 360 - 180
+    assert np.max(np.abs(d)) < 1e-7
+    if b['T_fit'] is not None:
+        _close(a['T_fit'], b['T_fit'], 1e-10)
+    for la, lb in zip(a['nk'], b['nk']):
+        _close(la['n'], lb['n'], 1e-9)
+        _close(la['k'], lb['k'], 1e-9)
+    assert a['mse'] == pytest.approx(b['mse'], rel=1e-7)
+
+
+@pytest.mark.parametrize('i', range(len(EPS) + 4))
+def test_material_eps_matches_python(both, i):
+    js, py = both
+    a, b = js['eps'][i], py['eps'][i]
+    tol = 1e-8
+    _close(a['e1'], b['e1'], tol)
+    _close(a['e2'], b['e2'], tol)
+
+
+def test_per_point_sigma_T_mse_matches_python(tmp_path):
+    """穿透檔帶逐點 σ（第 3 欄）時，JS 與 Python 都用它算 T 的 MSE"""
+    import webapi
+    rows = [l.split() for l in (WEB / 'demo_T.dat').read_text().splitlines() if l.strip() and not l.startswith('%')]
+    t_txt = '\n'.join(f'{w}\t{t}\t{0.002 + 0.01 * i / len(rows):.6f}' for i, (w, t) in enumerate(rows)) + '\n'
+    (tmp_path / 'T_sig.dat').write_text(t_txt)
+    jobs = [JOBS[1], JOBS[3]]
+    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(), 'T': t_txt, 'jobs': jobs, 'eps': []}
+    (tmp_path / 'in.json').write_text(json.dumps(inp))
+    (tmp_path / 'run.js').write_text(NODE_RUNNER)
+    subprocess.run(['node', str(tmp_path / 'run.js'), str(WEB / 'core.js'), str(tmp_path / 'in.json'),
+                    str(tmp_path / 'out.json')], check=True)
+    js = json.loads((tmp_path / 'out.json').read_text())
+    assert js['data']['T']['sigma_T'][0] == pytest.approx(0.002)
+    webapi.load_reflection(str(WEB / 'demo_R.dat'))
+    webapi.load_transmission(str(tmp_path / 'T_sig.dat'))
+    try:
+        for j, a in zip(jobs, js['sims']):
+            b = json.loads(webapi.simulate(json.dumps(j)))
+            assert a['mse'] == pytest.approx(b['mse'], rel=1e-7)
+    finally:
+        webapi.load_transmission(str(WEB / 'demo_T.dat'))

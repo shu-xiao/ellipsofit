@@ -1,0 +1,684 @@
+// ellipsofit JS 計算核心：讀資料檔、色散模型、多層膜 TMM（Ψ/Δ、T）、WVASE MSE
+// 逐式移植自 Python 核心（ellipsometry/core/io.py、dispersion.py、oscillators.py、tmm_vec.py、tmm_calc.py），
+// 讓網頁不用等 Pyodide 就能預覽模型和拖曳調參。擬合仍交給 Python。
+// 數值一致性由 tests/test_js_core.py 對照 Python 檢查。
+(function (root) {
+'use strict';
+
+const HC = 1239.841984;          // units.HC_eVnm（GenOsc 用）
+const HC_EPS = 1239.84193;       // webapi.material_eps 用的值
+const CM1_TO_EV = HC * 1e-7;
+const EPS64 = 2.220446049250313e-16;
+
+class Unsupported extends Error {}
+
+// ---------------------------------------------------------------------------
+// 複數
+// ---------------------------------------------------------------------------
+const C = (re, im = 0) => ({re, im});
+const add = (a, b) => C(a.re + b.re, a.im + b.im);
+const sub = (a, b) => C(a.re - b.re, a.im - b.im);
+const mul = (a, b) => C(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
+const scl = (a, s) => C(a.re * s, a.im * s);
+const conj = (a) => C(a.re, -a.im);
+const neg = (a) => C(-a.re, -a.im);
+const abs2 = (a) => a.re * a.re + a.im * a.im;
+const cabs = (a) => Math.hypot(a.re, a.im);
+function div(a, b) {
+  // Smith 演算法，避免溢位
+  if (Math.abs(b.re) >= Math.abs(b.im)) {
+    const r = b.im / b.re, d = b.re + b.im * r;
+    return C((a.re + a.im * r) / d, (a.im - a.re * r) / d);
+  }
+  const r = b.re / b.im, d = b.re * r + b.im;
+  return C((a.re * r + a.im) / d, (a.im * r - a.re) / d);
+}
+function cexp(a) { const e = Math.exp(a.re); return C(e * Math.cos(a.im), e * Math.sin(a.im)); }
+function clog(a) { return C(Math.log(cabs(a)), Math.atan2(a.im, a.re)); }
+function csqrt(a) {
+  // 主分支（同 numpy：虛部符號跟著輸入虛部，-0 視為負）；用穩定公式避免小虛部被消去
+  if (a.re === 0 && a.im === 0) return C(0, a.im);
+  const t = Math.sqrt((Math.abs(a.re) + cabs(a)) / 2);
+  const negIm = a.im < 0 || (a.im === 0 && Object.is(a.im, -0));
+  if (a.re >= 0) return C(t, a.im / (2 * t));
+  return C(Math.abs(a.im) / (2 * t), negIm ? -t : t);
+}
+function cpow(a, p) { if (a.re === 0 && a.im === 0) return C(0, 0); return cexp(scl(clog(a), p)); }
+function cdigamma(z) {
+  // 遞迴推到 Re z ≥ 10 再用漸近展開
+  let acc = C(0, 0);
+  while (z.re < 10) { acc = sub(acc, div(C(1), z)); z = add(z, C(1)); }
+  const zi = div(C(1), z), zi2 = mul(zi, zi);
+  // ln z − 1/(2z) − Σ B_{2k}/(2k z^{2k})
+  const B = [1 / 12, -1 / 120, 1 / 252, -1 / 240, 1 / 132, -691 / 32760, 1 / 12];
+  let s = C(0, 0), p = zi2;
+  for (const b of B) { s = add(s, scl(p, b)); p = mul(p, zi2); }
+  return add(acc, sub(sub(clog(z), scl(zi, 0.5)), s));
+}
+
+// ---------------------------------------------------------------------------
+// 特殊函數與數值 KK
+// ---------------------------------------------------------------------------
+function dawson(x) {
+  // Rybicki 法（Numerical Recipes），取 h = 0.2、20 項，誤差 ~1e-15；|x| < 0.2 用 Taylor 級數
+  const H = 0.2, NMAX = 20;
+  if (!dawson.c) { dawson.c = []; for (let i = 0; i < NMAX; i++) dawson.c.push(Math.exp(-(((2 * i + 1) * H) ** 2))); }
+  const xx = Math.abs(x);
+  if (xx < 0.2) {
+    // D(x) = Σ (−2x²)^k x / (1·3·…·(2k+1))
+    let term = x, sum = x;
+    for (let k = 1; k < 12; k++) { term *= -2 * x * x / (2 * k + 1); sum += term; }
+    return sum;
+  }
+  const n0 = 2 * Math.round(0.5 * xx / H), xp = xx - n0 * H;
+  let e1 = Math.exp(2 * xp * H); const e2 = e1 * e1;
+  let d1 = n0 + 1, d2 = d1 - 2, sum = 0;
+  for (let i = 0; i < NMAX; i++, d1 += 2, d2 -= 2, e1 *= e2) sum += dawson.c[i] * (e1 / d1 + 1 / (d2 * e1));
+  return Math.sign(x) * Math.exp(-xp * xp) * sum / Math.sqrt(Math.PI);
+}
+
+function fft(re, im, inverse) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = 2 * Math.PI / len * (inverse ? 1 : -1), wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2;
+        const tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+      }
+    }
+  }
+  if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+
+function kkEps1Uniform(f, h) {
+  // oscillators.kk_eps1_uniform：Maclaurin 法 Hilbert 轉換（FFT 卷積）
+  const N = f.length - 1;
+  const fext = new Float64Array(2 * N + 1);
+  for (let j = 0; j <= 2 * N; j++) { const q = j - N; fext[j] = q < 0 ? -f[-q] : f[q]; }
+  const klen = 4 * N + 1, kern = new Float64Array(klen);   // K'[m] = K_{2N−m}
+  for (let m = 0; m < klen; m++) { const k = 2 * N - m; if (k % 2 !== 0) kern[m] = 1 / k; }
+  const n = fext.length + klen - 1;
+  let nfft = 1; while (nfft < n) nfft <<= 1;
+  const ar = new Float64Array(nfft), ai = new Float64Array(nfft), br = new Float64Array(nfft), bi = new Float64Array(nfft);
+  ar.set(fext); br.set(kern);
+  fft(ar, ai, false); fft(br, bi, false);
+  for (let i = 0; i < nfft; i++) { const r = ar[i] * br[i] - ai[i] * bi[i]; ai[i] = ar[i] * bi[i] + ai[i] * br[i]; ar[i] = r; }
+  fft(ar, ai, true);
+  const out = new Float64Array(N + 1);
+  for (let i = 0; i <= N; i++) out[i] = (2 / Math.PI) * ar[3 * N + i];
+  return out;
+}
+
+function interp(x, xs, ys) {   // np.interp（端點夾住）
+  const n = xs.length;
+  if (x <= xs[0]) return ys[0];
+  if (x >= xs[n - 1]) return ys[n - 1];
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] <= x) lo = m; else hi = m; }
+  return ys[lo] + (ys[hi] - ys[lo]) * (x - xs[lo]) / (xs[hi] - xs[lo]);
+}
+
+function kkOnGrid(eps2fn, E, Emax = 60, h = 0.004) {
+  const N = Math.ceil(Emax / h);
+  const Eg = new Float64Array(N + 1); for (let i = 0; i <= N; i++) Eg[i] = i * h;
+  const e2 = eps2fn(Eg), e1 = kkEps1Uniform(e2, h);
+  const e2q = eps2fn(Float64Array.from(E));
+  return E.map((x, i) => C(interp(x, Eg, e1), e2q[i]));
+}
+
+// ---------------------------------------------------------------------------
+// GenOsc 振盪器（dispersion._genosc_term）
+// ---------------------------------------------------------------------------
+function peakParams(o) {
+  const t = o.type.toLowerCase();
+  let style = o.style == null ? (t === 'gaussian' ? 0 : 2) : +o.style;
+  if (![0, 1, 2, 5, 6, 7].includes(style)) throw new Unsupported('不支援的 WVASE style ' + style);
+  const cm = style >= 5, base = cm ? style - 5 : style, k = cm ? CM1_TO_EV : 1;
+  const en = (o.en || 0) * k, br = (o.br || 0) * k, amp = (o.amp || 0) * (style === 6 ? k : 1);
+  const a = base === 0 ? amp : base === 1 ? amp / br : amp * en / br;
+  return [a, en, br];
+}
+function styleFactor(style, amp, en, br) {
+  style = style == null ? 0 : +style;
+  const cm = style >= 5, base = cm ? style - 5 : style, k = cm ? CM1_TO_EV : 1;
+  const e = en * k, b = br * k, a = amp * (style === 6 ? k : 1);
+  return [base === 0 ? a : base === 1 ? a / b : a * e / b, e, b, k];
+}
+
+function taucLorentz(E, A, E0, Cc, Eg) {
+  Cc = Math.min(Math.abs(Cc), 2 * E0 * (1 - 1e-9));
+  Eg = Math.max(Math.min(Eg, E0 * (1 - 1e-9)), 0);
+  const alpha = Math.sqrt(4 * E0 * E0 - Cc * Cc), gamma2 = E0 * E0 - Cc * Cc / 2;
+  const L1 = Math.log((E0 * E0 + Eg * Eg + alpha * Eg) / (E0 * E0 + Eg * Eg - alpha * Eg));
+  const AT = Math.PI - Math.atan((2 * Eg + alpha) / Cc) + Math.atan((alpha - 2 * Eg) / Cc);
+  const AT3 = Math.atan((alpha + 2 * Eg) / Cc) + Math.atan((alpha - 2 * Eg) / Cc);
+  return E.map((e) => {
+    const e2 = e > Eg ? A * E0 * Cc * (e - Eg) ** 2 / ((e * e - E0 * E0) ** 2 + Cc * Cc * e * e) / e : 0;
+    const aln = (Eg * Eg - E0 * E0) * e * e + Eg * Eg * Cc * Cc - E0 * E0 * (E0 * E0 + 3 * Eg * Eg);
+    const aat = (e * e - E0 * E0) * (E0 * E0 + Eg * Eg) + Eg * Eg * Cc * Cc;
+    const z4 = (e * e - gamma2) ** 2 + alpha * alpha * Cc * Cc / 4;
+    const es = Math.abs(e - Eg) < 1e-12 ? Eg + 1e-12 : e;
+    const t1 = A * Cc * aln / (2 * Math.PI * z4 * alpha * E0) * L1;
+    const t2 = -A * aat / (Math.PI * z4 * E0) * AT;
+    const t3 = 4 * A * E0 * Eg * (e * e - gamma2) / (Math.PI * z4 * alpha) * AT3;
+    let t4 = e > 0 ? -A * E0 * Cc * (e * e + Eg * Eg) / (Math.PI * z4 * e) * Math.log(Math.abs(es - Eg) / (es + Eg)) : 0;
+    let t5 = 2 * A * E0 * Cc * Eg / (Math.PI * z4) * Math.log(Math.abs(es - Eg) * (es + Eg) / Math.sqrt((E0 * E0 - Eg * Eg) ** 2 + Eg * Eg * Cc * Cc));
+    if (Eg === 0) t5 = 0;
+    return C(t1 + t2 + t3 + t4 + t5, e2);
+  });
+}
+
+function codyLorentzEps2(Ex, A, E0, br, Eg, Ep, Et, Eu) {
+  const GL = (x) => ((x - Eg) ** 2 / ((x - Eg) ** 2 + Ep * Ep)) * (A * E0 * br * x / ((x * x - E0 * E0) ** 2 + br * br * x * x));
+  const Eta = Eg + Et, E1 = Eta * GL(Eta);
+  return Ex.map((x) => x > Eta ? GL(x) : (x > 0 && Et > 0 && Eu > 0) ? E1 / x * Math.exp((x - Eta) / Eu) : 0);
+}
+
+function gTilde(xi, g) {
+  // −2ψ(g/ξ) − ξ/g − 2ψ(1 − ξ) − 1/ξ
+  return sub(sub(sub(scl(cdigamma(div(C(g), xi)), -2), scl(xi, 1 / g)), scl(cdigamma(sub(C(1), xi)), 2)), div(C(1), xi));
+}
+function tanguyOne(e, A, Eg, br, R, lng) {
+  const g = Math.exp(lng);
+  const xi = (z) => { const u = scl(sub(C(Eg), z), g / R); return div(C(2), add(csqrt(u), csqrt(add(u, C(4))))); };
+  const z = C(e, br);
+  const bracket = sub(add(gTilde(xi(z), g), gTilde(xi(neg(z)), g)), scl(gTilde(xi(C(0, 0)), g), 2));
+  return scl(div(bracket, mul(z, z)), A * Math.sqrt(R));
+}
+
+function genoscTerm(o, E, egapDefault) {
+  const t = o.type.toLowerCase();
+  const v = (k) => +(o[k] || 0);
+  if (t === 'lorentz') {
+    const [a, en, br] = peakParams(o), A = a * br / en;
+    return E.map((e) => div(C(A * en * en), C(en * en - e * e, -br * e)));
+  }
+  if (t === 'harmonic') {
+    const [a, en, br] = peakParams(o), num = a * br * en;
+    return E.map((e) => div(C(num), C(en * en - e * e + 0.25 * br * br, -br * e)));
+  }
+  if (t === 'gaussian') {
+    const [a, en, br] = peakParams(o), s = br / (2 * Math.sqrt(Math.log(2)));
+    return E.map((e) => C(2 * a / Math.sqrt(Math.PI) * (dawson((e + en) / s) - dawson((e - en) / s)),
+      a * (Math.exp(-(((e - en) / s) ** 2)) - Math.exp(-(((e + en) / s) ** 2)))));
+  }
+  if (t === 'drude') {
+    const wp2 = Math.sqrt(Math.max(v('amp'), 0)) ** 2, g = v('br');
+    return E.map((e) => div(C(-wp2), C(e * e, g * e)));
+  }
+  if (t === 'tauc_lorentz') return taucLorentz(E, v('amp'), v('en'), v('br'), v('Eg') > 0 ? v('Eg') : egapDefault);
+  if (t === 'cody_lorentz') {
+    const Eg = v('Eg') > 0 ? v('Eg') : egapDefault;
+    return kkOnGrid((x) => codyLorentzEps2(x, v('amp'), v('en'), v('br'), Eg, v('Ep'), v('Et'), v('Eu')), E);
+  }
+  if (t === 'tolo') {
+    const [a, eto, bto, k] = styleFactor(o.style, v('amp'), v('en'), v('br')), elo = v('elo') * k, blo = v('blo') * k;
+    return E.map((e) => scl(div(C(elo * elo - e * e, -blo * e), C(eto * eto - e * e, -bto * e)), a));
+  }
+  if (t === 'cppb') {
+    const [phi, eg, br] = styleFactor(o.style, v('amp'), v('en'), v('br')), mu = o.mu == null ? -0.5 : +o.mu;
+    const pre = scl(cexp(C(0, v('phase'))), phi);
+    return E.map((e) => { const z = C(2 * eg - 2 * e, -br); return mul(pre, Math.abs(mu) < 1e-12 ? clog(z) : cpow(div(C(br), z), mu)); });
+  }
+  if (/^cpm[0-3]$/.test(t)) {
+    const kind = +t[3], A = v('amp'), En = v('en'), br = v('br');
+    return E.map((e) => {
+      const chi = kind <= 1 ? scl(C(e, br), 1 / En) : scl(C(En - e, br), 1 / En), chi2 = mul(chi, chi);
+      if (kind === 0 || kind === 3) {
+        const s = sub(sub(C(2), csqrt(add(C(1), chi))), csqrt(sub(C(1), chi)));
+        return div(scl(s, A), scl(chi2, En ** 1.5));
+      }
+      return neg(scl(div(clog(sub(C(1), chi2)), chi2), A));
+    });
+  }
+  if (t === 'tanguy') return E.map((e) => tanguyOne(e, v('amp'), v('Eg'), v('br'), v('R'), v('lng')));
+  throw new Unsupported('JS 核心還不支援振盪器 ' + o.type);
+}
+
+// ---------------------------------------------------------------------------
+// 材料
+// ---------------------------------------------------------------------------
+function pchipSlopes(x, y) {
+  // scipy PchipInterpolator 的導數（內點加權調和平均，端點三點公式）
+  const n = x.length, h = [], m = [], d = new Float64Array(n);
+  for (let i = 0; i < n - 1; i++) { h.push(x[i + 1] - x[i]); m.push((y[i + 1] - y[i]) / h[i]); }
+  if (n === 2) { d[0] = d[1] = m[0]; return d; }
+  for (let k = 1; k < n - 1; k++) {
+    if (Math.sign(m[k - 1]) !== Math.sign(m[k]) || m[k - 1] === 0 || m[k] === 0) { d[k] = 0; continue; }
+    const w1 = 2 * h[k] + h[k - 1], w2 = h[k] + 2 * h[k - 1];
+    d[k] = (w1 + w2) / (w1 / m[k - 1] + w2 / m[k]);
+  }
+  const edge = (h0, h1, m0, m1) => {
+    let dd = ((2 * h0 + h1) * m0 - h0 * m1) / (h0 + h1);
+    if (Math.sign(dd) !== Math.sign(m0)) dd = 0;
+    else if (Math.sign(m0) !== Math.sign(m1) && Math.abs(dd) > Math.abs(3 * m0)) dd = 3 * m0;
+    return dd;
+  };
+  d[0] = edge(h[0], h[1], m[0], m[1]);
+  d[n - 1] = edge(h[n - 2], h[n - 3], m[n - 2], m[n - 3]);
+  return d;
+}
+function makePchip(x, y) {
+  const d = pchipSlopes(x, y), n = x.length;
+  return (q) => {
+    if (q <= x[0]) return y[0];          // 範圍外：端點常數外推（Pointwise 的行為）
+    if (q >= x[n - 1]) return y[n - 1];
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (x[mid] <= q) lo = mid; else hi = mid; }
+    const h = x[hi] - x[lo], t = (q - x[lo]) / h, t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * y[lo] + (t3 - 2 * t2 + t) * h * d[lo] + (-2 * t3 + 3 * t2) * y[hi] + (t3 - t2) * h * d[hi];
+  };
+}
+
+const library = {};   // name → {wl, n, k, fn}
+function registerTable(name, wl, n, k) {
+  const idx = wl.map((_, i) => i).sort((a, b) => wl[a] - wl[b]);
+  const W = idx.map((i) => +wl[i]), N = idx.map((i) => +n[i]), K = idx.map((i) => +k[i]);
+  library[name] = {wl: W, n: N, k: K, fn: [makePchip(W, N), makePchip(W, K)]};
+}
+function parseCsvTable(text) {
+  // Pointwise.from_csv：欄名 wavelength_nm, n, k
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const head = lines[0].split(',').map((s) => s.trim());
+  const iw = head.indexOf('wavelength_nm'), in_ = head.indexOf('n'), ik = head.indexOf('k');
+  if (iw < 0 || in_ < 0 || ik < 0) throw new Error('CSV 需要欄名 wavelength_nm, n, k');
+  const wl = [], n = [], k = [];
+  for (const l of lines.slice(1)) { const p = l.split(',').map(Number); if (p.length > ik && p.every(isFinite)) { wl.push(p[iw]); n.push(p[in_]); k.push(p[ik]); } }
+  return {wl, n, k};
+}
+function loadLibrary(json) { for (const [name, t] of Object.entries(json)) registerTable(name, t.wl, t.n, t.k); }
+function materialNames() { return ['air', ...Object.keys(library)].sort(); }
+
+// 材料規格（config 的 material 欄位）→ 在波長 wl（nm）上的複數 ε
+function epsilonOf(spec, wl) {
+  if (typeof spec === 'string') {
+    if (spec === 'air') return wl.map(() => C(1, 0));
+    const T = library[spec === 'sapphire' ? 'Al2O3' : spec];
+    if (!T) throw new Unsupported('JS 材料庫沒有 ' + spec);
+    return wl.map((w) => { const nc = C(T.fn[0](w), T.fn[1](w)); return mul(nc, nc); });
+  }
+  const model = (spec.model || '').toLowerCase(), p = spec.params || {};
+  if (model === 'cauchy') {
+    const A = p.A ?? 1.5, B = p.B ?? 0.01, Cc = p.C ?? 0, k0 = p.k0 || 0, Bk = p.B_k || 0, le = (p.lambda_edge_nm ?? 400) / 1000;
+    return wl.map((w) => { const u = w / 1000, n = A + B / u ** 2 + Cc / u ** 4, k = k0 > 0 ? k0 * Math.exp(Bk * (1 / u - 1 / le)) : 0; const nc = C(n, k); return mul(nc, nc); });
+  }
+  if (model === 'gen_osc') {
+    // create_dispersion：params 疊到 layer / oscillators / poles 上
+    const layer = Object.assign({}, spec.layer || {});
+    for (const k of ['e1_offset', 'egap']) if (k in p) layer[k] = p[k];
+    const oscs = (spec.oscillators || []).map((o) => Object.assign({}, o));
+    (p.oscillators || []).forEach((po, i) => { if (i < oscs.length && po && typeof po === 'object') Object.assign(oscs[i], po); });
+    const poles = {};
+    for (const [k, v] of Object.entries(layer.poles || {})) poles[k] = Object.assign({}, v);
+    for (const [k, v] of Object.entries(p.poles || {})) poles[k] = Object.assign({}, poles[k] || {}, v);
+    const E = wl.map((w) => HC / w);
+    const eps = E.map(() => C(layer.e1_offset ?? 1, 0));
+    for (const key of ['uv', 'ir']) {
+      const P = poles[key]; if (!P) continue;
+      const pos = +P.position, mag = +P.magnitude;
+      E.forEach((e, i) => { eps[i] = add(eps[i], C(mag * pos * pos / (pos * pos - e * e), 0)); });
+    }
+    for (const o of oscs) {
+      if (o.active === false) continue;
+      const term = genoscTerm(o, E, layer.egap || 0);
+      term.forEach((t, i) => { eps[i] = add(eps[i], t); });
+    }
+    return eps;
+  }
+  throw new Unsupported('JS 核心還不支援材料模型 ' + model);
+}
+function nComplex(spec, wl) {
+  return epsilonOf(spec, wl).map((e) => { const n = csqrt(e); return n.im < 0 ? conj(n) : n; });
+}
+// webapi.material_eps：ε = ñ²（ε2 < 0 時會被 ñ 的分支修正共軛，與 Python 相同）
+function materialEps(spec, E) {
+  const wl = E.map((e) => HC_EPS / e);
+  const sq = (s) => nComplex(s, wl).map((n) => mul(n, n));
+  const eps = sq(spec);
+  const parts = [];
+  if (spec && typeof spec === 'object' && spec.model === 'gen_osc') {
+    for (const o of spec.oscillators || []) {
+      try { parts.push(sq({model: 'gen_osc', layer: {e1_offset: 0, egap: 0, poles: {}}, oscillators: [o]}).map((x) => x.im)); }
+      catch (e) { if (e instanceof Unsupported) throw e; parts.push(null); }
+    }
+  }
+  return {E, e1: eps.map((x) => x.re), e2: eps.map((x) => x.im), parts};
+}
+
+// ---------------------------------------------------------------------------
+// TMM（tmm_vec.py，逐波長）
+// ---------------------------------------------------------------------------
+function forwardCos(n, nsin) {
+  const s = div(nsin, n), c = csqrt(add(sub(C(1), mul(s, s)), C(0, 0)));
+  const nc = mul(n, c);
+  const fwd = Math.abs(nc.im) > 100 * EPS64 ? nc.im > 0 : nc.re > 0;
+  return fwd ? c : neg(c);
+}
+function iface(pol, ni, ci, nf, cf) {
+  if (pol === 's') {
+    const den = add(mul(ni, ci), mul(nf, cf));
+    return [div(sub(mul(ni, ci), mul(nf, cf)), den), div(scl(mul(ni, ci), 2), den)];
+  }
+  const den = add(mul(nf, ci), mul(ni, cf));
+  return [div(sub(mul(nf, ci), mul(ni, cf)), den), div(scl(mul(ni, ci), 2), den)];
+}
+function cohRt(pol, ns, ds, nsin, wl) {
+  const cs = ns.map((n) => forwardCos(n, nsin)), N = ns.length;
+  const [r01, t01] = iface(pol, ns[0], cs[0], ns[1], cs[1]);
+  let a = div(C(1), t01), b = div(r01, t01), c = div(r01, t01), d = div(C(1), t01);
+  for (let i = 1; i < N - 1; i++) {
+    let dl = scl(mul(ns[i], cs[i]), 2 * Math.PI * ds[i] / wl);
+    if (dl.im > 35) dl = C(dl.re, 35);
+    const [ri, ti] = iface(pol, ns[i], cs[i], ns[i + 1], cs[i + 1]);
+    const em = div(cexp(C(dl.im, -dl.re)), ti), ep = div(cexp(C(-dl.im, dl.re)), ti);
+    const m00 = em, m01 = mul(ri, em), m10 = mul(ri, ep), m11 = ep;
+    [a, b, c, d] = [add(mul(a, m00), mul(b, m10)), add(mul(a, m01), mul(b, m11)), add(mul(c, m00), mul(d, m10)), add(mul(c, m01), mul(d, m11))];
+  }
+  return {r: div(c, a), t: div(C(1), a), cs};
+}
+function powerT(pol, t, ni, ci, nf, cf) {
+  if (pol === 's') return abs2(t) * mul(nf, cf).re / mul(ni, ci).re;
+  return abs2(t) * mul(nf, conj(cf)).re / mul(ni, conj(ci)).re;
+}
+function beamSum(c, z, nBack) {
+  if (!isFinite(nBack)) return div(c, sub(C(1), z));
+  const m = Math.floor(nBack), frac = nBack - m;
+  let tot = C(0, 0), term = c;
+  for (let i = 0; i < m; i++) { tot = add(tot, term); term = mul(term, z); }
+  if (frac > 0) tot = add(tot, scl(term, frac));
+  return tot;
+}
+function stokes(Spp, Sss, Sps) {
+  const norm = Math.sqrt(Math.max(Spp * Sss, 1e-300));
+  const psi = Math.atan(Math.sqrt(Math.max(Spp, 0) / Math.max(Sss, 1e-300)));
+  const X = neg(Sps), cd = Math.min(Math.max(X.re / norm, -1), 1);
+  const delta = Math.acos(cd) * (X.im < -1e-12 * norm ? -1 : 1);
+  const I = Spp + Sss, dop = Math.sqrt((Spp - Sss) ** 2 + 4 * abs2(X)) / Math.max(I, 1e-300);
+  return [psi, delta, 1 - Math.min(Math.max(dop, 0), 1)];
+}
+// 單一波長、單一角度：回傳 {psi, delta (rad), Spp, Sss, Sps, T?}
+function incoherentSub(nAmb, fn, fd, nSub, dSub, nExit, th0, wl, nBack, firstFrac, wantT) {
+  const nsin = scl(nAmb, Math.sin(th0));
+  const fwdN = [nAmb, ...fn, nSub], fwdD = [Infinity, ...fd, Infinity];
+  const revN = [nSub, ...fn.slice().reverse(), nAmb], revD = [Infinity, ...fd.slice().reverse(), Infinity];
+  const cSub = forwardCos(nSub, nsin), cExit = forwardCos(nExit, nsin);
+  const kz = scl(mul(nSub, cSub), 2 * Math.PI / wl);
+  const single = Math.exp(-2 * kz.im * dSub), A = single * single;
+  const coef = {};
+  for (const pol of ['s', 'p']) {
+    const f = cohRt(pol, fwdN, fwdD, nsin, wl), r = cohRt(pol, revN, revD, nsin, wl);
+    const [rb, tb] = iface(pol, nSub, cSub, nExit, cExit);
+    coef[pol] = {rf: f.r, tf: f.t, rfr: r.r, tfr: r.t, rb, tb, c0: f.cs[0]};
+  }
+  const pair = (P, S) => {
+    const c = scl(mul(mul(mul(P.tf, P.rb), P.tfr), conj(mul(mul(S.tf, S.rb), S.tfr))), A);
+    const z = scl(mul(mul(P.rfr, P.rb), conj(mul(S.rfr, S.rb))), A);
+    const back = nBack > 0 ? beamSum(c, z, nBack) : C(0, 0);
+    return add(scl(mul(P.rf, conj(S.rf)), firstFrac), back);
+  };
+  const p = coef.p, s = coef.s;
+  const Spp = pair(p, p).re, Sss = pair(s, s).re, Sps = pair(p, s);
+  const [psi, delta, depol] = stokes(Spp, Sss, Sps);
+  const out = {psi, delta, depol, Spp, Sss, Sps};
+  if (wantT) {
+    let T = 0;
+    for (const pol of ['s', 'p']) {
+      const q = coef[pol];
+      const Tf = powerT(pol, q.tf, nAmb, q.c0, nSub, cSub), Tb = powerT(pol, q.tb, nSub, cSub, nExit, cExit);
+      T += 0.5 * Tf * single * Tb / (1 - abs2(q.rfr) * abs2(q.rb) * A);
+    }
+    out.T = T;
+  }
+  return out;
+}
+function coherentFull(ns, ds, th0, wl, wantT) {
+  const nsin = scl(ns[0], Math.sin(th0));
+  const s = cohRt('s', ns, ds, nsin, wl), p = cohRt('p', ns, ds, nsin, wl);
+  const rho = neg(div(p.r, s.r));
+  const out = {psi: Math.atan(cabs(rho)), delta: Math.atan2(rho.im, rho.re), Spp: abs2(p.r), Sss: abs2(s.r), Sps: mul(p.r, conj(s.r)), depol: 0};
+  if (wantT) {
+    const L = ns.length - 1;
+    out.T = 0.5 * (powerT('s', s.t, ns[0], s.cs[0], ns[L], s.cs[L]) + powerT('p', p.t, ns[0], p.cs[0], ns[L], p.cs[L]));
+  }
+  return out;
+}
+
+// layers: [{material, thickness (nm 或 Infinity), coherent}]（含 ambient 與基板）
+function calculate(layers, wl, aois, opt = {}) {
+  const nBack = opt.nBack ?? 0, firstFrac = opt.firstFrac ?? 1, wantT = !!opt.wantT, thkuni = +(opt.thkuni || 0);
+  if (layers.slice(1, -1).some((L) => !L.coherent)) throw new Unsupported('JS 核心只支援相干膜層');
+  const nk = layers.map((L) => nComplex(L.material, wl));
+  const sub = layers[layers.length - 1], finite = isFinite(sub.thickness);
+  const Nw = wl.length, Na = aois.length;
+  // 厚度不均（tmm_calc._calculate_nonideal：5 點高斯取樣，強度量加權）
+  let axis = [[1, 1]];
+  if (thkuni) {
+    const n = 5, u = Array.from({length: n}, (_, i) => -1 + 2 * i / (n - 1));
+    const w = u.map((x) => Math.exp(-0.5 * (2 * x) ** 2)), sw = w.reduce((a, b) => a + b, 0);
+    axis = u.map((x, i) => [1 + thkuni / 100 * x, w[i] / sw]);
+  }
+  const psi = [], delta = [], depol = [], T = wantT && finite ? new Array(Nw).fill(0) : null;
+  for (let i = 0; i < Nw; i++) {
+    const nAmb = nk[0][i], nSub = nk[nk.length - 1][i], fn = nk.slice(1, -1).map((a) => a[i]), nExit = C(1, 0);
+    const pr = [], dr = [], dp = [];
+    for (let j = 0; j < Na; j++) {
+      const th = (aois[j]) * Math.PI / 180;
+      let Spp = 0, Sss = 0, Sps = C(0, 0), last = null;
+      for (const [scale, wt] of axis) {
+        const fd = layers.slice(1, -1).map((L) => L.thickness * scale);
+        let o;
+        if (!finite) o = coherentFull([nAmb, ...fn, nSub], [Infinity, ...fd, Infinity], th, wl[i], false);
+        else if (sub.coherent) o = coherentFull([nAmb, ...fn, nSub, nExit], [Infinity, ...fd, sub.thickness, Infinity], th, wl[i], false);
+        else o = incoherentSub(nAmb, fn, fd, nSub, sub.thickness, nExit, th, wl[i], nBack, firstFrac, false);
+        Spp += wt * o.Spp; Sss += wt * o.Sss; Sps = add(Sps, scl(o.Sps, wt)); last = o;
+      }
+      if (axis.length === 1) { pr.push(last.psi * 180 / Math.PI); dr.push(last.delta * 180 / Math.PI); dp.push(last.depol); }
+      else { const [a, b, c] = stokes(Spp, Sss, Sps); pr.push(a * 180 / Math.PI); dr.push(b * 180 / Math.PI); dp.push(c); }
+    }
+    psi.push(pr); delta.push(dr); depol.push(dp);
+    if (T) {
+      for (const [scale, wt] of axis) {
+        const fd = layers.slice(1, -1).map((L) => L.thickness * scale);
+        const o = sub.coherent
+          ? coherentFull([nAmb, ...fn, nSub, nExit], [Infinity, ...fd, sub.thickness, Infinity], 0, wl[i], true)
+          : incoherentSub(nAmb, fn, fd, nSub, sub.thickness, nExit, 0, wl[i], Infinity, 1, true);
+        T[i] += wt * o.T;
+      }
+    }
+  }
+  return {psi, delta, depol, T, nk};
+}
+
+// ---------------------------------------------------------------------------
+// 資料檔（io.py）
+// ---------------------------------------------------------------------------
+const isNum = (s) => s.trim() !== '' && isFinite(Number(s));
+function argsort(a) { return a.map((_, i) => i).sort((x, y) => a[x] - a[y]); }
+function parseReflection(text) {
+  const lines = text.split(/\r?\n/);
+  const head = lines.slice(0, 50).join('\n');
+  if (/(VASEmethod|RTmethod)\[/.test(head)) return readWvaseReal(lines);
+  if (/AOI\s*=\s*([\d.]+)/i.test(head)) return readWvaseLong(lines);
+  return readWvaseWide(lines);
+}
+function readWvaseReal(lines) {
+  const rows = [], dpol = [];
+  for (let line of lines) {
+    line = line.trim(); if (!line) continue;
+    const parts = line.split(/\s+/), tag = parts[0].toLowerCase();
+    if (tag === 'e' || tag === 'dpole') {
+      const vals = parts.slice(1).map(Number); if (!vals.every(isFinite)) continue;
+      if (tag === 'e' && vals.length >= 4) rows.push(vals); else if (tag === 'dpole' && vals.length >= 3) dpol.push(vals);
+      continue;
+    }
+    if (!isNum(parts[0]) || parts.length < 4) continue;
+    const vals = parts.map(Number); if (!vals.every(isFinite)) continue;
+    rows.push(vals);
+  }
+  if (!rows.length) throw new Error('找不到任何數據行');
+  const ncol = Math.min(...rows.map((r) => r.length));
+  const aois = [...new Set(rows.map((r) => r[1]))].sort((a, b) => a - b);
+  const pick = (aoi) => { const g = rows.filter((r) => r[1] === aoi); return argsort(g.map((r) => r[0])).map((i) => g[i]); };
+  const ref = pick(aois[0]).map((r) => r[0]), Nw = ref.length;
+  const hasSig = ncol >= 6, hasDp = ncol >= 8;
+  const mk = (fill) => Array.from({length: Nw}, () => new Array(aois.length).fill(fill));
+  const psi = mk(0), delta = mk(0), sp = hasSig ? mk(0) : null, sd = hasSig ? mk(0) : null;
+  const dp = (hasDp || dpol.length) ? mk(NaN) : null, sdp = dp ? mk(NaN) : null;
+  aois.forEach((aoi, j) => {
+    const g = pick(aoi);
+    if (g.length !== Nw || g.some((r, i) => Math.abs(r[0] - ref[i]) > 1e-8 + 1e-5 * Math.abs(ref[i]))) throw new Error(`AOI=${aoi}° 的波長與第一個 AOI 不一致`);
+    g.forEach((r, i) => {
+      psi[i][j] = r[2]; delta[i][j] = (((180 - r[3] + 180) % 360) + 360) % 360 - 180;   // Δ_tmm = 180° − Δ_WVASE
+      if (hasSig) { sp[i][j] = r[4]; sd[i][j] = r[5]; }
+      if (hasDp) { dp[i][j] = r[6]; sdp[i][j] = r[7]; }
+    });
+  });
+  for (const v of dpol) {
+    const j = aois.indexOf(v[1]); if (j < 0) continue;
+    let bi = 0; ref.forEach((w, i) => { if (Math.abs(w - v[0]) < Math.abs(ref[bi] - v[0])) bi = i; });
+    if (Math.abs(ref[bi] - v[0]) < 1e-6) { dp[bi][j] = v[2]; sdp[bi][j] = v.length > 3 ? v[3] : NaN; }
+  }
+  return {wavelength: ref, angles: aois, psi, delta, sigma_psi: sp, sigma_delta: sd, depol: dp, sigma_depol: sdp};
+}
+function readWvaseLong(lines) {
+  const secs = []; let cur = null;
+  for (const line of lines) {
+    const m = /AOI\s*=\s*([\d.]+)/i.exec(line);
+    if (m) { cur = {aoi: +m[1], rows: []}; secs.push(cur); continue; }
+    if (!cur) continue;
+    const s = line.trim(); if (!s || s[0] === '%' || s[0] === '#') continue;
+    const p = s.split(/\s+/); if (!isNum(p[0])) continue;
+    cur.rows.push(p.map(Number));
+  }
+  if (!secs.length) throw new Error('找不到任何 "AOI = xxx" 區段');
+  const ref = secs[0].rows.map((r) => r[0]), Nw = ref.length;
+  for (const s of secs.slice(1)) if (s.rows.length !== Nw || s.rows.some((r, i) => Math.abs(r[0] - ref[i]) > 1e-6)) throw new Error(`AOI=${s.aoi}° 與第一段的波長不一致`);
+  const col = (k) => ref.map((_, i) => secs.map((s) => s.rows[i][k]));
+  const sig = secs[0].rows[0].length >= 5;
+  return {wavelength: ref, angles: secs.map((s) => s.aoi), psi: col(1), delta: col(2), sigma_psi: sig ? col(3) : null, sigma_delta: sig ? col(4) : null, depol: null};
+}
+function readWvaseWide(lines) {
+  const body = lines.map((l) => l.split('%')[0].trim()).filter((l) => l && l[0] !== '#');
+  const header = body[0].split(/\s+/);
+  if (header.every(isNum)) throw new Error('寬格式必須有 header（例如 Psi_65, Del_65）');
+  const cols = {psi: {}, delta: {}, sigma_psi: {}, sigma_delta: {}};
+  const map = {psi: 'psi', 'ψ': 'psi', del: 'delta', delta: 'delta', 'δ': 'delta', sigma_psi: 'sigma_psi', sigmapsi: 'sigma_psi', sigma_del: 'sigma_delta', sigmadel: 'sigma_delta'};
+  header.slice(1).forEach((h, i) => {
+    const m = /^(Psi|Ψ|Del|Delta|Δ|sigma_?Psi|sigma_?Del|Err)[_\-(\s]*(\d+(?:\.\d+)?)/i.exec(h); if (!m) return;
+    const kind = map[m[1].toLowerCase()]; if (kind) cols[kind][+m[2]] = i + 1;
+  });
+  const angles = Object.keys(cols.psi).map(Number).sort((a, b) => a - b);
+  if (!angles.length) throw new Error('寬格式 header 找不到 Psi_xx 欄');
+  const rows = body.slice(1).map((l) => l.split(/\s+/).map(Number)).filter((r) => r.length === header.length && r.every(isFinite));
+  const g = (k) => rows.map((r) => angles.map((a) => r[cols[k][a]]));
+  const sig = angles.every((a) => cols.sigma_psi[a] != null && cols.sigma_delta[a] != null);
+  return {wavelength: rows.map((r) => r[0]), angles, psi: g('psi'), delta: g('delta'), sigma_psi: sig ? g('sigma_psi') : null, sigma_delta: sig ? g('sigma_delta') : null, depol: null};
+}
+function parseTransmission(text) {
+  const lines = text.split(/\r?\n/), rows = [];
+  if (/RTmethod\[/.test(lines.slice(0, 5).join('\n'))) {
+    for (const line of lines) {
+      const p = line.trim().split(/\s+/); if (!p[0]) continue;
+      let v = p.map(Number);
+      if (!v.every(isFinite)) { if (p.length >= 5 && ['pT', 'sT', 'T'].includes(p[0])) { v = p.slice(1).map(Number); if (!v.every(isFinite)) continue; } else continue; }
+      rows.push(v);
+    }
+    if (!rows.length) throw new Error('找不到穿透數據');
+    const s = argsort(rows.map((r) => r[0])), four = rows[0].length >= 4;
+    let wl = s.map((i) => rows[i][0]), T = s.map((i) => rows[i][four ? 2 : 1]);
+    let sig = four ? s.map((i) => rows[i][3]) : null;          // 逐點 σ_T（WVASE pT 第 4 欄）
+    if (Math.max(...T) > 1.5) { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
+    return {wavelength: wl, T, sigma_T: sig};
+  }
+  // 簡易格式：% / # 註解，可有 header，兩欄 nm T（或三欄含 σ）
+  for (const line of lines) {
+    const s = line.trim(); if (!s || s[0] === '%' || s[0] === '#') continue;
+    const p = s.split('%')[0].trim().split(/\s+/).map(Number); if (p.length < 2 || !p.every(isFinite)) continue;
+    rows.push(p);
+  }
+  if (!rows.length) throw new Error('穿透檔需至少 2 欄 (nm, T)');
+  let T = rows.map((r) => r[1]);
+  let sig = rows.every((r) => r.length >= 3) ? rows.map((r) => r[2]) : null;   // 第 3 欄 σ_T
+  if (Math.max(...T) > 1.5) { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
+  return {wavelength: rows.map((r) => r[0]), T, sigma_T: sig};
+}
+
+// ---------------------------------------------------------------------------
+// 模擬（webapi.simulate）
+// ---------------------------------------------------------------------------
+function prepare(R, Tdat, job) {
+  let idx = R.wavelength.map((_, i) => i);
+  const rng = job.wavelength_range;
+  if (rng) idx = idx.filter((i) => R.wavelength[i] >= rng[0] && R.wavelength[i] <= rng[1]);
+  let aj = R.angles.map((_, j) => j);
+  if (job.angles && job.angles.length) { const sel = aj.filter((j) => job.angles.some((s) => Math.abs(R.angles[j] - s) < 1e-6)); if (sel.length) aj = sel; }
+  const pickM = (M) => M ? idx.map((i) => aj.map((j) => M[i][j])) : null;
+  const d = {wavelength: idx.map((i) => R.wavelength[i]), angles: aj.map((j) => R.angles[j]), psi: pickM(R.psi), delta: pickM(R.delta), sigma_psi: pickM(R.sigma_psi), sigma_delta: pickM(R.sigma_delta)};
+  let T = null, sigT = null;
+  if (Tdat && job.use_T) {
+    let tw = Tdat.wavelength, tv = Tdat.T, ts = Tdat.sigma_T || null;
+    if (rng) { const k = tw.map((_, i) => i).filter((i) => tw[i] >= rng[0] && tw[i] <= rng[1]); tw = k.map((i) => tw[i]); tv = k.map((i) => tv[i]); if (ts) ts = k.map((i) => ts[i]); }
+    const same = tw.length === d.wavelength.length && tw.every((w, i) => Math.abs(w - d.wavelength[i]) <= 1e-8 + 1e-5 * Math.abs(d.wavelength[i]));
+    // 波長不同時 Python 內插 T 但不帶 σ（webapi._prepare_pair），這裡一樣
+    T = same ? tv : d.wavelength.map((w) => interp(w, tw, tv));
+    sigT = same ? ts : null;
+  }
+  return {d, T, sigT};
+}
+function toLayers(cfg) {
+  return cfg.layers.map((L) => ({name: L.name, material: L.material, thickness: L.thickness === 'infinite' || L.thickness == null ? Infinity : +L.thickness, coherent: L.coherent !== false}));
+}
+function varyNames(cfg) {
+  const out = [];
+  cfg.layers.forEach((L, i) => {
+    const m = L.material; if (m && typeof m === 'object') for (const f of m.fit || []) out.push(`L${i}__${f}`);
+    if (L.fit_thickness) out.push(`L${i}__thickness`);
+  });
+  for (const f of (cfg.model_options || {}).fit || []) out.push('MO__' + f);
+  return out;
+}
+function simulate(job, R, Tdat) {
+  const cfg = job.model, {d, T, sigT} = prepare(R, Tdat, job);
+  const mo = cfg.model_options || {}, layers = toLayers(cfg);
+  const back = mo.backside_reflections === 'inf' ? Infinity : +(mo.backside_reflections || 0);
+  const res = calculate(layers, d.wavelength, d.angles.map((a) => a + (+mo.angle_offset || 0)),
+    {nBack: back, firstFrac: mo.first_reflection ?? 1, wantT: T != null, thkuni: mo.thickness_nonuniformity});
+  // WVASE MSE（fitter._compute_wvase_mse，不含 %Depol）
+  const w = (cfg.fit || {}).weighting || {}, M = varyNames(cfg).length;
+  let s2 = 0, nE = 0;
+  d.wavelength.forEach((_, i) => d.angles.forEach((_, j) => {
+    const sp = d.sigma_psi ? d.sigma_psi[i][j] : (w.sigma_psi ?? 1), sd = d.sigma_delta ? d.sigma_delta[i][j] : (w.sigma_delta ?? 1);
+    const dd = ((((res.delta[i][j] - d.delta[i][j] + 180) % 360) + 360) % 360) - 180;
+    s2 += ((res.psi[i][j] - d.psi[i][j]) / sp) ** 2 + (dd / sd) ** 2; nE += 2;
+  }));
+  let mse2 = s2 / Math.max(nE - M, 1);
+  if (T && res.T) {
+    // fitter._sigma_T_eff：資料有逐點 σ（全為有限正值）就用它，否則用 weighting.sigma_T
+    const perPoint = sigT && sigT.length === T.length && sigT.every((x) => isFinite(x) && x > 0);
+    const sT = (i) => perPoint ? sigT[i] : (w.sigma_T ?? 1), wT = (w.T_weight_percent ?? 100) / 100;
+    const t2 = T.reduce((a, t, i) => a + ((res.T[i] - t) / sT(i) * wT) ** 2, 0);
+    mse2 += t2 / Math.max(T.length - M, 1);
+  }
+  const fin = (x) => (x == null || !isFinite(x)) ? null : x;
+  return {
+    wavelength: d.wavelength, angles: d.angles, psi_meas: d.psi, delta_meas: d.delta,
+    psi_fit: res.psi, delta_fit: res.delta, T_meas: T, T_fit: T ? res.T : null,
+    mse: fin(Math.sqrt(mse2)),
+    nk: res.nk.map((a, i) => ({index: i, name: layers[i].name, n: a.map((x) => x.re), k: a.map((x) => x.im), thickness: isFinite(layers[i].thickness) ? layers[i].thickness : null})),
+    vary: varyNames(cfg), engine: 'js',
+  };
+}
+
+root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps,
+  calculate, parseReflection, parseTransmission, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+})(typeof self !== 'undefined' ? self : this);

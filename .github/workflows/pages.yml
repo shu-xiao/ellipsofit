@@ -1,0 +1,62 @@
+name: Pages
+
+# 公開 repo：main 有新提交就重新打包網頁版並部署到 GitHub Pages。
+# 私人 repo 不跑（private/ 與 .mat 不會進網頁）。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Pure-Python packages bundled for Pyodide
+        run: pip install --target /tmp/sp lmfit asteval dill tmm
+
+      - name: Build site
+        run: |
+          test ! -d private   # 公開 repo 不該有 private/
+          python webapp/build_bundle.py --site-packages /tmp/sp
+          python - <<'PY'
+          import json
+          files = json.load(open('webapp/dist/pylib.json'))
+          bad = [k for k in files if k.endswith('.mat')]
+          assert not bad, bad
+          print(len(files), 'files in pylib.json, no .mat')
+          PY
+          mkdir -p site
+          python webapp/make_standalone.py webapp/dist/index.html site/index.html
+          cp -r webapp/dist/worker.js webapp/dist/pylib.json webapp/dist/core.js webapp/dist/jsmat.json webapp/dist/pyodide site/
+          touch site/.nojekyll
+          du -sh site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

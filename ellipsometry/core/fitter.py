@@ -1,0 +1,1065 @@
+"""
+擬合引擎 (Fit Engine)
+
+把 config (yaml) + 量測資料 → 跑 lmfit Levenberg-Marquardt（與 WVASE 一致）→ 結果
+
+支援三種 fit 目標（對應 WVASE GenOsc 的 Fit e1/e2/Both）：
+    both     — 直接擬合 Ψ, Δ, T（透過 TMM 正向計算，預設）
+    e2_only  — 先 point-by-point 反推 ε，再擬合 ε2（KK consistent 模型，使用者習慣）
+    e1_only  — 同上但 fit ε1
+
+支援 WVASE-style weighting：
+    sigma_psi, sigma_delta, sigma_T, angle_weights, wavelength_weights
+
+MSE 公式（與 WVASE 對齊）：
+    MSE = √(1/(2N-M) · Σ {[(Ψc-Ψm)/σΨ]² + [(Δc-Δm)/σΔ]²})
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+import yaml
+import lmfit
+
+from .io import EllipsometryData, TransmissionData, read_reflection, read_transmission
+from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
+from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
+                        wvase_statistics)
+from .dispersion import (
+    DispersionModel, MaterialLibrary, create_dispersion,
+    GenOsc, DrudeLorentz, Lorentz, Cauchy, Sellmeier, Drude,
+    TaucLorentz, Gaussian, PolynomialNK, Pointwise, Constant,
+)
+
+
+# =============================================================================
+# 結果容器
+# =============================================================================
+
+@dataclass
+class FitResult:
+    """擬合結果"""
+    success: bool
+    message: str
+    mse: float                       # WVASE-style MSE（可與 WVASE 直接比）
+    chi_square: float                # lmfit χ²
+    n_data: int
+    n_param: int
+    n_iter: int
+    params: dict                     # {name: value}
+    params_stderr: dict              # {name: stderr 或 None}
+
+    # 重組後的層堆疊（含最佳化後的 material 物件）
+    layers: list
+
+    # 對比資料（給畫圖用）
+    wavelength: np.ndarray
+    angles: list
+    psi_meas: np.ndarray
+    delta_meas: np.ndarray
+    T_meas: Optional[np.ndarray]
+    psi_fit: np.ndarray
+    delta_fit: np.ndarray
+    T_fit: Optional[np.ndarray]
+
+    target: str                      # 'both' / 'e2_only' / 'e1_only'
+
+    # lmfit 原始物件（debug 用）
+    _lmfit_result: Any = None
+
+    # ---- WVASE Fit|Stats（Vol2 11-14/11-15）----
+    mse0: float = float('nan')               # 擬合結果在 M = 0 時的 MSE（不是起點 MSE）
+    mse_start: float = float('nan')          # 起始參數的 MSE（與 mse 同定義，可直接比較）
+    params_fom90: Optional[dict] = None      # 90% confidence FOM = 1.65·MSE·√C_ii
+    correlation: Optional[np.ndarray] = None # 兩參數相關係數矩陣 S_jk
+    corr_names: Optional[list] = None        # correlation 的參數順序
+    # ---- Global fit / 引擎資訊 ----
+    global_results: Optional[list] = None    # [(MSE, {name: value}), ...] 由小到大
+    engine: str = 'lmfit'
+    stop_reason: str = ''
+    depol_fit: Optional[np.ndarray] = None   # 模型 %Depol（(Nw, Nangle)）
+    depol_meas: Optional[np.ndarray] = None
+
+
+# =============================================================================
+# 參數路徑展開（處理 [*] 萬用字元）
+# =============================================================================
+
+def _expand_param_paths(paths: list, params_dict: dict) -> list:
+    """展開含 [*] 的參數路徑
+
+    範例：
+        'lorentz[*].A' + lorentz 有 2 個振盪器 → ['lorentz[0].A', 'lorentz[1].A']
+    """
+    expanded = []
+    for p in paths:
+        if '[*]' in p:
+            # 找到 [*] 前的 key (例如 'lorentz')
+            list_key = p.split('[*]')[0].split('.')[-1]
+            list_obj = _resolve_path(params_dict, p.split('[*]')[0])
+            if not isinstance(list_obj, list):
+                raise ValueError(f'[*] 用在非 list 欄位: {p}')
+            for i in range(len(list_obj)):
+                expanded.append(p.replace('[*]', f'[{i}]', 1))
+        else:
+            expanded.append(p)
+    return expanded
+
+
+def _resolve_path(obj, path: str):
+    """跟隨 dot/bracket 路徑取值
+       'drude.omega_p'    → obj['drude']['omega_p']
+       'lorentz[0].A'     → obj['lorentz'][0]['A']
+    """
+    cur = obj
+    tokens = _tokenize_path(path)
+    for tok in tokens:
+        if isinstance(tok, int):
+            cur = cur[tok]
+        else:
+            cur = cur[tok]
+    return cur
+
+
+def _set_path(obj, path: str, value):
+    """設定路徑值（in-place）"""
+    tokens = _tokenize_path(path)
+    cur = obj
+    for tok in tokens[:-1]:
+        cur = cur[tok]
+    cur[tokens[-1]] = value
+
+
+def _tokenize_path(path: str) -> list:
+    """'lorentz[0].A' → ['lorentz', 0, 'A']"""
+    tokens = []
+    for part in path.split('.'):
+        # 處理 lorentz[0] 之類
+        while '[' in part:
+            base, rest = part.split('[', 1)
+            idx_str, after = rest.split(']', 1)
+            if base:
+                tokens.append(base)
+                base = ''
+            tokens.append(int(idx_str))
+            part = after
+        if part:
+            tokens.append(part)
+    return tokens
+
+
+def _param_name(layer_idx: int, path: str) -> str:
+    """把 path 變成 lmfit 合法的參數名
+
+        layer1 + 'drude.omega_p'  → 'L1__drude__omega_p'
+        layer1 + 'lorentz[0].A'   → 'L1__lorentz_0__A'
+    """
+    s = path.replace('[', '_').replace(']', '').replace('.', '__')
+    return f'L{layer_idx}__{s}'
+
+
+# =============================================================================
+# 從 config 建立 lmfit Parameters
+# =============================================================================
+
+def build_lmfit_parameters(config: dict) -> tuple[lmfit.Parameters, dict]:
+    """掃描 config['layers']，產生 lmfit.Parameters 與 mapping
+
+    Returns
+    -------
+    params : lmfit.Parameters
+    mapping : dict
+        { lmfit_name: (layer_idx, path_in_material_params) }
+        path = None 表示這是厚度參數
+    """
+    params = lmfit.Parameters()
+    mapping = {}
+
+    for li, layer in enumerate(config['layers']):
+        # ---- thickness ----
+        if layer.get('fit_thickness', False):
+            tname = f'L{li}__thickness'
+            t = float(layer['thickness'])
+            bounds = layer.get('thickness_bounds', [None, None])
+            params.add(tname, value=t,
+                       min=bounds[0] if bounds[0] is not None else -np.inf,
+                       max=bounds[1] if bounds[1] is not None else np.inf,
+                       vary=True)
+            mapping[tname] = (li, None)   # None = thickness
+
+        # ---- material params ----
+        mat = layer.get('material')
+        if not isinstance(mat, dict):
+            continue        # 內建材料字串，無 fittable param
+
+        fit_paths = mat.get('fit', [])
+        if not fit_paths:
+            continue
+
+        material_params = mat.get('params', {})
+        expanded = _expand_param_paths(fit_paths, material_params)
+
+        bounds_cfg = mat.get('bounds', {})
+        for path in expanded:
+            value = _resolve_path(material_params, path)
+            pname = _param_name(li, path)
+
+            # 找對應 bounds（先找展開後的精確 path，再找含 [*] 的通用 path）
+            b = bounds_cfg.get(path)
+            if b is None:
+                for bp, bv in bounds_cfg.items():
+                    if '[*]' in bp:
+                        if _matches_wildcard(path, bp):
+                            b = bv
+                            break
+            b = b or [None, None]
+
+            params.add(pname, value=float(value),
+                       min=b[0] if b[0] is not None else -np.inf,
+                       max=b[1] if b[1] is not None else np.inf,
+                       vary=True)
+            mapping[pname] = (li, path)
+
+    return params, mapping
+
+
+def _matches_wildcard(concrete: str, pattern: str) -> bool:
+    """'lorentz[0].A' 是否符合 'lorentz[*].A'"""
+    import re
+    regex = pattern.replace('[*]', r'\[\d+\]').replace('.', r'\.')
+    return re.fullmatch(regex, concrete) is not None
+
+
+# =============================================================================
+# 從 lmfit Parameters 還原 Layer 列表
+# =============================================================================
+
+def material_fit_layers(mapping: dict) -> set:
+    """哪些層的材料參數在 fit（需要每次迭代重建材料）"""
+    return {li for (li, path) in mapping.values() if path is not None}
+
+
+def build_static_materials(config: dict, mapping: dict) -> dict:
+    """預先建好「材料參數不擬合」的層的材料物件（只建一次，可快取 nk）
+
+    回傳 {layer_idx: DispersionModel}，並把物件標記 cache_nk=True。
+    """
+    dynamic = material_fit_layers(mapping)
+    static = {}
+    for li, ld in enumerate(config['layers']):
+        if li in dynamic:
+            continue
+        mat = create_dispersion(ld['material'])
+        try:
+            mat.cache_nk = True
+        except AttributeError:
+            pass
+        static[li] = mat
+    return static
+
+
+def build_layers_from_params(config: dict, params: lmfit.Parameters,
+                             mapping: dict,
+                             static_materials: Optional[dict] = None) -> list[Layer]:
+    """套用 lmfit 當前參數值到 config 上，重建 Layer 物件列表
+
+    static_materials : {layer_idx: DispersionModel}，給定時這些層直接沿用材料物件，
+        只有材料參數在 fit 的層才會 deepcopy + 重建（省時，且讓 nk 快取有效）。
+    """
+    static_materials = static_materials or {}
+    layer_dicts = []
+    for li, ld in enumerate(config['layers']):
+        if li in static_materials:
+            layer_dicts.append(dict(ld))            # 淺拷貝：只會改 thickness
+        else:
+            layer_dicts.append(copy.deepcopy(ld))
+
+    # 寫回 params 到 layer_dicts
+    for pname, (li, path) in mapping.items():
+        val = params[pname].value
+        if path is None:
+            layer_dicts[li]['thickness'] = val
+        else:
+            _set_path(layer_dicts[li]['material']['params'], path, val)
+
+    # 建 Layer 物件
+    layers = []
+    for li, ld in enumerate(layer_dicts):
+        if li in static_materials:
+            material = static_materials[li]
+        else:
+            material = create_dispersion(ld['material'])
+        thickness = ld['thickness']
+        if isinstance(thickness, str) and thickness.lower() == 'infinite':
+            thickness = np.inf
+        layers.append(Layer(
+            name=ld.get('name', f'layer{li}'),
+            material=material,
+            thickness_nm=float(thickness),
+            coherent=ld.get('coherent', True),
+        ))
+    return layers
+
+
+# =============================================================================
+# Δ 殘差（處理 ±180° wrap）
+# =============================================================================
+
+def parse_backside_options(config: dict) -> dict:
+    """讀 config['model_options'] 的背面修正設定（對應 WVASE Model|Options）
+
+        model_options:
+          backside_reflections: 0      # 收進偵測器的背面光束數（可分數；0 = WVASE 預設 'E' 型，不含背面）
+          first_reflection: 1.0        # 主光束收集比例（WVASE 1stRefl，0–1）
+    """
+    mo = config.get('model_options', {}) or {}
+    n_back = mo.get('backside_reflections', 0.0)
+    if isinstance(n_back, str):
+        n_back = np.inf if n_back.strip().lower() in ('inf', 'infinite', 'all') else float(n_back)
+    return {'n_reflections': float(n_back),
+            'first_reflection': float(mo.get('first_reflection', 1.0))}
+
+
+# 可擬合的 Model|Options 參數（lmfit 名稱前綴 MO__）
+MODEL_OPTION_DEFAULTS = {
+    'angle_offset': 0.0,            # AOI 偏移（度），WVASE 的 Angle0 類參數；計算用 AOI = 名目 + offset
+    'backside_reflections': 0.0,    # WVASE # of backside reflections
+    'first_reflection': 1.0,        # WVASE 1stRefl
+    'thickness_nonuniformity': 0.0, # WVASE ThkUni（%）
+    'bandwidth': 0.0,               # WVASE BndWdth（nm）
+    'angle_spread': 0.0,            # WVASE AngSprd（度）
+}
+
+
+def _mo_value(v):
+    if isinstance(v, str):
+        return np.inf if v.strip().lower() in ('inf', 'infinite', 'all') else float(v)
+    return float(v)
+
+
+def build_model_option_parameters(config: dict, params: lmfit.Parameters) -> list:
+    """把 model_options.fit 列出的項目加進 lmfit Parameters（名稱 MO__<key>）
+
+        model_options:
+          angle_offset: 0.0
+          fit: [angle_offset]
+          bounds: {angle_offset: [-2, 2]}
+    """
+    mo = config.get('model_options', {}) or {}
+    names = []
+    bounds = mo.get('bounds', {}) or {}
+    for key in mo.get('fit', []) or []:
+        if key not in MODEL_OPTION_DEFAULTS:
+            raise ValueError(f'model_options.fit 不支援 {key}（可用：{list(MODEL_OPTION_DEFAULTS)}）')
+        val = _mo_value(mo.get(key, MODEL_OPTION_DEFAULTS[key]))
+        if not np.isfinite(val):
+            raise ValueError(f'model_options.{key} = inf 時不能擬合，請給有限初始值')
+        b = bounds.get(key, [None, None])
+        params.add(f'MO__{key}', value=val,
+                   min=b[0] if b[0] is not None else -np.inf,
+                   max=b[1] if b[1] is not None else np.inf, vary=True)
+        names.append(f'MO__{key}')
+    return names
+
+
+def model_option_values(config: dict, params=None) -> dict:
+    """目前的 model options 值（params 中有 MO__ 參數時以其為準）"""
+    mo = config.get('model_options', {}) or {}
+    out = {k: _mo_value(mo.get(k, d)) for k, d in MODEL_OPTION_DEFAULTS.items()}
+    if params is not None:
+        for k in out:
+            name = f'MO__{k}'
+            if name in params:
+                out[k] = float(params[name].value)
+    return out
+
+
+def _delta_residual(delta_calc, delta_meas, unwrap: bool = True):
+    """Δ 殘差：unwrap 後再相減，避免 179° vs -179° 看起來差 358°"""
+    if unwrap:
+        diff = ((delta_calc - delta_meas + 180) % 360) - 180
+    else:
+        diff = delta_calc - delta_meas
+    return diff
+
+
+# =============================================================================
+# 主擬合類別
+# =============================================================================
+
+class Fitter:
+    """主擬合器
+
+    config: 完整 yaml 解析結果（dict）
+    data:   EllipsometryData
+    T_data: TransmissionData or None
+    """
+
+    def __init__(self, config: dict,
+                 data: EllipsometryData,
+                 T_data: Optional[TransmissionData] = None):
+        self.config = config
+        self.data = data
+        self.T_data = T_data
+
+        # 解析 fit 設定
+        fit_cfg = config.get('fit', {})
+        self.target = fit_cfg.get('target', 'both')
+        self.method = fit_cfg.get('method', 'leastsq')
+        # max_iter：使用者輸入「LM 迭代次數」，預設 35（與 WVASE 對齊）
+        # 內部會視 method 換算成 max_nfev
+        self.max_iter = fit_cfg.get('max_iter', 35)
+
+        # Δ 殘差模式（新）
+        # 'wrap'    — (Δc-Δm) 對 ±180° wrap，標準
+        # 'sin_cos' — 拆成 sin/cos 兩個殘差，topology 正確（建議預設）
+        # 'raw'     — 直接相減（debug 用）
+        self.delta_residual_mode = fit_cfg.get('delta_residual_mode', 'sin_cos')
+        # 舊參數相容
+        if 'unwrap_delta' in fit_cfg and 'delta_residual_mode' not in fit_cfg:
+            self.delta_residual_mode = 'wrap' if fit_cfg['unwrap_delta'] else 'raw'
+
+        # Robust loss（新）
+        # 'linear' / 'soft_l1' / 'huber' / 'cauchy' / 'arctan'
+        # 對 outlier 漸進不敏感。只在 method='least_squares' 時生效。
+        self.loss = fit_cfg.get('loss', 'linear')
+
+        # 兩段式擬合（新）：先 DE 全域搜索，再 LM 精調
+        self.two_stage = fit_cfg.get('two_stage', False)
+        # DE 平行 workers：-1 用全部 CPU，1 單核（Streamlit/Notebook 安全預設）
+        self.de_workers = fit_cfg.get('de_workers', 1)
+
+        # weighting
+        w = fit_cfg.get('weighting', {})
+        self.sigma_psi   = w.get('sigma_psi', 1.0)
+        self.sigma_delta = w.get('sigma_delta', 1.0)
+        self.sigma_T     = w.get('sigma_T', 1.0)
+        self.angle_weights = w.get('angle_weights', {})
+        self.wl_weights = w.get('wavelength_weights', [])
+
+        # 建 lmfit Parameters
+        self.params, self.mapping = build_lmfit_parameters(config)
+        self._check_valid_target()
+
+        # 加速：材料參數不擬合的層只建一次材料物件，nk 只算一次
+        # （擬合中的層每次迭代重建，不進快取 → 不會取到舊 nk）
+        self._static_materials = build_static_materials(config, self.mapping)
+        self._nk_cache: dict = {}
+
+        # WVASE Model|Options（背面修正、AOI offset；可擬合者加進 params）
+        self.backside = parse_backside_options(config)
+        self._mo_names = build_model_option_parameters(config, self.params)
+
+        # 擬合引擎（Vol2 11-6/11-8）
+        #   'lmfit' — lmfit/MINPACK（舊版行為，預設）
+        #   'wvase' — WVASE 式 Marquardt：Minimum MSE / Change in MSE / Derivative increment
+        self.engine = fit_cfg.get('engine', 'lmfit')
+        conv = dict(WVASE_FIT_DEFAULTS)
+        conv.update(fit_cfg.get('convergence', {}) or {})
+        conv['max_iter'] = self.max_iter
+        self.convergence = conv
+
+        # Global fit（Vol2 11-23、11-26）：grid（WVASE 預設）/ random / de
+        #   fit:
+        #     global:
+        #       method: grid        # grid / random / de
+        #       guesses: 3          # grid 每參數猜測數（可給 dict {param: n}，未列者用 default_guesses）
+        #       n_random: 50        # random 起點數
+        #       iterations: 5       # 每個起點的 LM 迭代數
+        #       seed: 42
+        #   two_stage: true 視同 global.method = de（舊設定相容）
+        g = fit_cfg.get('global')
+        if g is None and self.two_stage:
+            g = {'method': 'de'}
+        if g is True:
+            g = {}
+        self.global_cfg = None if (g is None or g is False) else {
+            'method': g.get('method', 'grid'),
+            'guesses': g.get('guesses', 1),
+            'default_guesses': g.get('default_guesses', 1),
+            'n_random': g.get('n_random', 50),
+            'iterations': g.get('iterations', 5),
+            'seed': g.get('seed', 42),
+        }
+
+        # R&T weighting（Vol2 11-13：T 對總 MSE 的 RMS 貢獻；100% = 與 Ψ/Δ 同等）
+        self.T_weight = float(w.get('T_weight_percent', 100.0)) / 100.0
+
+        # WVASE %Depolarization 資料型別：資料有 depol 時預設納入（fit.fit_depolarization: false 可關）
+        self.sigma_depol = float(w.get('sigma_depol', 0.1))       # %，資料沒給 σ 時使用
+        self.use_depol = (getattr(data, 'depol', None) is not None
+                          and bool(fit_cfg.get('fit_depolarization', True)))
+
+    def _check_valid_target(self):
+        if self.target in ('e2_only', 'e1_only'):
+            # 不能 fit 厚度
+            has_thickness_fit = any(
+                pname.endswith('__thickness') and self.params[pname].vary
+                for pname in self.params)
+            if has_thickness_fit:
+                raise ValueError(
+                    f'target={self.target} 不能 fit 厚度（需要先用 both 鎖定厚度）')
+
+    # ---------- 殘差函式 ----------
+
+    def _forward(self, params, compute_T=None):
+        """用目前參數做正向計算（含 AOI offset 與背面修正設定）"""
+        layers = build_layers_from_params(self.config, params, self.mapping,
+                                          self._static_materials)
+        mo = model_option_values(self.config, params)
+        angles = [a + mo['angle_offset'] for a in self.data.angles]
+        backside = {'n_reflections': mo['backside_reflections'],
+                    'first_reflection': mo['first_reflection']}
+        mo_cfg = self.config.get('model_options', {}) or {}
+        nonideal = {'thickness_nonuniformity': mo['thickness_nonuniformity'],
+                    'bandwidth': mo['bandwidth'], 'angle_spread': mo['angle_spread'],
+                    'n_points': mo_cfg.get('convolution_points', 5),
+                    'profile': mo_cfg.get('convolution_profile', 'gaussian')}
+        res = calculate(
+            layers, self.data.wavelength, angles,
+            compute_transmission=(self.T_data is not None) if compute_T is None else compute_T,
+            nk_cache=self._nk_cache,
+            backside=backside,
+            nonideal=nonideal,
+        )
+        return layers, res
+
+    def _residual_both(self, params):
+        """target=both 殘差：直接 fit Ψ, Δ, T"""
+        _, res = self._forward(params)
+
+        # 計算 per-angle weights
+        ang_w = np.array([self.angle_weights.get(a, 1.0) for a in self.data.angles])
+        # 計算 per-wavelength weights
+        wl_w = np.ones_like(self.data.wavelength)
+        for wrng in self.wl_weights:
+            mask = ((self.data.wavelength >= wrng['range'][0]) &
+                    (self.data.wavelength <= wrng['range'][1]))
+            wl_w[mask] = wrng['weight']
+
+        # (Nw, Nangle) → flatten
+        sigma_psi = self.data.sigma_psi if self.data.sigma_psi is not None else self.sigma_psi
+        sigma_del = self.data.sigma_delta if self.data.sigma_delta is not None else self.sigma_delta
+
+        r_psi = (res.psi - self.data.psi) / sigma_psi
+
+        # Δ 殘差三種模式
+        ang_factor = np.sqrt(ang_w)[np.newaxis, :]
+        wl_factor  = np.sqrt(wl_w)[:, np.newaxis]
+        r_psi *= ang_factor * wl_factor
+
+        if self.delta_residual_mode == 'sin_cos':
+            # 拆 sin/cos 兩個殘差 — topology 正確、無 wrap 問題
+            d_c = np.deg2rad(res.delta)
+            d_m = np.deg2rad(self.data.delta)
+            # σ 在 rad 表示為 σ_deg·π/180，sin/cos 的雜訊比例與 Δ 等同
+            sd_rad = np.deg2rad(sigma_del)
+            r_sin = (np.sin(d_c) - np.sin(d_m)) / sd_rad * ang_factor * wl_factor
+            r_cos = (np.cos(d_c) - np.cos(d_m)) / sd_rad * ang_factor * wl_factor
+            residuals = [r_psi.ravel(), r_sin.ravel(), r_cos.ravel()]
+        elif self.delta_residual_mode == 'wrap':
+            r_del = (_delta_residual(res.delta, self.data.delta, True)
+                     / sigma_del * ang_factor * wl_factor)
+            residuals = [r_psi.ravel(), r_del.ravel()]
+        else:   # raw
+            r_del = ((res.delta - self.data.delta)
+                     / sigma_del * ang_factor * wl_factor)
+            residuals = [r_psi.ravel(), r_del.ravel()]
+
+        if self.T_data is not None and res.T is not None:
+            wl_w_T = np.ones_like(self.T_data.wavelength)
+            for wrng in self.wl_weights:
+                mask = ((self.T_data.wavelength >= wrng['range'][0]) &
+                        (self.T_data.wavelength <= wrng['range'][1]))
+                wl_w_T[mask] = wrng['weight']
+            r_T = (res.T - self.T_data.T) / self._sigma_T_eff() * np.sqrt(wl_w_T) * self.T_weight
+            residuals.append(r_T)
+
+        if self.use_depol and res.depol is not None:
+            residuals.append((self._depol_residual(res.depol)
+                              * ang_factor * wl_factor).ravel())
+
+        return np.concatenate(residuals)
+
+    def _residual_e2(self, params, eps_extracted_per_angle):
+        """target=e2_only 殘差：fit oscillator 的 ε2 到 extracted ε2"""
+        layers = build_layers_from_params(self.config, params, self.mapping,
+                                          self._static_materials)
+        # 找「目標層」= 第一個含 fittable material params 的層
+        target_li = self._find_target_layer_index()
+        target_mat: DispersionModel = layers[target_li].material
+
+        # 計算目標層的 ε2(λ)
+        eps_model = target_mat.epsilon(self.data.wavelength)
+        e2_model = eps_model.imag
+
+        residuals = []
+        for ai, aoi in enumerate(self.data.angles):
+            e2_ext = eps_extracted_per_angle[ai].imag
+            r = (e2_model - e2_ext) / max(self.sigma_psi, 1e-6)
+            residuals.append(r)
+        return np.concatenate(residuals)
+
+    def _residual_e1(self, params, eps_extracted_per_angle):
+        """target=e1_only 殘差"""
+        layers = build_layers_from_params(self.config, params, self.mapping,
+                                          self._static_materials)
+        target_li = self._find_target_layer_index()
+        target_mat: DispersionModel = layers[target_li].material
+
+        eps_model = target_mat.epsilon(self.data.wavelength)
+        e1_model = eps_model.real
+
+        residuals = []
+        for ai, aoi in enumerate(self.data.angles):
+            e1_ext = eps_extracted_per_angle[ai].real
+            r = (e1_model - e1_ext) / max(self.sigma_psi, 1e-6)
+            residuals.append(r)
+        return np.concatenate(residuals)
+
+    def _find_target_layer_index(self) -> int:
+        """找哪一層是「待擬合的目標薄膜」（第一個有 material.fit 的層）"""
+        for li, layer in enumerate(self.config['layers']):
+            mat = layer.get('material')
+            if isinstance(mat, dict) and mat.get('fit'):
+                return li
+        raise ValueError('找不到目標層（沒有任何層的 material.fit 不為空）')
+
+    # ---------- 點對點 ε 反演（e2_only / e1_only 用）----------
+
+    def _extract_eps_per_angle(self) -> list:
+        """對每個 AOI 做 point-by-point nk 反演，回傳 [ε(λ) at aoi1, ε(λ) at aoi2, ...]"""
+        target_li = self._find_target_layer_index()
+        layers_init = build_layers_from_params(self.config, self.params, self.mapping,
+                                              self._static_materials)
+
+        fixed_above = layers_init[:target_li]
+        substrate = layers_init[-1]
+        target_d = layers_init[target_li].thickness_nm
+
+        eps_list = []
+        for ai, aoi in enumerate(self.data.angles):
+            psi_aoi = self.data.psi[:, ai]
+            del_aoi = self.data.delta[:, ai]
+            print(f'    [point-by-point] AOI={aoi}°...')
+            nk = invert_nk_pointbypoint(
+                psi_aoi, del_aoi, self.data.wavelength, aoi,
+                fixed_above, target_d, substrate,
+                verbose=False,
+            )
+            n = nk[:, 0]; k = nk[:, 1]
+            eps = (n + 1j * k)**2
+            eps_list.append(eps)
+        return eps_list
+
+    # ---------- 主擬合驅動 ----------
+
+    def _depol_residual(self, depol_frac):
+        """(%Depol_model − %Depol_data)/σ；資料 NaN 的點殘差為 0"""
+        d = self.data.depol
+        sd = self.data.sigma_depol
+        sd = np.where(np.isfinite(sd) & (sd > 0), sd, self.sigma_depol) if sd is not None \
+            else self.sigma_depol
+        r = (100.0 * depol_frac - d) / sd
+        return np.where(np.isfinite(r), r, 0.0)
+
+    def _wvase_residual_parts(self, psi_fit, delta_fit, T_fit, depol_fit=None):
+        """WVASE MSE 用的殘差（(c−m)/σ，Δ 用 wrap，不含使用者角度/波長權重）
+
+        有 %Depol 資料時併入橢偏部分（與 Ψ、Δ 同等計入 N，推論）。
+        """
+        sigma_psi = self.data.sigma_psi if self.data.sigma_psi is not None else self.sigma_psi
+        sigma_del = self.data.sigma_delta if self.data.sigma_delta is not None else self.sigma_delta
+        parts = [((psi_fit - self.data.psi) / sigma_psi).ravel(),
+                 (_delta_residual(delta_fit, self.data.delta, True) / sigma_del).ravel()]
+        if self.use_depol and depol_fit is not None:
+            ok = np.isfinite(self.data.depol).ravel()
+            parts.append(self._depol_residual(depol_fit).ravel()[ok])
+        r_E = np.concatenate(parts)
+        r_T = None
+        if T_fit is not None and self.T_data is not None:
+            r_T = (T_fit - self.T_data.T) / self._sigma_T_eff() * self.T_weight
+        return r_E, r_T
+
+    def _sigma_T_eff(self):
+        """T 的 σ：資料檔有逐點 σ（WVASE pT 第 4 欄）就用它，和 Ψ/Δ 一致；否則用 weighting.sigma_T"""
+        sd = getattr(self.T_data, 'sigma_T', None)
+        if sd is not None:
+            sd = np.asarray(sd, dtype=float)
+            if sd.shape == np.shape(self.T_data.T) and np.all(np.isfinite(sd)) and np.all(sd > 0):
+                return sd
+        return self.sigma_T
+
+    def _compute_wvase_mse(self, psi_fit, delta_fit, T_fit, nvarys, depol_fit=None):
+        """獨立算 WVASE-style MSE（與優化用的殘差脫鉤，可直接和 WVASE 對）
+
+            MSE_E = √(1/(2N−M) · Σ {[(Ψc−Ψm)/σΨ]² + [wrap(Δc−Δm)/σΔ]²})
+            有 T 時依 Vol2 eq. 11.22：MSE = √(MSE_E² + MSE_T²)，
+            MSE_T = √(1/(N_T−M) · Σ [w_T·(Tc−Tm)/σT]²)，w_T = T_weight_percent/100（推論）
+
+        永遠用 wrap mode 算 Δ，不受 delta_residual_mode 影響。
+        """
+        r_E, r_T = self._wvase_residual_parts(psi_fit, delta_fit, T_fit, depol_fit)
+        mse2 = np.sum(r_E**2) / max(r_E.size - nvarys, 1)
+        if r_T is not None:
+            mse2 += np.sum(r_T**2) / max(r_T.size - nvarys, 1)
+        return float(np.sqrt(mse2))
+
+    def _wvase_stat_residual(self, params):
+        """Fit|Stats 用的殘差向量（與 _compute_wvase_mse 一致）"""
+        _, res = self._forward(params)
+        r_E, r_T = self._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
+        return r_E if r_T is None else np.concatenate([r_E, r_T])
+
+    def _auto_finite_bounds(self, params: 'lmfit.Parameters',
+                            verbose: bool = True) -> 'lmfit.Parameters':
+        """確保所有 vary=True 參數都有 finite bounds（DE 必需）
+
+        沒設的用 ±50% 邊界（最小 ±1.0），印警告列出哪些被自動填。
+        """
+        auto_filled = []
+        for name, p in params.items():
+            if not p.vary:
+                continue
+            lo, hi = p.min, p.max
+            if not (np.isfinite(lo) and np.isfinite(hi)):
+                v = abs(p.value)
+                pad = max(v * 0.5, 1.0)
+                new_lo = p.value - pad if not np.isfinite(lo) else lo
+                new_hi = p.value + pad if not np.isfinite(hi) else hi
+                # 厚度等不能負的常識保護
+                if 'thickness' in name and new_lo < 0:
+                    new_lo = max(p.value * 0.1, 0.01)
+                p.min = new_lo
+                p.max = new_hi
+                auto_filled.append((name, new_lo, new_hi))
+        if auto_filled and verbose:
+            print('  ⚠️  以下參數自動補 bounds (DE 需要 finite)：')
+            for n, lo, hi in auto_filled:
+                print(f'      {n}: [{lo:.4g}, {hi:.4g}]')
+        return params
+
+    def _max_nfev(self, nvarys: int) -> int:
+        """把 WVASE-style「LM 迭代次數」換算成 lmfit 的 max_nfev (函式評估數)
+
+        LM 每次迭代約用 (nvarys + 1) 次函式評估（gradient 算 nvarys，function 1 次）
+        DE 等全域演算法用較大上限。
+        """
+        if self.method in ('leastsq', 'least_squares'):
+            return int(self.max_iter * (nvarys + 1))
+        return int(self.max_iter * 100)   # DE 等
+
+    # ---------- 參數向量 ↔ lmfit Parameters ----------
+
+    def _vary_names(self, params) -> list:
+        return [n for n, p in params.items() if p.vary]
+
+    def _to_params(self, base, names, x):
+        p = base.copy()
+        for n, v in zip(names, x):
+            p[n].value = float(v)
+        if any(q.expr for q in p.values()):
+            p.update_constraints()       # 耦合參數（expr）跟著更新
+        return p
+
+    def _local_fit(self, residual_fn, params_init, max_iter, abort_check, verbose):
+        """單次局部擬合（依 self.engine）。回傳 (params, info dict)"""
+        names = self._vary_names(params_init)
+        if self.engine == 'wvase':
+            lo = np.array([params_init[n].min for n in names], dtype=float)
+            hi = np.array([params_init[n].max for n in names], dtype=float)
+            x0 = np.array([params_init[n].value for n in names], dtype=float)
+            fun = lambda x: residual_fn(self._to_params(params_init, names, x))
+            c = self.convergence
+            lm = wvase_lm(fun, x0, lo, hi, max_iter=max_iter,
+                          min_mse=c['min_mse'], delta_mse=c['delta_mse'],
+                          deriv_inc=c['derivative_increment'], abort_check=abort_check,
+                          lam0=float(c.get('initial_lambda', WVASE_FIT_DEFAULTS['initial_lambda'])),
+                          patience=int(c.get('delta_mse_count', WVASE_FIT_DEFAULTS['delta_mse_count'])),
+                          bound_mode=str(c.get('bound_mode', WVASE_FIT_DEFAULTS['bound_mode'])))
+            out = self._to_params(params_init, names, lm.x)
+            return out, {'nfev': lm.nfev, 'n_iter': lm.n_iter, 'reason': lm.reason,
+                         'success': lm.reason not in ('aborted', 'no_improvement'),
+                         'message': f'WVASE LM 停止：{lm.reason}', 'chisqr': float(np.sum(fun(lm.x)**2)),
+                         'lmfit': None}
+
+        def _iter_cb(params, iternum, resid, *args, **kws):
+            if abort_check is not None and abort_check():
+                return True
+            return None
+
+        fit_kwargs = {'method': self.method,
+                      'max_nfev': int(max_iter * (len(names) + 1))
+                      if self.method in ('leastsq', 'least_squares') else int(max_iter * 100),
+                      'iter_cb': _iter_cb}
+        if self.method == 'least_squares':
+            fit_kwargs['loss'] = self.loss
+        elif self.loss != 'linear':
+            if verbose:
+                print(f'  ⚠️  loss={self.loss} 只在 method=least_squares 時生效，自動切換')
+            fit_kwargs['method'] = 'least_squares'
+            fit_kwargs['loss'] = self.loss
+        if self.method == 'leastsq' and self.engine == 'lmfit':
+            # 與 WVASE derivative increment 對應的 MINPACK 步長：√epsfcn = 相對步長
+            if 'derivative_increment' in (self.config.get('fit', {}).get('convergence') or {}):
+                fit_kwargs['epsfcn'] = self.convergence['derivative_increment'] ** 2
+        r = lmfit.minimize(residual_fn, params_init, **fit_kwargs)
+        return r.params, {'nfev': getattr(r, 'nfev', 0), 'n_iter': getattr(r, 'nfev', 0),
+                          'reason': 'lmfit', 'success': getattr(r, 'success', False),
+                          'message': str(getattr(r, 'message', '')),
+                          'chisqr': float(getattr(r, 'chisqr', float('nan')) or float('nan')),
+                          'lmfit': r}
+
+    def _global_search(self, residual_fn, params_init, abort_check, verbose):
+        """Global fit：回傳 (最佳起點 params, [(MSE, {name: value}), ...])"""
+        g = self.global_cfg
+        names = self._vary_names(params_init)
+        if g['method'] == 'de':
+            n_vary = len(names)
+            if verbose:
+                print('  Global: differential_evolution 全域搜索...')
+            de_budget = 300 if n_vary <= 3 else 100 * n_vary
+            de = lmfit.minimize(residual_fn, params_init, method='differential_evolution',
+                                max_nfev=de_budget, tol=0.01, seed=g['seed'], polish=False,
+                                workers=self.de_workers,
+                                updating='deferred' if self.de_workers != 1 else 'immediate')
+            mse = float(np.sqrt(np.sum(de.residual**2) / max(de.residual.size - n_vary, 1)))
+            return de.params, [(mse, {n: de.params[n].value for n in names})]
+
+        lo = [params_init[n].min for n in names]
+        hi = [params_init[n].max for n in names]
+        x0 = [params_init[n].value for n in names]
+        gs = g['guesses']
+        if isinstance(gs, dict):
+            guesses = [int(gs.get(n, g['default_guesses'])) for n in names]
+        else:
+            guesses = [int(gs)] * len(names)
+        starts = global_starts(x0, lo, hi, method=g['method'], guesses=guesses,
+                               n_random=g['n_random'], seed=g['seed'])
+        # 目前的起點也算一個候選，Global 結果不會比使用者原本的起點差
+        starts = np.vstack([np.asarray(x0, dtype=float)[None, :], starts])
+        if verbose:
+            print(f'  Global ({g["method"]}): {len(starts)} 個起點 × {g["iterations"]} 次 LM 迭代')
+        if len(starts) > 2000 and verbose:
+            print(f'  ⚠️  起點數 {len(starts)} 很多，會跑很久')
+        results = []
+        best = None
+        for k, x in enumerate(starts):
+            if abort_check is not None and abort_check():
+                break
+            p0 = self._to_params(params_init, names, x)
+            p_fit, _ = self._local_fit(residual_fn, p0, g['iterations'], abort_check, False)
+            r = residual_fn(p_fit)
+            mse = float(np.sqrt(np.sum(r**2) / max(r.size - len(names), 1)))
+            results.append((mse, {n: p_fit[n].value for n in names}))
+            if best is None or mse < best[0]:
+                best = (mse, p_fit)
+        results.sort(key=lambda t: t[0])
+        if verbose and results:
+            print(f'    最佳起點 MSE(optimizer) = {results[0][0]:.4g}')
+        return (best[1] if best else params_init), results
+
+    def fit(self, verbose: bool = True, abort_check=None) -> FitResult:
+        """跑擬合並回傳結果
+
+        流程：(Global fit) → 局部擬合（lmfit 或 WVASE LM）→ WVASE MSE / MSE0 / Fit|Stats
+        """
+        n_vary = sum(1 for p in self.params.values() if p.vary)
+        if verbose:
+            print(f'\n=== 開始擬合 ===')
+            print(f'  Target:        {self.target}')
+            print(f'  Engine:        {self.engine}'
+                  + (f' (method={self.method})' if self.engine == 'lmfit' else ''))
+            print(f'  Δ residual:    {self.delta_residual_mode}')
+            print(f'  Global fit:    {self.global_cfg["method"] if self.global_cfg else "off"}')
+            print(f'  Max iterations:{self.max_iter}')
+            print(f'  變數參數:      {n_vary} 個')
+            print(f'  資料點:        {self.data.psi.size * 2}'
+                  + (f' + {self.T_data.T.size}' if self.T_data else ''))
+
+        # 預備殘差函式
+        if self.target == 'both':
+            residual_fn = self._residual_both
+        elif self.target in ('e2_only', 'e1_only'):
+            if verbose:
+                print(f'  先做 point-by-point ε 反演...')
+            eps_extracted = self._extract_eps_per_angle()
+            if self.target == 'e2_only':
+                residual_fn = lambda p: self._residual_e2(p, eps_extracted)
+            else:
+                residual_fn = lambda p: self._residual_e1(p, eps_extracted)
+        else:
+            raise ValueError(f'未知 fit target: {self.target}')
+
+        params_init = self.params
+        global_results = None
+
+        # 起始 MSE（與最後的 MSE 同一定義、同一個 M），讓「擬合前 → 擬合後」可以直接比
+        _, start_calc = self._forward(params_init)
+        mse_start = self._compute_wvase_mse(start_calc.psi, start_calc.delta, start_calc.T,
+                                            n_vary, start_calc.depol)
+        need_bounds = self.global_cfg is not None or self.method == 'differential_evolution'
+        if need_bounds:
+            params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
+        if self.global_cfg is not None:
+            params_init, global_results = self._global_search(
+                residual_fn, params_init, abort_check, verbose)
+
+        # 主擬合（或 global 之後的精調）
+        params_fit, info = self._local_fit(residual_fn, params_init, self.max_iter,
+                                           abort_check, verbose)
+
+        # 重建 final layers + 算 final calc
+        final_layers, final_calc = self._forward(params_fit)
+
+        names = self._vary_names(params_fit)
+        nvarys = len(names)
+        ndata = self.data.psi.size * 2 + (self.T_data.T.size if self.T_data else 0)
+
+        # WVASE-style MSE / MSE0（永遠獨立計算，可直接與 WVASE 對比）
+        mse_wvase = self._compute_wvase_mse(final_calc.psi, final_calc.delta, final_calc.T, nvarys,
+                                            final_calc.depol)
+        mse0 = self._compute_wvase_mse(final_calc.psi, final_calc.delta, final_calc.T, 0,
+                                       final_calc.depol)
+
+        # WVASE Fit|Stats：90% FOM、相關係數矩陣
+        fom90 = stderr = corr = None
+        if nvarys > 0 and self.target == 'both':
+            lo = [params_fit[n].min for n in names]
+            hi = [params_fit[n].max for n in names]
+            x = np.array([params_fit[n].value for n in names])
+            stats = wvase_statistics(
+                lambda v: self._wvase_stat_residual(self._to_params(params_fit, names, v)),
+                x, lo, hi, mse_wvase, self.convergence['derivative_increment'])
+            fom90 = dict(zip(names, stats['fom90']))
+            stderr = dict(zip(names, stats['stderr']))
+            corr = stats['correlation']
+
+        params_stderr = {k: v.stderr for k, v in params_fit.items()}
+        if self.engine == 'wvase' and stderr is not None:
+            params_stderr.update(stderr)
+
+        if verbose:
+            print(f'\n=== 擬合結果 ===')
+            print(f'  Success: {info["success"]}')
+            print(f'  Message: {info["message"]}')
+            print(f'  Function evals: {info["nfev"]}')
+            print(f'  MSE (WVASE-comparable): {mse_start:.4e} → {mse_wvase:.4e}   MSE0: {mse0:.4e}')
+            print(f'\n  最佳化參數（± 90% confidence FOM）：')
+            for pname in names:
+                f9 = f'± {fom90[pname]:.4g}' if fom90 else ''
+                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}')
+
+        return FitResult(
+            success=bool(info['success']),
+            message=info['message'],
+            mse=mse_wvase,             # 對外永遠回傳 WVASE-comparable MSE
+            chi_square=info['chisqr'],
+            n_data=ndata, n_param=nvarys, n_iter=info['n_iter'],
+            params={k: v.value for k, v in params_fit.items()},
+            params_stderr=params_stderr,
+            layers=final_layers,
+            wavelength=self.data.wavelength,
+            angles=self.data.angles,
+            psi_meas=self.data.psi,
+            delta_meas=self.data.delta,
+            T_meas=self.T_data.T if self.T_data else None,
+            psi_fit=final_calc.psi,
+            delta_fit=final_calc.delta,
+            T_fit=final_calc.T,
+            target=self.target,
+            _lmfit_result=info['lmfit'],
+            mse0=mse0,
+            mse_start=mse_start,
+            params_fom90=fom90,
+            correlation=corr,
+            corr_names=names if corr is not None else None,
+            global_results=global_results,
+            engine=self.engine,
+            stop_reason=info['reason'],
+            depol_fit=(100.0 * final_calc.depol) if final_calc.depol is not None else None,
+            depol_meas=getattr(self.data, 'depol', None),
+        )
+
+
+    # ---------- Uniqueness Fit（WVASE Fit|Fit_Studies|Uniqueness_Fit，Vol2 p.11-27）----------
+
+    def uniqueness_fit(self, param: str, values, max_iter: int = 20,
+                       base_params=None, verbose: bool = False) -> list:
+        """把 param 依序固定在 values 的每個值，其他參數重新擬合
+
+        base_params：起始值（建議用前一次正常擬合的結果，例如 FitResult.params）。
+        回傳 [{'value', 'mse', 'mse0', 'mse0rel', 'params', 'fom90'}, ...]，
+        mse0rel = mse0 / min(mse0)（WVASE 的定義未詳，這裡用相對最小值，推論）。
+        """
+        if self.target != 'both':
+            raise ValueError('Uniqueness fit 只支援 target=both')
+        base = self.params.copy()
+        if base_params is not None:
+            for k, v in base_params.items():
+                if k in base:
+                    base[k].value = float(v)
+        if param not in base:
+            raise KeyError(f'找不到參數 {param}（可用：{self._vary_names(base)}）')
+        rows = []
+        for v in values:
+            p0 = base.copy()
+            p0[param].set(value=float(v), vary=False)
+            p_fit, info = self._local_fit(self._residual_both, p0, max_iter, None, False)
+            names = self._vary_names(p_fit)
+            _, res = self._forward(p_fit)
+            mse = self._compute_wvase_mse(res.psi, res.delta, res.T, len(names), res.depol)
+            mse0 = self._compute_wvase_mse(res.psi, res.delta, res.T, 0, res.depol)
+            fom = None
+            if names:
+                x = np.array([p_fit[n].value for n in names])
+                st = wvase_statistics(
+                    lambda xv: self._wvase_stat_residual(self._to_params(p_fit, names, xv)),
+                    x, [p_fit[n].min for n in names], [p_fit[n].max for n in names], mse,
+                    self.convergence['derivative_increment'])
+                fom = dict(zip(names, st['fom90']))
+            rows.append({'value': float(v), 'mse': mse, 'mse0': mse0,
+                         'params': {n: p_fit[n].value for n in p_fit}, 'fom90': fom})
+            if verbose:
+                print(f'  {param} = {v:.5g}: MSE {mse:.4g}  MSE0 {mse0:.4g}')
+        m0 = min(r['mse0'] for r in rows) if rows else 1.0
+        for r in rows:
+            r['mse0rel'] = (r['mse0'] / m0 if m0 > 0
+                            else (1.0 if r['mse0'] == 0 else np.inf))
+        return rows
+
+
+# =============================================================================
+# Config 載入便利函式
+# =============================================================================
+
+def load_config(path: str | Path) -> dict:
+    with open(path, 'r', encoding='utf-8') as f:
+        return yaml.safe_load(f)
+
+
+def fit_from_config(config_path: str | Path, verbose: bool = True) -> FitResult:
+    """端到端便利函式：讀 config → 讀資料 → 跑擬合"""
+    cfg = load_config(config_path)
+
+    # 讀資料
+    R_cfg = cfg['data']['reflection']
+    data = read_reflection(R_cfg['file'])
+    # 波長範圍截取
+    wr = cfg['data'].get('wavelength_range')
+    if wr:
+        data = data.crop_wavelength(*wr)
+
+    T_data = None
+    if 'transmission' in cfg['data']:
+        T_cfg = cfg['data']['transmission']
+        T_data = read_transmission(T_cfg['file'])
+        if wr:
+            T_data = T_data.crop_wavelength(*wr)
+
+    fitter = Fitter(cfg, data, T_data)
+    return fitter.fit(verbose=verbose)

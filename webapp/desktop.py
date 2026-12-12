@@ -1,0 +1,370 @@
+"""
+ellipsofit 電腦版：同一份網頁介面，計算改用本機 Python（不需要 Pyodide、不需要網路下載 Python）。
+
+    python webapp/desktop.py            # 開瀏覽器到 http://127.0.0.1:8765
+    python webapp/desktop.py --port 9000 --no-browser
+
+Windows 原生 Python、WSL、Linux、macOS 都可以跑。只聽 127.0.0.1，別台電腦連不到。
+
+- 計算核心：ellipsometry.core + webapp/webapi.py，和網頁版（Pyodide）是同一份程式
+- 介面：webapp/index.html 經 make_standalone.transform()，和 GitHub Pages 版相同
+- 擬合紀錄、材料預設：存在 ~/.ellipsofit/records.json（可用 --data-dir 改位置）
+- 「停止」會結束計算用的子程序並重新啟動，和網頁版一樣
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import multiprocessing as mp
+import os
+import queue
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import traceback
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+# 頁面可以呼叫的 webapi 函式（其他名稱一律拒絕）
+ALLOWED = {'materials', 'register_material', 'load_reflection', 'load_transmission',
+           'clear_transmission', 'simulate', 'fit', 'material_nk', 'material_eps', 'staged',
+           'load_sample', 'remove_sample', 'multi_fit', 'generate'}
+
+
+# ---------------------------------------------------------------------------
+# 計算子程序：對應網頁版的 worker.js
+# ---------------------------------------------------------------------------
+def backend_main(conn):
+    sys.path[:0] = [str(ROOT), str(HERE)]
+    send = conn.send
+    try:
+        send({'type': 'status', 'text': '載入 ellipsofit', 'step': 3})
+        import webapi
+        upload_dir = tempfile.mkdtemp(prefix='ellipsofit_')
+        send({'type': 'ready', 'materials': json.loads(webapi.materials())})
+    except Exception as e:  # noqa: BLE001
+        send({'type': 'fatal', 'error': f'{type(e).__name__}: {e}'})
+        return
+    try:
+        while True:
+            try:
+                m = conn.recv()
+            except EOFError:
+                return
+            mid, cmd, args = m.get('id'), m.get('cmd'), m.get('args')
+            try:
+                progress = lambda s, mid=mid: send({'type': 'progress', 'id': mid, 'data': json.loads(s)})
+                if cmd == 'upload':
+                    name = re.sub(r'[^\w.\-]', '_', str(args['name']))[:120] or 'file'
+                    path = os.path.join(upload_dir, name)
+                    with open(path, 'wb') as f:
+                        f.write(base64.b64decode(args['b64']))
+                    send({'type': 'result', 'id': mid, 'data': path})
+                    continue
+                if cmd not in ALLOWED:
+                    raise ValueError(f'不支援的指令：{cmd}')
+                fn = getattr(webapi, cmd)
+                if cmd in ('fit', 'multi_fit'):
+                    out = fn(args['cfg'], progress)
+                elif cmd == 'staged':
+                    out = fn(args['cfg'], args['opts'], progress)
+                else:
+                    out = fn(*(args or []))
+                send({'type': 'result', 'id': mid, 'data': json.loads(out) if isinstance(out, str) else out})
+            except Exception as e:  # noqa: BLE001
+                send({'type': 'error', 'id': mid, 'error': f'{type(e).__name__}: {e}',
+                      'detail': traceback.format_exc()[-2000:]})
+    finally:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+
+
+class Backend:
+    """一個計算子程序 + 它送出的訊息佇列"""
+
+    def __init__(self, gen: int):
+        self.gen = gen
+        self.events: queue.Queue = queue.Queue()
+        self.conn, child = mp.Pipe()
+        self.proc = mp.Process(target=backend_main, args=(child,), daemon=True)
+        self.proc.start()
+        child.close()
+        self.lock = threading.Lock()
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self):
+        try:
+            while True:
+                self.events.put(self.conn.recv())
+        except (EOFError, OSError):
+            self.events.put(None)
+
+    def send(self, msg):
+        with self.lock:
+            self.conn.send(msg)
+
+    def stop(self):
+        if self.proc.is_alive():
+            self.proc.terminate()
+            self.proc.join(3)
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+        self.events.put(None)
+
+
+# ---------------------------------------------------------------------------
+# 頁面：index.html → 獨立版，再注入電腦版的轉接層
+# ---------------------------------------------------------------------------
+ADAPTER = r"""<script>
+// 電腦版轉接層：EFLocalWorker 介面和 Web Worker 一樣（postMessage / onmessage / terminate），
+// 計算交給本機 Python；EF_STORE 讓擬合紀錄存到本機檔案
+window.EF_LOCAL = true;
+const EF_TOKEN = '__TOKEN__';
+const efPost = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-EF-Token': EF_TOKEN}, body: JSON.stringify(body)});
+function efB64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+window.EFLocalWorker = class {
+  constructor() {
+    this.onmessage = null; this.alive = true; this.queue = [];
+    this.ready = efPost('/api/start', {}).then(r => r.json()).then(({gen}) => {
+      this.gen = gen;
+      this.es = new EventSource(`/api/events?gen=${gen}&token=${EF_TOKEN}`);
+      this.es.onmessage = (ev) => { if (this.alive && this.onmessage) this.onmessage({data: JSON.parse(ev.data)}); };
+      this.es.addEventListener('end', () => this.es.close());
+    });
+  }
+  postMessage(m) {
+    if (m.cmd === 'upload') m = {id: m.id, cmd: 'upload', args: {name: m.args.name, b64: efB64(m.args.bytes)}};
+    this.ready.then(() => efPost('/api/msg', {gen: this.gen, msg: m}));
+  }
+  terminate() { this.alive = false; if (this.es) this.es.close(); this.ready.then(() => efPost('/api/stop', {gen: this.gen})); }
+};
+window.EF_STORE = (() => {
+  const x = new XMLHttpRequest(); x.open('GET', '/api/db?token=' + EF_TOKEN, false); x.send();
+  const r = JSON.parse(x.responseText); let cache = r.db;
+  return {path: r.path, read: () => JSON.parse(JSON.stringify(cache)),
+          write: (o) => { cache = JSON.parse(JSON.stringify(o)); efPost('/api/db', o); }};
+})();
+</script>
+"""
+
+
+def build_page(token: str) -> str:
+    sys.path.insert(0, str(HERE))
+    from make_standalone import transform
+    html = (HERE / 'index.html').read_text(encoding='utf-8')
+    demo = (HERE / 'demo_R.dat').read_text(encoding='utf-8').strip()
+    demo_t = (HERE / 'demo_T.dat').read_text(encoding='utf-8').strip()
+    html = transform(html.replace('__DEMO_T__', demo_t).replace('__DEMO__', demo))
+    i = html.index('<script>', html.index('plotly'))
+    return html[:i] + ADAPTER.replace('__TOKEN__', token) + html[i:]
+
+
+# ---------------------------------------------------------------------------
+# HTTP 伺服器（只聽 127.0.0.1）
+# ---------------------------------------------------------------------------
+class App:
+    def __init__(self, data_dir: Path):
+        self.token = secrets.token_urlsafe(24)
+        self.page = build_page(self.token).encode('utf-8')
+        self.db_path = data_dir / 'records.json'
+        self.backends: dict[int, Backend] = {}
+        self.gen = 0
+        self.lock = threading.Lock()
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+    def start(self) -> int:
+        with self.lock:
+            for b in self.backends.values():
+                b.stop()
+            self.backends.clear()
+            self.gen += 1
+            self.backends[self.gen] = Backend(self.gen)
+            return self.gen
+
+    def read_db(self):
+        try:
+            o = json.loads(self.db_path.read_text(encoding='utf-8'))
+            if isinstance(o, dict) and isinstance(o.get('fits'), dict) and isinstance(o.get('presets'), dict):
+                return o
+        except (OSError, ValueError):
+            pass
+        return {'fits': {}, 'presets': {}}
+
+    def write_db(self, o):
+        if not (isinstance(o, dict) and isinstance(o.get('fits'), dict) and isinstance(o.get('presets'), dict)):
+            raise ValueError('格式不對')
+        tmp = self.db_path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(o, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(tmp, self.db_path)
+
+
+def make_handler(app: App, port: int):
+    hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *a):
+            pass
+
+        def _ok_host(self):
+            if self.headers.get('Host') not in hosts:
+                self.send_error(403)
+                return False
+            return True
+
+        def _ok_token(self, q=None):
+            t = self.headers.get('X-EF-Token') or (q or {}).get('token')
+            if not t or not secrets.compare_digest(t, app.token):
+                self.send_error(403)
+                return False
+            return True
+
+        def _send(self, code, body: bytes, ctype='application/json; charset=utf-8'):
+            self.send_response(code)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, obj, code=200):
+            self._send(code, json.dumps(obj, ensure_ascii=False).encode('utf-8'))
+
+        def _query(self):
+            from urllib.parse import parse_qs, urlsplit
+            u = urlsplit(self.path)
+            return u.path, {k: v[0] for k, v in parse_qs(u.query).items()}
+
+        def do_GET(self):
+            if not self._ok_host():
+                return
+            path, q = self._query()
+            if path in ('/', '/index.html'):
+                return self._send(200, app.page, 'text/html; charset=utf-8')
+            if not self._ok_token(q):
+                return
+            if path == '/api/db':
+                return self._json({'db': app.read_db(), 'path': str(app.db_path)})
+            if path == '/api/events':
+                b = app.backends.get(int(q.get('gen', -1)))
+                if not b:
+                    return self.send_error(404)
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    while True:
+                        try:
+                            m = b.events.get(timeout=15)
+                        except queue.Empty:
+                            self.wfile.write(b': keep-alive\n\n')
+                            self.wfile.flush()
+                            continue
+                        if m is None:
+                            self.wfile.write(b'event: end\ndata: {}\n\n')
+                            self.wfile.flush()
+                            return
+                        self.wfile.write(b'data: ' + json.dumps(m, ensure_ascii=False).encode('utf-8') + b'\n\n')
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+            self.send_error(404)
+
+        def do_POST(self):
+            if not (self._ok_host() and self._ok_token()):
+                return
+            path, _ = self._query()
+            n = int(self.headers.get('Content-Length') or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b'{}')
+            except ValueError:
+                return self._json({'error': 'bad json'}, 400)
+            if path == '/api/start':
+                return self._json({'gen': app.start()})
+            if path == '/api/msg':
+                b = app.backends.get(body.get('gen'))
+                if not b or not b.proc.is_alive():
+                    return self._json({'error': '計算程序已停止'}, 409)
+                b.send(body['msg'])
+                return self._json({'ok': True})
+            if path == '/api/stop':
+                b = app.backends.pop(body.get('gen'), None)
+                if b:
+                    b.stop()
+                return self._json({'ok': True})
+            if path == '/api/db':
+                try:
+                    app.write_db(body)
+                except (OSError, ValueError) as e:
+                    return self._json({'error': str(e)}, 400)
+                return self._json({'ok': True})
+            self.send_error(404)
+
+    return H
+
+
+def open_browser(url: str):
+    """Windows / macOS / Linux 用 webbrowser；WSL 交給 Windows 開預設瀏覽器"""
+    try:
+        is_wsl = 'microsoft' in Path('/proc/version').read_text().lower()
+    except OSError:
+        is_wsl = False
+    if is_wsl:
+        for cmd in (['wslview', url], ['cmd.exe', '/c', 'start', '', url], ['explorer.exe', url]):
+            if shutil.which(cmd[0]):
+                try:
+                    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return
+                except OSError:
+                    continue
+    webbrowser.open(url)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='ellipsofit 電腦版')
+    ap.add_argument('--port', type=int, default=8765)
+    ap.add_argument('--no-browser', action='store_true')
+    ap.add_argument('--data-dir', default=str(Path.home() / '.ellipsofit'))
+    a = ap.parse_args(argv)
+    app = App(Path(a.data_dir))
+    srv = None
+    for port in range(a.port, a.port + 20):
+        try:
+            srv = ThreadingHTTPServer(('127.0.0.1', port), make_handler(app, port))
+            break
+        except OSError:
+            continue
+    if srv is None:
+        sys.exit(f'找不到可用的 port（{a.port}–{a.port + 19}）')
+    srv.daemon_threads = True
+    url = f'http://127.0.0.1:{port}/'
+    print(f'ellipsofit 電腦版：{url}\n擬合紀錄存在 {app.db_path}\n按 Ctrl+C 結束')
+    if not a.no_browser:
+        threading.Timer(0.5, open_browser, args=(url,)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for b in list(app.backends.values()):
+            b.stop()
+        srv.server_close()
+
+
+if __name__ == '__main__':
+    mp.freeze_support()
+    main()

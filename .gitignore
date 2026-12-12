@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Virtualenv
+venv/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# 結果輸出（不進版本控制）
+results/
+*.log
+/tmp/
+
+# Streamlit
+.streamlit/
+
+# 個人 config（保留 example）
+config.yaml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backups / archives
+*.zip
+
+# Claude Code workspace
+.claude/
+
+# 真實實驗資料 / WVASE 原始檔（不公開，使用者自己留本地）
+data/NbTiN/
+data/substrate/
+data/private/
+*.env
+*.mat
+# 私人 repo 的 WVASE .mat（公開 repo 沒有 private/）
+!private/data/substrate/*.mat
+COMMIT_MSG
+
+# 第三方 PDF 文件 / 拆分檔 / 索引（版權問題，不上 GitHub，本機留存）
+docs/references/
+
+# 但保留 example 與測試資料
+!config.example.yaml
+!data/
+webapp/dist/
+

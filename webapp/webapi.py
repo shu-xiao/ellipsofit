@@ -1,0 +1,493 @@
+"""
+瀏覽器版（Pyodide）用的薄介面：JSON 進、JSON 出。
+
+所有函式接受 / 回傳可 JSON 化的 dict，讓 worker.js 直接轉給頁面。
+計算核心完全沿用 ellipsometry.core，不另寫一套。
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+import time
+
+import numpy as np
+
+from ellipsometry.core.dispersion import MaterialLibrary, create_dispersion
+from ellipsometry.core.fitter import Fitter
+from ellipsometry.core.io import (EllipsometryData, read_reflection, read_transmission)
+
+_DATA = {}          # 'R' / 'T' → 已讀入的資料物件
+
+
+def _clean(x):
+    """numpy → list，NaN/inf → None（JSON 安全）"""
+    if isinstance(x, np.ndarray):
+        return _clean(x.tolist())
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    if isinstance(x, dict):
+        return {str(k): _clean(v) for k, v in x.items()}
+    if isinstance(x, (np.floating, float)):
+        v = float(x)
+        return v if math.isfinite(v) else None
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, np.bool_):
+        return bool(x)
+    return x
+
+
+def materials() -> str:
+    return json.dumps(MaterialLibrary.list_available())
+
+
+def register_material(name: str, path: str) -> str:
+    """使用者上傳的 .mat / .csv 材料檔 → 加進材料庫快取"""
+    if path.lower().endswith('.mat'):
+        from ellipsometry.core.wvase_mat import read_wvase_mat
+        model = read_wvase_mat(path)
+    else:
+        from ellipsometry.core.dispersion import Pointwise
+        model = Pointwise.from_csv(path, method='pchip', name=name)
+    for method in ('pchip', 'linear', 'cubic'):
+        MaterialLibrary._cache[(name, method)] = model
+    MaterialLibrary._user = getattr(MaterialLibrary, '_user', set()) | {name}
+    return json.dumps({'name': name})
+
+
+def _patch_list_available():
+    orig = MaterialLibrary.list_available.__func__
+
+    @classmethod
+    def list_available(cls):
+        return sorted(set(orig(cls)) | getattr(cls, '_user', set()))
+    MaterialLibrary.list_available = list_available
+
+
+_patch_list_available()
+
+
+def _data_json(d: EllipsometryData):
+    return {'wavelength': d.wavelength, 'angles': d.angles, 'psi': d.psi, 'delta': d.delta,
+            'depol': d.depol}
+
+
+def load_reflection(path: str) -> str:
+    d = read_reflection(path)
+    _DATA['R'] = d
+    _RAW.pop('R', None)
+    return json.dumps(_clean(_data_json(d)))
+
+
+def load_transmission(path: str) -> str:
+    t = read_transmission(path)
+    _DATA['T'] = t
+    _RAW.pop('T', None)
+    return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T}))
+
+
+def clear_transmission() -> str:
+    _DATA.pop('T', None)
+    _RAW.pop('T', None)
+    return '{}'
+
+
+def _prepare(cfg):
+    d = _DATA.get('R')
+    if d is None:
+        raise ValueError('請先上傳反射資料（Ψ/Δ）')
+    return _prepare_pair(d, _DATA.get('T') if cfg.get('use_T') else None, cfg)
+
+
+def _prepare_pair(d, T, cfg):
+    rng = cfg.get('wavelength_range')
+    if rng:
+        d = d.crop_wavelength(*rng)
+        if T is not None:
+            T = T.crop_wavelength(*rng)
+    if T is not None and (len(T.wavelength) != len(d.wavelength)
+                          or not np.allclose(T.wavelength, d.wavelength)):
+        # 內插到反射波長
+        from ellipsometry.core.io import TransmissionData
+        T = TransmissionData(wavelength=d.wavelength,
+                             T=np.interp(d.wavelength, T.wavelength, T.T), angle=T.angle,
+                             sigma_T=(np.interp(d.wavelength, T.wavelength, T.sigma_T)
+                                      if T.sigma_T is not None else None))
+    sel = cfg.get('angles')
+    if sel:
+        idx = [i for i, a in enumerate(d.angles) if any(abs(a - s) < 1e-6 for s in sel)]
+        if idx:
+            d = EllipsometryData(
+                wavelength=d.wavelength, angles=[d.angles[i] for i in idx],
+                psi=d.psi[:, idx], delta=d.delta[:, idx],
+                sigma_psi=d.sigma_psi[:, idx] if d.sigma_psi is not None else None,
+                sigma_delta=d.sigma_delta[:, idx] if d.sigma_delta is not None else None,
+                source=d.source,
+                depol=d.depol[:, idx] if d.depol is not None else None,
+                sigma_depol=d.sigma_depol[:, idx] if d.sigma_depol is not None else None)
+    return d, T
+
+
+def _nk_of_layers(layers, wl):
+    out = []
+    for i, L in enumerate(layers):
+        try:
+            nc = L.material.n_complex(wl)
+        except Exception:
+            continue
+        out.append({'index': i, 'name': L.name, 'n': np.real(nc), 'k': np.imag(nc),
+                    'thickness': L.thickness_nm if np.isfinite(L.thickness_nm) else None})
+    return out
+
+
+def simulate(cfg_json: str) -> str:
+    """不擬合，只用目前參數算模型曲線（Generate 的預覽）"""
+    cfg = json.loads(cfg_json)
+    d, T = _prepare(cfg)
+    f = Fitter(cfg['model'], d, T)
+    layers, res = f._forward(f.params, compute_T=T is not None)
+    names = f._vary_names(f.params)
+    mse = f._compute_wvase_mse(res.psi, res.delta, res.T, len(names), res.depol)
+    return json.dumps(_clean({
+        'wavelength': d.wavelength, 'angles': d.angles,
+        'psi_meas': d.psi, 'delta_meas': d.delta, 'psi_fit': res.psi, 'delta_fit': res.delta,
+        'T_meas': T.T if T is not None else None, 'T_fit': res.T if T is not None else None,
+        'mse': mse, 'nk': _nk_of_layers(layers, d.wavelength),
+        'params': {n: p.value for n, p in f.params.items()},
+        'vary': names}))
+
+
+def _auto_thickness(cfg, d, T, say=None):
+    """起始厚度填 0 或空白的膜（環境與基板以外）：先粗掃厚度（1–2000 nm，對數 15 點，
+    其他參數每點少量迭代），挑 MSE 最低的當起點。回傳 [(層, 厚度)]"""
+    from ellipsometry.core.advanced import thickness_scan
+    layers = cfg['model']['layers']
+    done = []
+    for i in range(1, len(layers) - 1):
+        L = layers[i]
+        t = L.get('thickness')
+        if isinstance(t, str) and t.strip().lower() == 'infinite':
+            continue
+        try:
+            tv = float(t) if t not in (None, '') else 0.0
+        except (TypeError, ValueError):
+            continue
+        if tv > 0:
+            continue
+        L['thickness'] = 10.0
+        # 粗掃一律用 WVASE LM（厚度固定、每點 8 次迭代），結果與使用者選的引擎無關
+        scan_model = copy.deepcopy(cfg['model'])
+        scan_model.setdefault('fit', {})['engine'] = 'wvase'
+        scan_model['fit'].pop('global', None)
+        out = thickness_scan(scan_model, d, T, i, 1.0, 2000.0, n=15, log=True, max_iter=8,
+                             progress=say, refine=0)
+        L['thickness'] = out['best']
+        L['fit_thickness'] = True
+        # 掃描在最佳厚度時已把這層的其他參數（ε1 offset、振盪器…）擬過一輪，一起當起點
+        best = min(out['minima'], key=lambda m: m['mse']) if out.get('minima') else None
+        start = {k: v for k, v in (best['params'] if best else {}).items()
+                 if k.startswith(f'L{i}__') and k != f'L{i}__thickness'}
+        done.append((i, out['best'], start))
+    return done
+
+
+def fit(cfg_json: str, progress=None) -> str:
+    cfg = json.loads(cfg_json)
+    d, T = _prepare(cfg)
+    auto = _auto_thickness(cfg, d, T, (lambda m: progress(json.dumps({'msg': m, 'calls': 0, 'elapsed': 0})))
+                           if progress is not None else None)
+    f = Fitter(cfg['model'], d, T)
+    for _, _, start in auto:
+        for k, v in start.items():
+            if k in f.params and f.params[k].vary and not f.params[k].expr:
+                p = f.params[k]
+                # 掃描結果可能正好在界上（例如振幅 0）；起點放在界上 lmfit 會動不了，往內移一點
+                eps = 1e-4 * (p.max - p.min) if np.isfinite(p.max - p.min) else 0.0
+                p.value = float(min(max(v, p.min + eps), p.max - eps))
+    t0 = time.time()
+    count = [0]
+
+    def tick():
+        count[0] += 1
+        if progress is not None and count[0] % 5 == 1:
+            progress(json.dumps({'calls': count[0], 'elapsed': time.time() - t0}))
+        return False
+
+    r = f.fit(verbose=False, abort_check=tick)
+    corr = r.correlation
+    return json.dumps(_clean({
+        'success': r.success, 'message': r.message, 'stop_reason': r.stop_reason,
+        'engine': r.engine, 'mse': r.mse, 'mse0': r.mse0, 'mse_start': r.mse_start,
+        'n_iter': r.n_iter,
+        'n_param': r.n_param, 'elapsed': time.time() - t0,
+        'params': r.params, 'fom90': r.params_fom90 or {},
+        'stderr': r.params_stderr, 'vary': f._vary_names(f.params),
+        'correlation': corr, 'corr_names': r.corr_names,
+        'global_results': [[m, p] for m, p in (r.global_results or [])][:10],
+        'wavelength': r.wavelength, 'angles': r.angles,
+        'psi_meas': r.psi_meas, 'delta_meas': r.delta_meas,
+        'psi_fit': r.psi_fit, 'delta_fit': r.delta_fit,
+        'T_meas': r.T_meas, 'T_fit': r.T_fit,
+        'nk': _nk_of_layers(r.layers, r.wavelength),
+        'auto_thickness': [{'layer': i, 'start': t} for i, t, _ in auto]}))
+
+
+def material_nk(spec_json: str, wl_json: str) -> str:
+    """單一材料 / 色散模型的 n,k（給材料預覽用）"""
+    spec = json.loads(spec_json)
+    wl = np.asarray(json.loads(wl_json), dtype=float)
+    m = create_dispersion(spec)
+    nc = m.n_complex(wl)
+    return json.dumps(_clean({'n': np.real(nc), 'k': np.imag(nc)}))
+
+
+def material_eps(spec_json: str, e_json: str) -> str:
+    """材料在能量格點上的 ε1、ε2；GenOsc 另外回傳每個振盪器單獨的 ε2（拖曳把手用）"""
+    spec = json.loads(spec_json)
+    E = np.asarray(json.loads(e_json), dtype=float)
+    wl = 1239.84193 / E
+    m = create_dispersion(spec)
+    eps = m.n_complex(wl) ** 2
+    parts = []
+    if isinstance(spec, dict) and spec.get('model') == 'gen_osc':
+        for o in spec.get('oscillators', []):
+            one = {'model': 'gen_osc', 'layer': {'e1_offset': 0.0, 'egap': 0.0, 'poles': {}},
+                   'oscillators': [o]}
+            try:
+                parts.append(np.imag(create_dispersion(one).n_complex(wl) ** 2))
+            except Exception:
+                parts.append(None)
+    return json.dumps(_clean({'E': E, 'e1': np.real(eps), 'e2': np.imag(eps), 'parts': parts}))
+
+
+def staged(cfg_json: str, opts_json: str, progress=None) -> str:
+    """Auto fit 模式 B：照 WVASE 流程逐步建模（見 ellipsometry.core.autofit）"""
+    from ellipsometry.core.autofit import staged_autofit
+    cfg = json.loads(cfg_json)
+    opts = json.loads(opts_json)
+    d, T = _prepare(cfg)
+    t0 = time.time()
+
+    def say(msg):
+        if progress is not None:
+            progress(json.dumps({'msg': msg, 'elapsed': time.time() - t0}))
+
+    out = staged_autofit(cfg['model'], d, T, film_index=int(opts.get('film', 1)),
+                         kind=opts.get('kind', 'drude_lorentz'), progress=say,
+                         n_lorentz=int(opts.get('n_lorentz', 2)))
+    out['elapsed'] = time.time() - t0
+    return json.dumps(_clean(out))
+
+
+
+def quick(cfg_json: str, opts_json: str, progress=None) -> str:
+    """Quick auto fit：基板 + 材料類別 + 大約厚度（見 ellipsometry.core.autofit.quick_autofit）"""
+    from ellipsometry.core.autofit import quick_autofit
+    cfg = json.loads(cfg_json)
+    opts = json.loads(opts_json)
+    d, T = _prepare(cfg)
+    t0 = time.time()
+
+    def say(msg):
+        if progress is not None:
+            progress(json.dumps({'msg': msg, 'elapsed': time.time() - t0}))
+
+    def opt_num(k):
+        v = opts.get(k)
+        return float(v) if v not in (None, '') else None
+
+    out = quick_autofit(cfg['model'], d, T, film_index=int(opts.get('film', 1)),
+                        material=opts.get('material', 'metal'),
+                        thickness_guess=opt_num('thickness'), egap=opt_num('egap'),
+                        library_material=opts.get('library') or None,
+                        variants=bool(opts.get('variants', True)), progress=say)
+    return json.dumps(_clean(out))
+
+
+# ---------------------------------------------------------------------------
+# 多樣品擬合
+# ---------------------------------------------------------------------------
+
+_SAMPLES = {}       # 名稱 → {'R': EllipsometryData, 'T': TransmissionData 或 None}
+
+
+def load_sample(name: str, path: str, kind: str = 'R') -> str:
+    s = _SAMPLES.setdefault(name, {'R': None, 'T': None})
+    if kind == 'T':
+        s['T'] = read_transmission(path)
+        return json.dumps({'name': name, 'n': int(len(s['T'].wavelength))})
+    s['R'] = read_reflection(path)
+    d = s['R']
+    return json.dumps(_clean({'name': name, 'angles': d.angles,
+                              'range': [float(d.wavelength.min()), float(d.wavelength.max())],
+                              'n': int(len(d.wavelength))}))
+
+
+def remove_sample(name: str) -> str:
+    _SAMPLES.pop(name, None)
+    return '{}'
+
+
+_INDEPENDENT = re.compile(r'^(L\d+__thickness|MO__angle_offset|MO__thickness_nonuniformity)$')
+
+
+def multi_fit(cfg_json: str, progress=None) -> str:
+    """多個樣品一起擬合：光學常數共用，膜厚與 AOI 偏移每個樣品各自獨立
+
+    cfg: 與 fit 相同，另加 main_name 與 samples: [{name, thk: {層 index: 起始厚度}}]
+    """
+    from ellipsometry.core.multifit import MultiFitter
+    cfg = json.loads(cfg_json)
+    d0, T0 = _prepare(cfg)
+    samples = [{'name': cfg.get('main_name') or '樣品 1', 'config': cfg['model'],
+                'data': d0, 'T_data': T0}]
+    for s in cfg.get('samples', []):
+        st = _SAMPLES.get(s['name'])
+        if st is None or st['R'] is None:
+            raise ValueError(f'樣品 {s["name"]} 還沒有反射資料')
+        d, T = _prepare_pair(st['R'], st['T'] if cfg.get('use_T') else None, cfg)
+        c = copy.deepcopy(cfg['model'])
+        for i, v in (s.get('thk') or {}).items():
+            if v is not None and str(v) != '':
+                c['layers'][int(i)]['thickness'] = float(v)
+        samples.append({'name': s['name'], 'config': c, 'data': d, 'T_data': T})
+    if len(samples) < 2:
+        raise ValueError('至少要再加一個樣品')
+    base = Fitter(cfg['model'], d0, T0)
+    shared = [n for n, p in base.params.items() if p.vary and not p.expr
+              and not _INDEPENDENT.match(n)]
+    couplings = [{'param': f'S{k}__{n}', 'to': f'S0__{n}'}
+                 for k in range(1, len(samples)) for n in shared]
+    mf = MultiFitter(samples, couplings)
+    t0 = time.time()
+    count = [0]
+
+    def tick():
+        count[0] += 1
+        if progress is not None and count[0] % 5 == 1:
+            progress(json.dumps({'calls': count[0], 'elapsed': time.time() - t0}))
+        return False
+
+    r = mf.fit(verbose=False, abort_check=tick)
+    out = {'multi': True, 'success': r.success, 'message': r.message,
+           'stop_reason': r.stop_reason, 'engine': r.engine, 'mse': r.mse, 'mse0': r.mse0,
+           'mse_start': r.mse_start, 'n_iter': r.n_iter, 'n_param': r.n_param, 'elapsed': time.time() - t0,
+           'params': r.params, 'fom90': r.params_fom90 or {},
+           'vary': mf._vary_names(mf.params), 'correlation': r.correlation,
+           'corr_names': r.corr_names, 'global_results': [], 'shared': shared,
+           'sample_names': r.sample_names, 'samples': []}
+    for k, sr in enumerate(r.samples):
+        out['samples'].append({
+            'name': r.sample_names[k], 'mse': sr.mse, 'params': sr.params,
+            'fom90': sr.params_fom90 or {},
+            'wavelength': sr.wavelength, 'angles': sr.angles,
+            'psi_meas': sr.psi_meas, 'delta_meas': sr.delta_meas,
+            'psi_fit': sr.psi_fit, 'delta_fit': sr.delta_fit,
+            'T_meas': sr.T_meas, 'T_fit': sr.T_fit,
+            'nk': _nk_of_layers(sr.layers, sr.wavelength)})
+    return json.dumps(_clean(out))
+
+
+# ---------------------------------------------------------------------------
+# Generate Data
+# ---------------------------------------------------------------------------
+
+def generate(cfg_json: str, opts_json: str) -> str:
+    """用目前模型產生模擬資料，回傳 WVASE 格式文字（R）與兩欄文字（T）"""
+    import os
+    import tempfile
+    from ellipsometry.core.generate import generate_data
+    from ellipsometry.core.io import write_transmission, write_wvase_data
+    cfg = json.loads(cfg_json)
+    o = json.loads(opts_json)
+    w0, w1, dw = float(o['wmin']), float(o['wmax']), float(o['step'])
+    if not (dw > 0 and w1 > w0):
+        raise ValueError('波長範圍或間隔不對')
+    wl = np.arange(w0, w1 + dw / 2, dw)
+    if wl.size > 5000:
+        raise ValueError('波長點太多（上限 5000），請加大間隔')
+    angles = [float(a) for a in o['angles']]
+    if not angles:
+        raise ValueError('至少要一個入射角')
+    inc_T = bool(o.get('include_T'))
+    d, T = generate_data(cfg['model'], wl, angles,
+                         noise_psi=float(o.get('noise_psi') or 0),
+                         noise_delta=float(o.get('noise_delta') or 0),
+                         noise_T=float(o.get('noise_T') or 0), include_T=inc_T,
+                         seed=o.get('seed'))
+    tmp = tempfile.mkdtemp()
+    pr, pt = os.path.join(tmp, 'gen_r.dat'), os.path.join(tmp, 'gen_t.dat')
+    write_wvase_data(pr, d, comment='ellipsofit Generate Data')
+    out = {'R_text': open(pr, encoding='utf-8').read(), 'T_text': None,
+           'n_wl': int(wl.size), 'angles': angles}
+    if T is not None:
+        write_transmission(pt, T, comment='ellipsofit Generate Data')
+        out['T_text'] = open(pt, encoding='utf-8').read()
+    return json.dumps(out)
+
+
+# ---------------------------------------------------------------------------
+# 進階分析（ellipsometry.core.advanced）
+# ---------------------------------------------------------------------------
+
+_RAW = {}           # Hampel 過濾前的原始資料，讓使用者能復原
+
+
+def advanced(kind: str, cfg_json: str, opts_json: str, progress=None) -> str:
+    """kind = profile / pbp_kk / thk_scan / hampel / hampel_undo"""
+    from ellipsometry.core import advanced as adv
+    cfg = json.loads(cfg_json) if cfg_json else {}
+    opts = json.loads(opts_json) if opts_json else {}
+    t0 = time.time()
+
+    def say(msg):
+        if progress is not None:
+            progress(json.dumps({'msg': msg, 'elapsed': time.time() - t0}))
+
+    if kind == 'hampel':
+        d = _RAW['R'] if 'R' in _RAW else _DATA.get('R')
+        if d is None:
+            raise ValueError('請先上傳反射資料（Ψ/Δ）')
+        w, s = int(opts.get('window', 11)), float(opts.get('nsig', 4.0))
+        bad = adv.hampel_reflection(d, w, s)
+        out = {'wavelength': d.wavelength, 'bad': bad, 'n_bad': int(bad.sum()),
+               'bad_wavelengths': d.wavelength[bad]}
+        Td = _RAW['T'] if 'T' in _RAW else _DATA.get('T')
+        if Td is not None:
+            o = np.argsort(Td.wavelength)
+            sT = Td.sigma_T[o] if Td.sigma_T is not None else 0.001   # 沒有 σ 時當 0.1%（推論）
+            bt = adv.hampel_mask(Td.T[o], w, s, sT)
+            badT = np.zeros(Td.T.size, bool)
+            badT[np.argsort(Td.wavelength)] = bt
+            out.update(T_bad=badT, n_bad_T=int(badT.sum()), T_bad_wavelengths=Td.wavelength[badT])
+        if opts.get('apply'):
+            _RAW.setdefault('R', d)
+            _DATA['R'] = adv.drop_wavelengths(d, bad)
+            if Td is not None:
+                _RAW.setdefault('T', Td)
+                _DATA['T'] = adv.drop_transmission(Td, out['T_bad'])
+            out['data'] = _data_json(_DATA['R'])
+        return json.dumps(_clean(out))
+    if kind == 'hampel_undo':
+        for k in ('R', 'T'):
+            if k in _RAW:
+                _DATA[k] = _RAW.pop(k)
+        return json.dumps(_clean({'data': _data_json(_DATA['R']) if 'R' in _DATA else None}))
+
+    d, T = _prepare(cfg)
+    if kind == 'profile':
+        out = adv.profile_likelihood(cfg['model'], d, T, opts['param'], n=int(opts.get('n', 11)),
+                                     base_params=opts.get('base') or None, progress=say,
+                                     fom90=opts.get('fom'))
+    elif kind == 'pbp_kk':
+        out = adv.pbp_with_kk(cfg['model'], d, int(opts['layer']), progress=say)
+    elif kind == 'thk_scan':
+        out = adv.thickness_scan(cfg['model'], d, T, int(opts['layer']), float(opts['lo']),
+                                 float(opts['hi']), n=int(opts.get('n', 25)),
+                                 log=bool(opts.get('log')), progress=say)
+    else:
+        raise ValueError(f'未知的進階分析：{kind}')
+    out['elapsed'] = time.time() - t0
+    return json.dumps(_clean(out))

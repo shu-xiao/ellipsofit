@@ -1,0 +1,593 @@
+"""
+TMM (Transfer Matrix Method) 計算模組
+
+封裝 tmm 套件，將色散模型 (DispersionModel) 組成的層堆疊轉換為：
+    - 反射：Ψ(λ, AOI), Δ(λ, AOI)
+    - 穿透：T(λ) at AOI=0
+    - 偽介電函數 <ε>(λ, AOI)（用於探索/快速看圖）
+    - 點對點 nk 反演（給 fit e2_only 模式用）
+
+對應 WVASE 「Substrate Backside Correction = ON」行為：
+    薄膜層 coherent=True → 干涉
+    基板層 coherent=False + 有限厚度 → 強度疊加（無 fringes）
+    自動在最後加 air exit 處理穿透
+
+Usage:
+    layers = [
+        Layer('ambient', MaterialLibrary.get('air'),   np.inf, coherent=False),
+        Layer('film',    drude_lorentz_model,           50.0,   coherent=True),
+        Layer('subst',   MaterialLibrary.get('Si'),     1e6,    coherent=False),
+    ]
+    res = calculate(layers, wl_nm, [65, 70, 75])
+    print(res.psi.shape)   # (Nw, 3)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Optional
+
+import numpy as np
+import tmm
+
+from .dispersion import DispersionModel
+from .units import nm_to_eV
+from .tmm_vec import (ellips_vec, coh_tmm_vec,
+                      incoherent_substrate_vec, coherent_full_vec, stokes_to_ellips)
+
+
+# =============================================================================
+# 資料容器
+# =============================================================================
+
+@dataclass
+class Layer:
+    """單層膜定義
+
+    Attributes
+    ----------
+    name : str
+        識別名稱（log 用）
+    material : DispersionModel
+        色散模型（可呼叫 .n_complex(wl)）
+    thickness_nm : float
+        厚度 (nm)。np.inf 表示半無限（最後一層基板用）
+    coherent : bool
+        True=相干（薄膜應 True），False=非相干（厚基板應 False）
+    """
+    name: str
+    material: DispersionModel
+    thickness_nm: float
+    coherent: bool = True
+
+
+@dataclass
+class TMMResult:
+    """計算結果"""
+    wavelength: np.ndarray             # (Nw,) nm
+    angles: list                       # [AOI 度]
+    psi: np.ndarray                    # (Nw, Nangle) 度
+    delta: np.ndarray                  # (Nw, Nangle) 度
+    T: Optional[np.ndarray] = None     # (Nw,) 穿透率 (0-1) at AOI=0
+    R_unp: Optional[np.ndarray] = None # (Nw, Nangle) 非偏振反射強度
+    layers: list = field(default_factory=list)   # 紀錄用
+    depol: Optional[np.ndarray] = None # (Nw, Nangle) 去偏振 1-DOP（背面光束 / 非理想效應造成）
+    # 強度量（Mueller 相加用）：Σ|rp|²、Σ|rs|²、Σ rp·rs*，(Nw, Nangle)
+    S_pp: Optional[np.ndarray] = None
+    S_ss: Optional[np.ndarray] = None
+    S_ps: Optional[np.ndarray] = None
+
+
+# 背面修正預設（WVASE Model|Options）：
+#   n_reflections — 收進偵測器的背面反射光束數（可為分數；0 = WVASE 預設 'E' 資料型別，
+#                   inf = 全部，≥3 實務上等同 inf）
+#   first_reflection — 主光束（前表面反射）收集比例，WVASE 參數 1stRefl（0–1）
+DEFAULT_BACKSIDE = {'n_reflections': 0.0, 'first_reflection': 1.0}
+
+# 非理想效應（WVASE Model|Options，Vol2 p.7-79～7-83），預設全關
+#   thickness_nonuniformity — ThkUni，%：所有膜層厚度在 ±% 內取樣（基板不變）
+#   bandwidth               — BndWdth，nm：波長在中心 ±bandwidth/2 內取樣（全寬，推論）
+#   angle_spread            — AngSprd，度：AOI 在 ±angle_spread/2 內取樣（全寬，推論）
+#   n_points                — 每種效應的取樣點數（奇數，手冊建議 5）
+#   profile                 — 'gaussian'（邊緣 = ±2σ，推論）/ 'uniform' / 'triangle'
+# 各取樣結構的 Mueller 矩陣（即 Spp、Sss、Sps 強度量）加權相加，產生去偏振。
+DEFAULT_NONIDEAL = {'thickness_nonuniformity': 0.0, 'bandwidth': 0.0, 'angle_spread': 0.0,
+                    'n_points': 5, 'profile': 'gaussian'}
+
+
+def convolution_profile(n_points: int, profile: str = 'gaussian'):
+    """回傳 (u, w)：u ∈ [-1, 1] 等距 n 點（邊緣 = 最大偏移），w 已正規化"""
+    n = int(n_points)
+    if n < 1:
+        raise ValueError('n_points 至少 1')
+    if n % 2 == 0:
+        n += 1                      # 手冊要求奇數
+    u = np.linspace(-1.0, 1.0, n) if n > 1 else np.zeros(1)
+    if profile == 'uniform':
+        w = np.ones(n)
+    elif profile == 'triangle':
+        w = (n + 1) / 2 - np.abs(np.arange(n) - (n - 1) / 2)
+    elif profile == 'gaussian':
+        w = np.exp(-0.5 * (2.0 * u) ** 2)
+    else:
+        raise ValueError(f'未知 convolution profile: {profile}')
+    return u, w / w.sum()
+
+
+def _nk_cached(material, wl, nk_cache):
+    """查 / 存固定材料的 nk。
+
+    只快取 material.cache_nk 為 True 的材料（Fitter 對不擬合的層設定），
+    並在 value 中保留 material 與 wl 的參考：避免物件被回收後 id 被重用而取到舊值。
+    """
+    if nk_cache is None or not getattr(material, 'cache_nk', False):
+        return material.n_complex(wl)
+    key = (id(material), id(wl))
+    hit = nk_cache.get(key)
+    if hit is not None and hit[0] is material and hit[1] is wl:
+        return hit[2]
+    nk = material.n_complex(wl)
+    nk_cache[key] = (material, wl, nk)
+    return nk
+
+
+# =============================================================================
+# 主計算函式
+# =============================================================================
+
+def calculate(layers: list[Layer],
+              wavelength_nm: np.ndarray,
+              aoi_deg_list: list[float],
+              compute_transmission: bool = True,
+              compute_R: bool = False,
+              nk_cache: Optional[dict] = None,
+              backside: Optional[dict] = None,
+              nonideal: Optional[dict] = None) -> TMMResult:
+    """正向計算 Ψ, Δ, T
+
+    Parameters
+    ----------
+    layers : list[Layer]
+        從入射側到基板（含 ambient 和基板）
+    wavelength_nm : array (Nw,)
+    aoi_deg_list : list[float]
+    compute_transmission : bool
+        True=計算 T (AOI=0)，需要基板有有限厚度
+    compute_R : bool
+        True=額外回傳非偏振反射強度
+    nk_cache : dict, optional
+        固定材料 nk 快取（只對 material.cache_nk=True 的材料生效）
+    backside : dict, optional
+        非相干有限厚基板的背面修正（WVASE Eb 資料型別）：
+        {'n_reflections': inf, 'first_reflection': 1.0}，見 DEFAULT_BACKSIDE
+    nonideal : dict, optional
+        厚度不均 / 頻寬 / 角度發散，見 DEFAULT_NONIDEAL（預設全關）
+
+    計算路徑（全部向量化於波長軸）：
+        - 基板半無限                       → 全相干
+        - 基板有限 + coherent，膜層全相干   → 全相干（含 exit）
+        - 基板有限 + incoherent，膜層全相干 → WVASE 背面修正（Vol4 eq. 9.3/9.4）
+        - 其他（中間有 incoherent 層）      → 舊版 tmm.inc_tmm 純量迴圈（Ψ, T）
+
+    Returns
+    -------
+    TMMResult
+    """
+    if len(layers) < 2:
+        raise ValueError(f'至少需要 ambient + 基板兩層，收到 {len(layers)} 層')
+
+    ni = dict(DEFAULT_NONIDEAL)
+    if nonideal:
+        ni.update({k: v for k, v in nonideal.items() if v is not None})
+    if any(float(ni[k]) != 0.0 for k in ('thickness_nonuniformity', 'bandwidth', 'angle_spread')):
+        return _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmission,
+                                   compute_R, nk_cache, backside, ni)
+
+    wl = np.asarray(wavelength_nm, dtype=float)
+    Nw = len(wl)
+    Nang = len(aoi_deg_list)
+    bs = dict(DEFAULT_BACKSIDE)
+    if backside:
+        bs.update({k: v for k, v in backside.items() if v is not None})
+    n_back = float(bs['n_reflections'])
+    first_frac = float(bs['first_reflection'])
+
+    # 先預計算所有層的複數折射率 (Nw,)
+    nk_table = [_nk_cached(ly.material, wl, nk_cache) for ly in layers]
+
+    substrate = layers[-1]
+    substrate_finite = np.isfinite(substrate.thickness_nm)
+    films = layers[1:-1]
+    films_coherent = all(ly.coherent for ly in films)
+
+    if films_coherent:
+        return _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
+                                     compute_transmission, compute_R,
+                                     n_back, first_frac)
+
+    # ---------- 以下為舊版 fallback（中間有 incoherent 層）----------
+
+    # 判斷基板是否為有限厚度（決定要不要加 air exit）
+    substrate = layers[-1]
+    substrate_finite = np.isfinite(substrate.thickness_nm)
+
+    # 建構反射用堆疊
+    # - 若基板有限：[ambient, films..., substrate, air_exit]
+    # - 若基板無限：[ambient, films..., substrate(inf)]
+    if substrate_finite:
+        d_R = [np.inf] + [ly.thickness_nm for ly in layers[1:]] + [np.inf]
+        c_R = ['i']    + [_coh_flag(ly) for ly in layers[1:]] + ['i']
+        n_arrays_R = nk_table + [np.ones_like(wl, dtype=complex)]  # air exit
+    else:
+        d_R = [np.inf] + [ly.thickness_nm for ly in layers[1:]]
+        c_R = ['i']    + [_coh_flag(ly) for ly in layers[1:]]
+        n_arrays_R = nk_table
+
+    aoi_rad = [np.deg2rad(a) for a in aoi_deg_list]
+
+    psi = np.zeros((Nw, Nang))
+    delta = np.zeros((Nw, Nang))
+    R_unp = np.zeros((Nw, Nang)) if compute_R else None
+    T = np.zeros(Nw) if compute_transmission else None
+
+    # 加速 A：預判堆疊類型
+    has_incoherent = any(c == 'i' for c in c_R[1:-1]) or \
+                     (substrate_finite and 'i' in c_R[-2:])
+
+    # ★ 向量化：對每個 AOI 一次處理所有波長（127× 加速 vs 純量 tmm）
+    for j, theta in enumerate(aoi_rad):
+        # ellips_vec 全波長同時算 → Ψ, Δ
+        r_ell = ellips_vec(n_arrays_R, d_R, theta, wl)
+        delta[:, j] = np.rad2deg(r_ell['Delta'])
+
+        if has_incoherent:
+            # 含 incoherent → 仍需 inc_tmm 算 Ψ 強度修正
+            # 此部分尚未向量化（複雜），用 scalar loop
+            for i, wlam in enumerate(wl):
+                n_list = [arr[i] for arr in n_arrays_R]
+                rs = tmm.inc_tmm('s', n_list, d_R, c_R, theta, wlam)
+                rp = tmm.inc_tmm('p', n_list, d_R, c_R, theta, wlam)
+                Rs, Rp = rs['R'], rp['R']
+                psi[i, j] = np.rad2deg(np.arctan(np.sqrt(max(Rp / max(Rs, 1e-30), 0))))
+                if compute_R:
+                    R_unp[i, j] = 0.5 * (Rs + Rp)
+        else:
+            # 全相干 → Ψ 直接用向量化 ellips 結果
+            psi[:, j] = np.rad2deg(r_ell['psi'])
+            if compute_R:
+                Rs_vec = np.abs(r_ell['r_s'])**2
+                Rp_vec = np.abs(r_ell['r_p'])**2
+                R_unp[:, j] = 0.5 * (Rs_vec + Rp_vec)
+
+    # 穿透：normal incidence (仍 scalar，掃過所有波長)
+    if compute_transmission and substrate_finite:
+        for i, wlam in enumerate(wl):
+            n_list = [arr[i] for arr in n_arrays_R]
+            inc = tmm.inc_tmm('s', n_list, d_R, c_R, 0.0, wlam)
+            T[i] = inc['T']
+
+    return TMMResult(
+        wavelength=wl, angles=list(aoi_deg_list),
+        psi=psi, delta=delta, T=T, R_unp=R_unp,
+        layers=layers,
+    )
+
+
+def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
+                          compute_transmission, compute_R, n_back, first_frac):
+    """膜層全相干時的向量化路徑（見 calculate docstring）"""
+    Nw, Nang = len(wl), len(aoi_deg_list)
+    substrate = layers[-1]
+    finite = np.isfinite(substrate.thickness_nm)
+    n_amb = nk_table[0]
+    films_n = nk_table[1:-1]
+    films_d = [ly.thickness_nm for ly in layers[1:-1]]
+    n_sub = nk_table[-1]
+    n_exit = np.ones_like(wl, dtype=complex)
+
+    def one_angle(theta, want_T):
+        if not finite:
+            return coherent_full_vec([n_amb] + films_n + [n_sub],
+                                     [np.inf] + films_d + [np.inf], theta, wl,
+                                     want_T=False)
+        if substrate.coherent:
+            return coherent_full_vec([n_amb] + films_n + [n_sub, n_exit],
+                                     [np.inf] + films_d + [substrate.thickness_nm, np.inf],
+                                     theta, wl, want_T=want_T)
+        return incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
+                                        substrate.thickness_nm, n_exit, theta, wl,
+                                        n_back=n_back, first_frac=first_frac,
+                                        want_T=want_T)
+
+    psi = np.zeros((Nw, Nang))
+    delta = np.zeros((Nw, Nang))
+    depol = np.zeros((Nw, Nang))
+    S_pp = np.zeros((Nw, Nang)); S_ss = np.zeros((Nw, Nang))
+    S_ps = np.zeros((Nw, Nang), dtype=complex)
+    R_unp = np.zeros((Nw, Nang)) if compute_R else None
+    for j, aoi in enumerate(aoi_deg_list):
+        o = one_angle(np.deg2rad(aoi), False)
+        psi[:, j] = np.rad2deg(o['psi'])
+        delta[:, j] = np.rad2deg(o['delta'])
+        depol[:, j] = o['depol']
+        S_pp[:, j] = o['Spp']; S_ss[:, j] = o['Sss']; S_ps[:, j] = o['Sps']
+        if compute_R:
+            R_unp[:, j] = 0.5 * (o['Spp'] + o['Sss'])
+
+    T = np.zeros(Nw) if compute_transmission else None
+    if compute_transmission and finite:
+        if substrate.coherent:
+            T = one_angle(0.0, True)['T']
+        else:
+            # 穿透：所有穿透光束都收（WVASE Et/pT 不受 Model|Options 光束數影響）
+            T = incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
+                                         substrate.thickness_nm, n_exit, 0.0, wl,
+                                         n_back=np.inf, want_T=True)['T']
+
+    return TMMResult(wavelength=wl, angles=list(aoi_deg_list),
+                     psi=psi, delta=delta, T=T, R_unp=R_unp,
+                     layers=layers, depol=depol, S_pp=S_pp, S_ss=S_ss, S_ps=S_ps)
+
+
+def _shifted_wl(wl, shift, nk_cache):
+    """位移後的波長陣列；放進 nk_cache 讓同一位移在每次迭代都是同一物件（nk 快取命中）"""
+    if shift == 0.0:
+        return wl
+    if nk_cache is None:
+        return wl + shift
+    key = ('shifted_wl', id(wl), float(shift))
+    hit = nk_cache.get(key)
+    if hit is not None and hit[0] is wl:
+        return hit[1]
+    arr = wl + shift
+    nk_cache[key] = (wl, arr)
+    return arr
+
+
+def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmission,
+                        compute_R, nk_cache, backside, ni):
+    """非理想效應：對厚度 / 波長 / AOI 取樣，Mueller（強度量）加權相加"""
+    wl = np.asarray(wavelength_nm, dtype=float)
+    u, w = convolution_profile(ni['n_points'], ni['profile'])
+    thk = float(ni['thickness_nonuniformity']) / 100.0
+    bw = float(ni['bandwidth'])
+    asp = float(ni['angle_spread'])
+    t_axis = [(1.0 + thk * uk, wk) for uk, wk in zip(u, w)] if thk else [(1.0, 1.0)]
+    b_axis = [(0.5 * bw * uk, wk) for uk, wk in zip(u, w)] if bw else [(0.0, 1.0)]
+    a_axis = [(0.5 * asp * uk, wk) for uk, wk in zip(u, w)] if asp else [(0.0, 1.0)]
+
+    Nw, Nang = len(wl), len(aoi_deg_list)
+    Spp = np.zeros((Nw, Nang)); Sss = np.zeros((Nw, Nang))
+    Sps = np.zeros((Nw, Nang), dtype=complex)
+    T = np.zeros(Nw) if compute_transmission else None
+    got_T = False
+    for scale, wt in t_axis:
+        lys = layers if scale == 1.0 else (
+            [layers[0]] + [replace(ly, thickness_nm=ly.thickness_nm * scale)
+                           for ly in layers[1:-1]] + [layers[-1]])
+        for shift, wb in b_axis:
+            wl_k = _shifted_wl(wl, shift, nk_cache)
+            for ia, (da, wa) in enumerate(a_axis):
+                want_T = compute_transmission and ia == 0
+                res = calculate(lys, wl_k, [a + da for a in aoi_deg_list],
+                                compute_transmission=want_T,
+                                compute_R=False, nk_cache=nk_cache, backside=backside)
+                if res.S_pp is None:
+                    raise NotImplementedError('非理想效應目前只支援膜層全為 coherent 的模型')
+                ww = wt * wb * wa
+                Spp += ww * res.S_pp
+                Sss += ww * res.S_ss
+                Sps += ww * res.S_ps
+                if want_T and res.T is not None:
+                    T += (wt * wb) * res.T     # T 在 0°，不受 AOI 發散影響
+                    got_T = True
+    psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
+    return TMMResult(wavelength=wl, angles=list(aoi_deg_list),
+                     psi=np.rad2deg(psi), delta=np.rad2deg(delta),
+                     T=T if got_T else (T if compute_transmission else None),
+                     R_unp=0.5 * (Spp + Sss) if compute_R else None,
+                     layers=layers, depol=depol, S_pp=Spp, S_ss=Sss, S_ps=Sps)
+
+
+def _coh_flag(layer: Layer) -> str:
+    """Layer.coherent → tmm 的 'c'/'i' 字串"""
+    return 'c' if layer.coherent else 'i'
+
+
+def _delta_from_coherent(n_list, d_list, theta, wlam) -> float:
+    """對相干堆疊（忽略背面非相干部分）算 Δ 相位
+
+    背面非相干時，Δ 主要由前表面決定；用相干 ellips 抽 Δ 是常用近似。
+    """
+    # 把所有 incoherent 層也當 coherent 處理只為了取相位資訊
+    try:
+        r = tmm.ellips(n_list, d_list, theta, wlam)
+        return r['Delta']
+    except Exception:
+        return 0.0
+
+
+# =============================================================================
+# 偽介電函數 (pseudo-eps) — 直接從 Ψ, Δ 反推（單一介面近似）
+# =============================================================================
+
+def pseudo_epsilon(psi_deg: np.ndarray, delta_deg: np.ndarray,
+                   aoi_deg: float, convention: str = 'tmm') -> np.ndarray:
+    """偽介電函數 <ε>（假設樣品是半無限均勻體）
+
+        ρ = ±tan(Ψ)·exp(iΔ)        ← 符號由 convention 決定
+        <ε> = sin²θ · [1 + tan²θ · ((1-ρ)/(1+ρ))²]
+
+    Parameters
+    ----------
+    convention : 'tmm' or 'standard'
+        'tmm'      — ρ = -rp/rs (Steven Byrnes tmm 套件慣例，本程式內部用)
+        'standard' — ρ =  rp/rs (Azzam & Bashara 教科書 / 多數 WVASE 輸出)
+        差別只在 Δ 偏 180°；對應 ρ 符號正/負。
+
+    回傳複數 <ε>
+    """
+    psi = np.deg2rad(psi_deg)
+    delta = np.deg2rad(delta_deg)
+    rho = np.tan(psi) * np.exp(1j * delta)
+    if convention == 'tmm':
+        rho = -rho                                   # 轉成 rp/rs 的標準慣例
+    elif convention != 'standard':
+        raise ValueError(f'unknown convention: {convention}')
+
+    sin_t = np.sin(np.deg2rad(aoi_deg))
+    sin_t2 = sin_t**2
+    tan_t2 = (sin_t / np.cos(np.deg2rad(aoi_deg)))**2
+    inner = ((1 - rho) / (1 + rho))**2
+    return sin_t2 * (1 + tan_t2 * inner)
+
+
+# =============================================================================
+# 點對點 nk 反演 (point-by-point inversion)
+# =============================================================================
+
+def invert_nk_pointbypoint(measured_psi: np.ndarray,
+                           measured_delta: np.ndarray,
+                           wavelength_nm: np.ndarray,
+                           aoi_deg: float,
+                           fixed_layers_above: list[Layer],
+                           target_thickness_nm: float,
+                           substrate: Layer,
+                           initial_nk: Optional[np.ndarray] = None,
+                           verbose: bool = False) -> np.ndarray:
+    """對每個波長 λᵢ 解 2×2 方程組找 (n, k)，使 TMM 算出 Ψ, Δ 吻合實驗
+
+    Parameters
+    ----------
+    measured_psi, measured_delta : (Nw,) array
+        實驗值（單一 AOI）
+    wavelength_nm : (Nw,)
+    aoi_deg : float
+    fixed_layers_above : list[Layer]
+        目標薄膜之上的層（含 ambient），nk 已知不變
+    target_thickness_nm : float
+        目標薄膜厚度（必須已知並固定）
+    substrate : Layer
+        基板（nk 已知）
+    initial_nk : (Nw, 2) array, optional
+        每個 λ 的初始 (n, k) 猜測。預設為 (1.5, 0.01)
+    verbose : bool
+
+    Returns
+    -------
+    nk : (Nw, 2) array
+        反推的 n(λᵢ), k(λᵢ)
+    """
+    from scipy.optimize import least_squares
+    from .dispersion import Constant
+
+    Nw = len(wavelength_nm)
+    if initial_nk is None:
+        initial_nk = np.tile([1.5, 0.01], (Nw, 1))
+
+    result = np.zeros((Nw, 2))
+
+    for i, wl in enumerate(wavelength_nm):
+        n0, k0 = initial_nk[i]
+        psi_meas = measured_psi[i]
+        delta_meas = measured_delta[i]
+
+        def residual(params):
+            n_try, k_try = params
+            if k_try < 0:
+                return [1e6, 1e6]
+            target_layer = Layer(
+                name='_target', material=Constant(n=n_try, k=k_try),
+                thickness_nm=target_thickness_nm, coherent=True,
+            )
+            stack = list(fixed_layers_above) + [target_layer, substrate]
+            res = calculate(
+                stack, np.array([wl]), [aoi_deg],
+                compute_transmission=False, compute_R=False,
+            )
+            d_psi = res.psi[0, 0] - psi_meas
+            d_delta = ((res.delta[0, 0] - delta_meas + 180) % 360) - 180  # wrap
+            return [d_psi, d_delta]
+
+        try:
+            sol = least_squares(residual, [n0, k0],
+                                bounds=([0.01, 0], [10, 20]),
+                                max_nfev=50)
+            result[i] = sol.x
+            if verbose and i % 50 == 0:
+                print(f'  λ={wl:.0f}nm  n={sol.x[0]:.3f}  k={sol.x[1]:.3f}  '
+                      f'cost={sol.cost:.2e}')
+        except Exception as e:
+            if verbose:
+                print(f'  ✗ λ={wl:.0f}nm 失敗: {e}')
+            result[i] = [n0, k0]
+
+    return result
+
+
+# =============================================================================
+# 自測：python -m ellipsometry.core.tmm_calc
+# =============================================================================
+
+if __name__ == '__main__':
+    import sys
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+    from ellipsometry.core.dispersion import MaterialLibrary, DrudeLorentz
+    import numpy as np
+
+    wl = np.arange(300, 2001, 50, dtype=float)
+
+    # 測試 1：bare Si
+    print('=== Test 1: bare Si wafer ===')
+    layers = [
+        Layer('air', MaterialLibrary.get('air'), np.inf, coherent=False),
+        Layer('Si',  MaterialLibrary.get('Si'),  1e6,    coherent=False),
+    ]
+    res = calculate(layers, wl, [65, 70, 75])
+    print(f'  Ψ shape: {res.psi.shape}')
+    print(f'  Ψ @ 500nm AOI=70°: {res.psi[wl==500, 1][0]:.3f} deg')
+    print(f'  Δ @ 500nm AOI=70°: {res.delta[wl==500, 1][0]:.3f} deg')
+    print(f'  T @ 1500nm: {res.T[wl==1500][0]:.4f} (應 > 0, Si 在 IR 透光)')
+    print(f'  T @ 500nm:  {res.T[wl==500][0]:.4f} (應 ≈ 0, Si 吸光)')
+
+    # 測試 2：50 nm Au / sapphire
+    print('\n=== Test 2: 50 nm Au / sapphire ===')
+    layers = [
+        Layer('air',      MaterialLibrary.get('air'),   np.inf, coherent=False),
+        Layer('Au',       MaterialLibrary.get('Au'),    50.0,   coherent=True),
+        Layer('sapphire', MaterialLibrary.get('Al2O3'), 1e6,    coherent=False),
+    ]
+    res = calculate(layers, wl, [65, 70, 75])
+    print(f'  Ψ範圍: [{res.psi.min():.2f}, {res.psi.max():.2f}] deg')
+    print(f'  Δ範圍: [{res.delta.min():.2f}, {res.delta.max():.2f}] deg')
+    print(f'  T 範圍: [{res.T.min():.4f}, {res.T.max():.4f}]')
+
+    # 測試 3：與 fake data 對比
+    print('\n=== Test 3: 對比 fake data (應一致或極接近) ===')
+    from ellipsometry.core.io import read_reflection
+    truth = read_reflection('data/sample1_Au50_sapphire/R_long.dat')
+    wl_full = truth.wavelength
+    layers_full = [
+        Layer('air',      MaterialLibrary.get('air'),   np.inf, coherent=False),
+        Layer('Au',       MaterialLibrary.get('Au'),    50.0,   coherent=True),
+        Layer('sapphire', MaterialLibrary.get('Al2O3'), 1e6,    coherent=False),
+    ]
+    res_full = calculate(layers_full, wl_full, truth.angles)
+    diff_psi = np.abs(res_full.psi - truth.psi).max()
+    diff_delta = np.abs(((res_full.delta - truth.delta + 180) % 360) - 180).max()
+    print(f'  Ψ max diff: {diff_psi:.4f} deg')
+    print(f'  Δ max diff (wrap-aware): {diff_delta:.4f} deg')
+
+    # 測試 4：pseudo_epsilon 的數學恆等式（只對半無限基板成立）
+    print('\n=== Test 4: pseudo_epsilon @ 半無限 Si（應等於真實 ε）===')
+    res2 = calculate(
+        [Layer('air', MaterialLibrary.get('air'), np.inf, coherent=False),
+         Layer('Si',  MaterialLibrary.get('Si'),  np.inf, coherent=False)],   # ← np.inf
+        np.array([500.0]), [70.0],
+    )
+    eps_pseudo = pseudo_epsilon(res2.psi[0, 0], res2.delta[0, 0], 70.0)
+    eps_true = MaterialLibrary.get('Si').epsilon(np.array([500.0]))[0]
+    print(f'  <ε> pseudo: {eps_pseudo:.4f}')
+    print(f'  ε true:    {eps_true:.4f}')
+    print(f'  Δε:        {abs(eps_pseudo - eps_true):.4e}  (應 ≈ 0)')
