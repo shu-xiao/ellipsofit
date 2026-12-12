@@ -4,6 +4,7 @@
 產生：
   S1_psi_70.dat / S1_del_70.dat  Ψ、Δ 分開、沒有 header 的兩欄檔（檔名決定種類）
   S1_70.dat                       沒有 header、檔名看不出種類的兩欄檔（應被拒絕並給提示）
+  H_a_70.dat / H_b_70.dat         檔名沒有 psi/del、靠第一行 header 標示 Ψ、Δ（應可讀入）
   bad.dat                         完全不是資料的檔（應顯示讀檔錯誤）
   W_400_1000.dat                  WVASE 格式、只有 400–1000 nm（擬合範圍應跟著資料）
   W_eV.dat                        WVASE 格式、單位行是 eV（應換算成同一組波長）
@@ -30,6 +31,8 @@ assert rows, 'demo_R.dat 裡找不到 70° 的資料'
 (out / 'S1_psi_70.dat').write_text(''.join(f'{w:g}\t{p:.6f}\n' for w, p, _ in rows))
 (out / 'S1_del_70.dat').write_text(''.join(f'{w:g}\t{d:.6f}\n' for w, _, d in rows))
 (out / 'S1_70.dat').write_text(''.join(f'{w:g}\t{p:.6f}\n' for w, p, _ in rows))
+(out / 'H_a_70.dat').write_text('nm\tPsi_70\n' + ''.join(f'{w:g}\t{p:.6f}\n' for w, p, _ in rows))
+(out / 'H_b_70.dat').write_text('nm\tDelta_70\n' + ''.join(f'{w:g}\t{d:.6f}\n' for w, _, d in rows))
 (out / 'bad.dat').write_text('hello world\nthis is not data\n')
 lines = (ROOT / 'webapp' / 'demo_R.dat').read_text().splitlines()
 head, body = lines[:4], [l for l in lines[4:] if l.split()]

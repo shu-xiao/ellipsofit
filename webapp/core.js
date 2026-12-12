@@ -511,6 +511,27 @@ function parseReflection(text) {
   if (/AOI\s*=\s*([\d.]+)/i.test(head)) return readWvaseLong(lines);
   return readWvaseWide(lines);
 }
+// WVASE .dat 的單位行（io.wvase_unit / io.to_nm）：nm、eV、Å、µm、cm⁻¹
+const UNIT_TO_NM = {nm: (x) => x, a: (x) => x / 10, 'å': (x) => x / 10, angstrom: (x) => x / 10, angstroms: (x) => x / 10, ang: (x) => x / 10,
+  um: (x) => x * 1000, 'µm': (x) => x * 1000, 'μm': (x) => x * 1000, micron: (x) => x * 1000, microns: (x) => x * 1000,
+  ev: (x) => 1239.841984 / x, 'cm-1': (x) => 1e7 / x, '1/cm': (x) => 1e7 / x, 'cm^-1': (x) => 1e7 / x, 'cm⁻¹': (x) => 1e7 / x,
+  wavenumber: (x) => 1e7 / x, wavenumbers: (x) => 1e7 / x};
+const FILE_TAGS = new Set(['r', 't', 'rt', 'e', 'dpole', 'pt', 'st']);
+function wvaseUnit(lines) {
+  for (const line of lines.slice(0, 20)) {
+    const p = line.trim().split(/\s+/); if (!p[0]) continue;
+    if (isNum(p[0]) || (p.length >= 3 && ['e', 'dpole', 'pt', 'st', 't'].includes(p[0].toLowerCase()))) break;
+    const t = line.trim(); if (t.includes('[') || p.length !== 1) continue;
+    const u = t.toLowerCase(); if (FILE_TAGS.has(u)) continue;
+    if (UNIT_TO_NM[u]) return u;
+    throw new Error(`不認得的單位行「${t}」：可用 nm、eV、Å（A）、µm（um）、cm-1`);
+  }
+  return 'nm';
+}
+function toNm(x, unit) {
+  if (unit !== 'nm' && !(x > 0)) throw new Error(`單位是 ${unit} 時，第一欄不能有 0 或負值`);
+  return UNIT_TO_NM[unit](x);
+}
 function readWvaseReal(lines) {
   const rows = [], dpol = [];
   for (let line of lines) {
@@ -526,6 +547,8 @@ function readWvaseReal(lines) {
     rows.push(vals);
   }
   if (!rows.length) throw new Error('找不到任何數據行');
+  const unit = wvaseUnit(lines);
+  if (unit !== 'nm') { for (const r of rows) r[0] = toNm(r[0], unit); for (const v of dpol) v[0] = toNm(v[0], unit); }
   const ncol = Math.min(...rows.map((r) => r.length));
   const aois = [...new Set(rows.map((r) => r[1]))].sort((a, b) => a - b);
   const pick = (aoi) => { const g = rows.filter((r) => r[1] === aoi); return argsort(g.map((r) => r[0])).map((i) => g[i]); };
@@ -587,9 +610,26 @@ function readWvaseWide(lines) {
 // Ψ、Δ 分開的檔（io.read_psi_delta）：可沒有 header，用檔名含 psi / del 分辨
 const PSI_NAME = /psi|Ψ|ψ/i, DEL_NAME = /(?<!mo)del|Δ|δ/i;
 const stemOf = (name) => name.replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
-function classifyPsiDelta(name) {
+const PSI_HEAD = /(?<![a-z])(psi|ψ)(?![a-z])|Ψ/i, DEL_HEAD = /(?<![a-z])(del|delta|δ)(?![a-z])|Δ/i;
+const SPLIT_HEADER_HINT = '檔名沒有 psi／del 時，檔案開頭要有一行 header 標明這是哪一種，例如「nm  Psi_70」或「nm  Delta_70」（也可以用 % 或 # 開頭）';
+function headerText(text) {   // io.header_text
+  const out = [];
+  for (const line of text.split(/\r?\n/).slice(0, 20)) {
+    const raw = line.trim(), s = raw.replace(/^[%#]+/, '').trim(); if (!s) continue;
+    const first = s.replace(/^[,;]+|[,;]+$/g, '').split(/[\s,;]+/)[0];
+    if (isNum(first)) { if (!/^[%#]/.test(raw)) break; } else out.push(s);
+  }
+  return out.join('\n');
+}
+// 先看檔名；檔名看不出來就看 header（io.classify_psi_delta）
+function classifyPsiDelta(name, text) {
   const st = stemOf(name), p = PSI_NAME.test(st), d = DEL_NAME.test(st);
-  return p !== d ? (p ? 'psi' : 'delta') : null;
+  if (p !== d) return p ? 'psi' : 'delta';
+  if (text != null && !(p && d)) {
+    const h = headerText(text), hp = PSI_HEAD.test(h), hd = DEL_HEAD.test(h);
+    if (hp !== hd) return hp ? 'psi' : 'delta';
+  }
+  return null;
 }
 function anglesFromText(text) {
   const re = /(?<![\d.])(\d{2}(?:\.\d+)?)(?![\d.]|\s*(?:nm|um|µm|mm|s|min|h|k|K|C|°C|%))/g, out = [];
@@ -632,8 +672,8 @@ function splitTable(text, name, angles) {
 function parsePsiDelta(files, opts = {}) {
   const P = new Map(), D = new Map();
   for (const f of files) {
-    const kind = classifyPsiDelta(f.name);
-    if (!kind) throw new Error(`${f.name}：檔名看不出是 Ψ 還是 Δ（檔名要含 psi 或 del）`);
+    const kind = f.kind || classifyPsiDelta(f.name, f.text);
+    if (!kind) throw new Error(`${f.name}：檔名和 header 都看不出是 Ψ 還是 Δ。${SPLIT_HEADER_HINT}`);
     for (const [a, v] of splitTable(f.text, f.name, opts.angles)) (kind === 'psi' ? P : D).set(a, v);
   }
   if (!P.size || !D.size) throw new Error(`需要 Ψ 和 Δ 各至少一個檔（現在 Ψ ${P.size ? '有' : '沒有'}、Δ ${D.size ? '有' : '沒有'}）`);
@@ -663,6 +703,7 @@ function parseTransmission(text) {
       rows.push(v);
     }
     if (!rows.length) throw new Error('找不到穿透數據');
+    const unit = wvaseUnit(lines); if (unit !== 'nm') for (const r of rows) r[0] = toNm(r[0], unit);
     const s = argsort(rows.map((r) => r[0])), four = rows[0].length >= 4;
     let wl = s.map((i) => rows[i][0]), T = s.map((i) => rows[i][four ? 2 : 1]);
     let sig = four ? s.map((i) => rows[i][3]) : null;          // 逐點 σ_T（WVASE pT 第 4 欄）
@@ -749,5 +790,5 @@ function simulate(job, R, Tdat) {
 }
 
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps,
-  calculate, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, SPLIT_HEADER_HINT, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);

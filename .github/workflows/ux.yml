@@ -1,0 +1,48 @@
+name: UX tests
+
+# 網頁版使用者流程測試（tests/ux/run_ux.js，情境 S1–S8，見 docs/UX_TEST_PLAN.md）。
+# 照 pages.yml 在 runner 上打包網頁版（含 Pyodide），用 Playwright 跑；截圖和 summary.md 存成 artifact。
+on:
+  pull_request:
+    branches: [main]
+    paths: ['webapp/**', 'ellipsometry/**', 'tests/ux/**', '.github/workflows/ux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ux:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build site
+        run: |
+          pip install numpy scipy pandas PyYAML
+          SP=/tmp/sp bash tests/ux/build_local_site.sh tests/ux/.site
+          python tests/ux/make_inputs.py tests/ux/.inputs
+      - name: Playwright
+        run: |
+          npm install --no-save --prefix /tmp/pw playwright
+          /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
+      - name: Run UX tests
+        run: |
+          (cd tests/ux/.site && python -m http.server 8811 >/dev/null 2>&1 &)
+          sleep 2
+          NODE_PATH=/tmp/pw/node_modules BASE_URL=http://127.0.0.1:8811/ PY_TIMEOUT=240 node tests/ux/run_ux.js
+      - name: Summary
+        if: always()
+        run: cat tests/ux/out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ux-report
+          path: tests/ux/out

@@ -156,6 +156,10 @@ const scenarios = {
     const sp = await txt(p, '#dataInfo') + ' ' + await txt(p, '#splitInfo');
     check('S3.4', 'Ψ、Δ 分開的檔一起選可以讀入', /70/.test(sp) && !/失敗|錯誤/.test(sp), sp);
     await shot(p, 'S3_split_loaded');
+    check('S3.3b', '看不出種類的檔，提示也說可以用 header 標示', /header/i.test(nok), nok);
+    await p.setInputFiles('#fR', [path.join(INPUTS, 'H_a_70.dat'), path.join(INPUTS, 'H_b_70.dat')]); await p.waitForTimeout(3000);
+    const hd = await txt(p, '#dataInfo') + ' ' + await txt(p, '#splitInfo');
+    check('S3.6', '檔名沒有 psi/del、靠 header 標示的 Ψ、Δ 檔可以讀入', /70/.test(hd) && /H_a_70/.test(hd) && !/失敗|錯誤|看不出/.test(hd), hd);
     check('S3.5', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
@@ -297,6 +301,15 @@ const scenarios = {
     // S8.5 Lorentz style 選單
     const style = await p.evaluate(() => [...document.querySelectorAll('select option')].some(o => /Lor\.?\s*[0-7]|style/i.test(o.textContent)));
     check('S8.5', 'GenOsc 振盪器有 WVASE style（Lor.0/.2…）選擇', style);
+    // S8.14 徹底模式預設由簡入繁；Quick 是直接一次擬合
+    const kind = await p.$eval('#autoKind', e => e.value).catch(() => '');
+    await p.click('[data-mode=auto]').catch(() => {}); await p.waitForTimeout(300);
+    await p.click('[data-speed=Q]').catch(() => {}); await p.waitForTimeout(200);
+    const qn = await txt(p, '#autoSpeedNote');
+    check('S8.14', '徹底模式預設「由簡入繁」，Quick 說明寫「直接一次擬合」', kind === 'simple' && /直接/.test(qn), `autoKind=${kind}；${qn}`);
+    // S8.15 Auto 面板看得到擬合範圍
+    const rng = await txt(p, '#autoRange');
+    check('S8.15', 'Auto 面板顯示擬合範圍（Range Select）', /\d+.{0,3}\d+\s*nm/.test(rng), rng);
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
@@ -318,4 +331,5 @@ const scenarios = {
     ...results.map(r => `| ${r.scenario} | ${r.id} ${r.desc} | ${r.ok ? '✅' : '❌'} | ${r.detail.replace(/\|/g, '/').replace(/\n/g, ' ')} |`)].join('\n');
   fs.writeFileSync(path.join(OUT, 'summary.md'), md + '\n');
   console.log(`\n通過 ${results.length - fail.length} / ${results.length}；結果在 ${OUT}/summary.md`);
+  if (process.env.CI) process.exitCode = fail.length ? 1 : 0;   // GitHub Actions：有失敗就標紅
 })();
