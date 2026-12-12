@@ -5,6 +5,8 @@
   S1_psi_70.dat / S1_del_70.dat  Ψ、Δ 分開、沒有 header 的兩欄檔（檔名決定種類）
   S1_70.dat                       沒有 header、檔名看不出種類的兩欄檔（應被拒絕並給提示）
   bad.dat                         完全不是資料的檔（應顯示讀檔錯誤）
+  W_400_1000.dat                  WVASE 格式、只有 400–1000 nm（擬合範圍應跟著資料）
+  W_eV.dat                        WVASE 格式、單位行是 eV（應換算成同一組波長）
 """
 import sys
 from pathlib import Path
@@ -29,4 +31,12 @@ assert rows, 'demo_R.dat 裡找不到 70° 的資料'
 (out / 'S1_del_70.dat').write_text(''.join(f'{w:g}\t{d:.6f}\n' for w, _, d in rows))
 (out / 'S1_70.dat').write_text(''.join(f'{w:g}\t{p:.6f}\n' for w, p, _ in rows))
 (out / 'bad.dat').write_text('hello world\nthis is not data\n')
+lines = (ROOT / 'webapp' / 'demo_R.dat').read_text().splitlines()
+head, body = lines[:4], [l for l in lines[4:] if l.split()]
+sub = [l for l in body if 400 <= float(l.split()[0]) <= 1000]
+(out / 'W_400_1000.dat').write_text('\n'.join(head + sub) + '\n')
+ev = []
+for l in body:
+    p = l.split(); p[0] = f'{1239.84198 / float(p[0]):.6f}'; ev.append('\t'.join(p))
+(out / 'W_eV.dat').write_text('\n'.join(head[:3] + ['eV'] + ev) + '\n')
 print(f'{len(rows)} 點，寫到 {out}')
