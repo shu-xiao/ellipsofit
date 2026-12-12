@@ -454,6 +454,7 @@ QUICK_BOUNDS = {**OSC_BOUNDS, 'Eg': (0.1, 10.0)}
 POLE_MAG_BOUNDS = (0.0, 500.0)
 MATERIAL_CLASSES = ('metal', 'semiconductor', 'insulator')
 _CLASS_NAME = {'metal': '金屬', 'semiconductor': '半導體', 'insulator': '絕緣體'}
+OSC_NAME = {'drude': 'Drude', 'lorentz': 'Lorentz', 'tauc_lorentz': 'Tauc-Lorentz', 'gaussian': 'Gaussian'}
 
 
 def quick_spec(rep: dict, fit: bool = True) -> dict:
@@ -758,6 +759,16 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     # ---- 3. 變體：e1 offset／厚度／pole 放開或固定 ----
     if variants:
         trials_v = []
+        # 振幅掉到下限（0）的振盪器其實沒用到，例如選了金屬但膜沒有自由載子 → Drude 振幅變 0、Br 跑到上限，
+        # 這組參數一定停在邊界（紅燈）。去掉這些振盪器再試一次
+        hit = cands[0]['at_bounds']
+        dead = [j for j, o in enumerate(cands[0]['oscillators'])
+                if f'oscillators[{j}].amp' in hit and o.get('amp', 1.0) <= QUICK_BOUNDS['amp'][0] + 1e-5 * (QUICK_BOUNDS['amp'][1] - QUICK_BOUNDS['amp'][0])]   # 下限那一側（同 _at_bounds 的容差）
+        if dead and len(dead) < len(rep_b['oscs']):
+            names = '、'.join(sorted({OSC_NAME.get(rep_b['oscs'][j]['type'], rep_b['oscs'][j]['type']) for j in dead}))
+            rb = _quick_read_back(rbest, idx, rep_b)[1]
+            trials_v.append((f'去掉振幅為 0 的 {names}', {**rb, 'oscs': [o for j, o in enumerate(rb['oscs']) if j not in dead]},
+                             thk_b, True))
         rep_e1 = {**rep_b, 'e1': 1.0, 'fit_e1': False}
         trials_v.append(('e1 offset 固定為 1', rep_e1, thk_b, True))
         if thickness_guess:
@@ -785,6 +796,9 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     best = cands[0]
     if best['light'] != 'green':
         best['advice'] = _advice(material, thin, T is not None)
+    elif material == 'metal' and '去掉振幅為 0 的' in best['label'] and 'Drude' in best['label']:
+        best['advice'] = ('Drude 振幅擬合到 0：在這個波長範圍看不到自由載子吸收，這層的光學行為不像金屬'
+                          '（也可能是載子吸收落在量測範圍外）。可以改選「半導體」或保留這個只用 Lorentz 的結果。')
     if thin and not library_material:
         best.setdefault('reasons', []).append('厚度 < 10 nm 且沒有指定材料庫 ε：厚度與光學常數可能分不開')
     return {'candidates': cands, 'starts': start_table, 'material': material,

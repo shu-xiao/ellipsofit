@@ -14,6 +14,30 @@ import tempfile
 from pathlib import Path
 
 
+def table() -> dict:
+    """目前 sys.path 上的 ellipsometry 材料庫 → {名稱: {wl, n, k}}（電腦版直接用本機材料庫）"""
+    import numpy as np
+    from ellipsometry.core.dispersion import MaterialLibrary, Pointwise
+    out = {}
+    grid = np.arange(100.0, 3000.0 + 0.5, 1.0)
+    for name in MaterialLibrary.list_available():
+        if name == 'air':
+            continue
+        try:
+            m = MaterialLibrary.get(name)
+        except Exception as e:      # Python 也讀不了的材料（例如資料點重複）就略過
+            print(f'  skip {name}: {e}')
+            continue
+        if isinstance(m, Pointwise):
+            wl, n, k = m.wl, m.n, m.k
+        else:
+            nc = m.n_complex(grid)
+            wl, n, k = grid, nc.real, nc.imag
+        out[name] = {'wl': [float(f'{x:.10g}') for x in wl], 'n': [float(f'{x:.10g}') for x in n],
+                     'k': [float(f'{x:.10g}') for x in k]}
+    return out
+
+
 def main(pylib_path, out_path):
     files = json.loads(Path(pylib_path).read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory() as tmp:
@@ -22,25 +46,7 @@ def main(pylib_path, out_path):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(txt, encoding='utf-8')
         sys.path.insert(0, tmp)
-        import numpy as np
-        from ellipsometry.core.dispersion import MaterialLibrary, Pointwise
-        out = {}
-        grid = np.arange(100.0, 3000.0 + 0.5, 1.0)
-        for name in MaterialLibrary.list_available():
-            if name == 'air':
-                continue
-            try:
-                m = MaterialLibrary.get(name)
-            except Exception as e:      # Python 也讀不了的材料（例如資料點重複）就略過
-                print(f'  skip {name}: {e}')
-                continue
-            if isinstance(m, Pointwise):
-                wl, n, k = m.wl, m.n, m.k
-            else:
-                nc = m.n_complex(grid)
-                wl, n, k = grid, nc.real, nc.imag
-            out[name] = {'wl': [float(f'{x:.10g}') for x in wl], 'n': [float(f'{x:.10g}') for x in n],
-                         'k': [float(f'{x:.10g}') for x in k]}
+        out = table()
     Path(out_path).write_text(json.dumps(out, separators=(',', ':')), encoding='utf-8')
     print(f'jsmat.json: {len(out)} materials, {Path(out_path).stat().st_size / 1e6:.2f} MB')
 
