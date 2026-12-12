@@ -766,6 +766,24 @@ class Fitter:
             p.update_constraints()       # 耦合參數（expr）跟著更新
         return p
 
+    def _params_fun(self, base, names, fn):
+        """回傳 x -> fn(params)，重複使用同一份工作用 Parameters（不每次 deepcopy）。
+
+        殘差函式每次評估都 copy 一份 lmfit Parameters 很貴（deepcopy + asteval），
+        這裡只 copy 一次；fn 不得保留傳入的 params 物件。
+        """
+        work = base.copy()
+        has_expr = any(q.expr for q in work.values())
+        pars = [work[n] for n in names]
+
+        def f(x):
+            for p, v in zip(pars, x):
+                p.value = float(v)
+            if has_expr:
+                work.update_constraints()
+            return fn(work)
+        return f
+
     def _local_fit(self, residual_fn, params_init, max_iter, abort_check, verbose):
         """單次局部擬合（依 self.engine）。回傳 (params, info dict)"""
         names = self._vary_names(params_init)
@@ -773,7 +791,7 @@ class Fitter:
             lo = np.array([params_init[n].min for n in names], dtype=float)
             hi = np.array([params_init[n].max for n in names], dtype=float)
             x0 = np.array([params_init[n].value for n in names], dtype=float)
-            fun = lambda x: residual_fn(self._to_params(params_init, names, x))
+            fun = self._params_fun(params_init, names, residual_fn)
             c = self.convergence
             lm = wvase_lm(fun, x0, lo, hi, max_iter=max_iter,
                           min_mse=c['min_mse'], delta_mse=c['delta_mse'],
@@ -933,7 +951,7 @@ class Fitter:
             hi = [params_fit[n].max for n in names]
             x = np.array([params_fit[n].value for n in names])
             stats = wvase_statistics(
-                lambda v: self._wvase_stat_residual(self._to_params(params_fit, names, v)),
+                self._params_fun(params_fit, names, self._wvase_stat_residual),
                 x, lo, hi, mse_wvase, self.convergence['derivative_increment'])
             fom90 = dict(zip(names, stats['fom90']))
             stderr = dict(zip(names, stats['stderr']))
@@ -1018,7 +1036,7 @@ class Fitter:
             if names:
                 x = np.array([p_fit[n].value for n in names])
                 st = wvase_statistics(
-                    lambda xv: self._wvase_stat_residual(self._to_params(p_fit, names, xv)),
+                    self._params_fun(p_fit, names, self._wvase_stat_residual),
                     x, [p_fit[n].min for n in names], [p_fit[n].max for n in names], mse,
                     self.convergence['derivative_increment'])
                 fom = dict(zip(names, st['fom90']))

@@ -20,6 +20,7 @@ kind='simple'（由簡入繁，給吸收膜，例如 NbTiN）：不用 Cauchy；
 from __future__ import annotations
 
 import copy
+import dataclasses
 from typing import Callable, Optional
 
 import numpy as np
@@ -92,6 +93,34 @@ def _fit(cfg, data, T, max_iter=40):
     c['fit']['convergence'] = conv
     f = Fitter(c, data, T)
     return f.fit(verbose=False)
+
+
+SCAN_POINTS = 40   # 厚度起點掃描只用這麼多個波長（均勻抽樣），最好的起點再用全部數據精修
+
+
+def _take(obj, idx):
+    """依索引取 dataclass 數據的子集（第一維是波長的陣列才取）"""
+    n = len(obj.wavelength)
+    kw = {}
+    for fld in dataclasses.fields(obj):
+        v = getattr(obj, fld.name)
+        if isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] == n:
+            v = v[idx]
+        kw[fld.name] = v
+    return type(obj)(**kw)
+
+
+def _subsample(data, T, n=None):
+    """均勻抽 n 個波長給厚度掃描用；T 取最接近這些波長的點。點數不多時原樣回傳"""
+    n = SCAN_POINTS if n is None else n
+    if not n or data.n_wavelength <= 1.5 * n:
+        return data, T
+    i = np.unique(np.round(np.linspace(0, data.n_wavelength - 1, n)).astype(int))
+    d = _take(data, i)
+    if T is None or len(T.wavelength) <= 1.5 * n:
+        return d, T
+    j = np.unique(np.abs(T.wavelength[None, :] - d.wavelength[:, None]).argmin(axis=1))
+    return d, _take(T, j)
 
 
 def _crop(data, T, lo, hi):
@@ -489,10 +518,11 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     # 1. Drude 定厚度
     trials = []
     grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
+    ds, Ts = _subsample(data, T)
     for k, th in enumerate(grid):
         say(f'{tag} 第 1 步（e1 + Drude）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), data, T, max_iter=12)
+            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), ds, Ts, max_iter=12)
             trials.append((r.mse, r))
         except Exception:
             continue
@@ -955,10 +985,11 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
 
     # ---- 1. 定厚度 ----
     trials = []
+    ds, Ts = _subsample(data, T)
     for k, th in enumerate(starts):
         say(f'{name}：厚度起點 {th} nm（{k+1}/{len(starts)}）')
         try:
-            r = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th, True, thk_bounds), data, T, 10)
+            r = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th, True, thk_bounds), ds, Ts, 10)
             trials.append((float(r.mse), th, r))
         except Exception:
             continue
@@ -967,33 +998,47 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     trials.sort(key=lambda x: x[0])
     start_table = [(th, mse) for mse, th, _ in trials]
 
-    # ---- 2. 完整擬合（最好的起點）----
-    _, th0, r0 = trials[0]
-    thk, rep = _quick_read_back(r0, idx, rep0)
-    if not direct:
-        say(f'{name}：固定厚度擬合色散')
-        r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30)
-        _, rep = _quick_read_back(r1, idx, rep)
-    say(f'{name}：整個模型（厚度 + 全部振盪器）直接一起擬合')
-    rbest = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, True, thk_bounds), data, T, 60)
-    thk_b, rep_b = _quick_read_back(rbest, idx, rep)
+    # ---- 2. 完整擬合 ----
+    # 起點掃描只用抽樣波長，排名可能和全數據不同 → 前 2 名都用全部數據完整擬合，取 AIC 較低者
+    def full_from(r0):
+        thk, rep = _quick_read_back(r0, idx, rep0)
+        if not direct:
+            say(f'{name}：固定厚度擬合色散')
+            r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30)
+            _, rep = _quick_read_back(r1, idx, rep)
+        say(f'{name}：整個模型（厚度 + 全部振盪器）直接一起擬合')
+        rbest = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, True, thk_bounds), data, T, 60)
+        thk_b, rep_b = _quick_read_back(rbest, idx, rep)
 
-    # 振幅被壓到 0 的振盪器拿掉再擬一次（模型比數據需要的多，留著只會讓相關 = 1）
-    for _ in range(len(rep_b['oscs'])):
-        dead = [j for j, o in enumerate(rep_b['oscs'])
-                if o['type'] != 'drude' and o.get('amp', 1.0) <= QUICK_BOUNDS['amp'][0] + 1e-5 * (QUICK_BOUNDS['amp'][1] - QUICK_BOUNDS['amp'][0])]
-        if not dead or len(rep_b['oscs']) - len(dead) < 1:
-            break
-        rep_p = {**rep_b, 'oscs': [o for j, o in enumerate(rep_b['oscs']) if j not in dead]}
-        say(f'{name}：{len(dead)} 個振盪器振幅為 0，拿掉後重擬')
+        # 振幅被壓到 0 的振盪器拿掉再擬一次（模型比數據需要的多，留著只會讓相關 = 1）
+        for _ in range(len(rep_b['oscs'])):
+            dead = [j for j, o in enumerate(rep_b['oscs'])
+                    if o['type'] != 'drude' and o.get('amp', 1.0) <= QUICK_BOUNDS['amp'][0] + 1e-5 * (QUICK_BOUNDS['amp'][1] - QUICK_BOUNDS['amp'][0])]
+            if not dead or len(rep_b['oscs']) - len(dead) < 1:
+                break
+            rep_p = {**rep_b, 'oscs': [o for j, o in enumerate(rep_b['oscs']) if j not in dead]}
+            say(f'{name}：{len(dead)} 個振盪器振幅為 0，拿掉後重擬')
+            try:
+                rp = _fit(_with_film(base_cfg, idx, quick_spec(rep_p), thk_b, True, thk_bounds), data, T, 60)
+            except Exception:
+                break
+            if rp.mse > 1.05 * rbest.mse:
+                break
+            rbest = rp
+            thk_b, rep_b = _quick_read_back(rp, idx, rep_p)
+        return rbest, thk_b, rep_b
+
+    best_path = None
+    for rank, (_, th0, r0) in enumerate(trials[:2]):
         try:
-            rp = _fit(_with_film(base_cfg, idx, quick_spec(rep_p), thk_b, True, thk_bounds), data, T, 60)
+            path = full_from(r0)
         except Exception:
-            break
-        if rp.mse > 1.05 * rbest.mse:
-            break
-        rbest = rp
-        thk_b, rep_b = _quick_read_back(rp, idx, rep_p)
+            if rank == 0:
+                raise
+            continue
+        if best_path is None or _aic(path[0]) < _aic(best_path[0]):
+            best_path = path
+    rbest, thk_b, rep_b = best_path
 
     # 第二好的起點若收斂到不同厚度且 MSE 接近 → 多重解警告
     rival = None
