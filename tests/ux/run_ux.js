@@ -126,11 +126,12 @@ const scenarios = {
       await p.click('button[data-cand="0"]');
       const r = await waitFit(p);
       check('S2.10', '套用後擬合完成', /完成：/.test(r), r.slice(0, 160));
-      const applied = await p.$$eval('button[data-cand], tr', els => els.some(e => /已套用/.test(e.textContent)));
-      check('S2.11', '套用後候選表標出「已套用」', applied);
+      const applied = await p.evaluate(() => [...document.querySelectorAll('tr, #applyNote, #autoInfo *')].some(e => e.offsetParent && /已套用/.test(e.textContent)));
+      check('S2.11', '套用後標出套用了哪個候選（「已套用」）', applied);
       const resVisible = await p.$eval('#ptab', e => { const r = e.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; }).catch(() => false);
       check('S2.12', '套用後結果（參數表）在畫面內', resVisible);
-      check('S2.13', '套用後看得到「復原」', await p.isVisible('#undo') && !(await p.isDisabled('#undo')));
+      const undoVis = await p.evaluate(() => [...document.querySelectorAll('button')].some(b => b.offsetParent && !b.disabled && /復原/.test(b.textContent)));
+      check('S2.13', '套用後看得到可按的「復原」', undoVis);
       await shot(p, 'S2_after_apply');
       await shot(p, 'S2_after_apply_full', true);
       const ptab = await txt(p, '#ptab');
