@@ -261,7 +261,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  </details>
  <details class="panel adv" id="repBox">
   <summary>報告匯出</summary>
-  <p class="note">CSV：參數、±90%、Profile 區間（有算的話）、相關矩陣和擬合曲線。HTML 報告：模型、參數、相關矩陣和圖，用瀏覽器開啟後「列印 → 存成 PDF」就是 PDF。</p>
+  <p class="note">CSV：參數、±90%、Profile 區間（有算的話）、相關矩陣和擬合曲線。參數用「擬合參數」上方選的數值單位（WVASE 或報告）。HTML 報告：模型、參數、相關矩陣和圖，用瀏覽器開啟後「列印 → 存成 PDF」就是 PDF。</p>
   <div class="row"><button class="sm" id="btnRepCsv" disabled>下載 CSV</button><button class="sm" id="btnRepHtml" disabled>下載 HTML 報告（可列印成 PDF）</button></div>
   <div id="repInfo" class="note"></div>
  </details>
@@ -345,6 +345,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div id="epsEdit"></div>
  </div></div>
  <h3 style="margin:18px 0 8px;font-size:18px">擬合參數</h3>
+ <div class="row" style="gap:6px;align-items:center;margin-bottom:6px"><span id="pmodeL">數值單位</span><span class="seg" id="pmodeSeg" role="radiogroup" aria-labelledby="pmodeL"><button type="button" class="sm" role="radio" data-pmode="wvase" title="參數名稱、單位、數值和 WVASE 畫面一樣（Pole 強度 A eV²、Amp/En/Br 依 style）">WVASE</button><button type="button" class="sm" role="radio" data-pmode="report" title="對外報告用：Drude → ωp、Γ、ρ、τ；Lorentz → E0、γ、Δε；Gaussian → 中心、FWHM；Pole → 位置、Δε₁(0)；誤差依相關矩陣傳遞">報告</button></span><span class="note" id="pmodeNote" style="margin:0"></span></div>
  <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num" title="90% FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同，可直接對照）。有穿透 T 時常偏小，因為 T 的權重係數也算進了 C">± 90% FOM</th><th class="num" title="90% 統計誤差 = 1.65·σ：σ 由只除以量測 σ 的殘差，依擬合實際用的權重推算（sandwich 共變異數）。沒有 T 時和 FOM 幾乎相同；有 T 時比 FOM 準">± 90% 統計誤差</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="5" class="note">尚未擬合</td></tr></tbody></table></div>
  <div class="row" style="margin-top:8px"><button class="sm" id="copyRes" disabled>複製結果（文字）</button><button class="sm" id="copyCurve" disabled>複製擬合曲線（CSV）</button></div>
  <div class="panel" id="e12Box" style="margin-top:10px;padding:10px 12px">
@@ -406,10 +407,31 @@ const OSC = {
 };
 const OSC_DEF = {amp:[5,0,100],en:[3,0.1,10],br:[0.5,0.01,5],Eg:[1.5,0.1,6],Ep:[1,0.01,5],Et:[0.1,0,2],Eu:[0.05,0.001,1],elo:[0.12,0.01,1],blo:[0.01,0.001,1],R:[0.01,0,1],lng:[1,0,10]};
 const P = (v, fit=false, min='', max='') => ({v, fit, min, max});
+// 存檔版本：2 = Pole 強度用 WVASE 的 A（eV²，ε₁ = A/(En² − E²)）。
+// 舊版（沒有版本）的 UV pole 強度是 A/En²，載入時乘 En² 換成 A；IR pole 在 0 eV，A 和舊值一樣不用換。
+// 每個多振盪器層另外記 pv:2，材料預設、擬合紀錄裡的單層也能判斷要不要換。
+const MODEL_VER = 2;
+function migrateLayer(L) {
+ if (!L || L.kind !== 'genosc' || (L.pv || 0) >= 2) return L;
+ if (L.uvA && L.uvE) {
+  const e = +L.uvE.v, f = isFinite(e) && e > 0 ? e * e : 0;
+  const mul = (x) => (x === '' || x === null || x === undefined || isNaN(+x)) ? x : +(+x * f).toPrecision(12);
+  if (f > 0) { L.uvA.v = mul(L.uvA.v); L.uvA.min = mul(L.uvA.min); L.uvA.max = mul(L.uvA.max); }
+ }
+ L.pv = 2;
+ return L;
+}
+function migrateModel(m) {
+ if (!m || !Array.isArray(m.layers)) return m;
+ if (!((m.ver || 0) >= 2)) m.layers.forEach(migrateLayer);
+ m.ver = MODEL_VER;
+ return m;
+}
+const parseModel = (t) => migrateModel(JSON.parse(t));
 
 // 預設膜層：Drude + 2 個 Lorentz（使用者沒指定時一律用這個）
 function dlFilm(name, thk = 20) {
- return {kind:'genosc', name, thk:P(thk,true,0,2000), e1:P(2,true,-20,50), uvE:P(10,false,5,30), uvA:P(0,false,0,500), irA:P(0,false,0,100), osc:dlOsc()};
+ return {kind:'genosc', name, thk:P(thk,true,0,2000), e1:P(2,true,-20,50), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:dlOsc()};
 }
 function dlOsc() {
  const d = newOsc('drude'), l1 = newOsc('lorentz'), l2 = newOsc('lorentz');
@@ -418,13 +440,13 @@ function dlOsc() {
  return [d, l1, l2];
 }
 function defaultModel() {
- return {layers:[
+ return {ver:MODEL_VER, layers:[
   {kind:'lib', name:'環境', material:'air', role:'ambient'},
   dlFilm('薄膜'),
   {kind:'lib', name:'基板', material:'Si', role:'substrate', subThk:''}
  ], mo:{aoi:P(0,false,-2,2), back:0, thkuni:P(0,false,0,20)}};
 }
-let model = load('ef_model') || defaultModel();
+let model = migrateModel(load('ef_model')) || defaultModel();
 clearDemoSub();
 let materials = ['air','Si'];
 let dataInfo = null, lastRes = null, undoModel = null;
@@ -703,11 +725,11 @@ function renderLayers() {
   if (L.kind === 'genosc') {
    if (role!=='film') body += head;
    body += prmRow('ε₁ offset', 'e1', L.e1, `layers.${i}.e1`);
-   body += prmRow('UV pole En', 'uvE', L.uvE, `layers.${i}.uvE`) + prmRow('UV pole Amp', 'uvA', L.uvA, `layers.${i}.uvA`);
-   body += prmRow('IR pole Amp', 'irA', L.irA, `layers.${i}.irA`);
+   body += prmRow('UV pole（Pole #1）位置 eV', 'uvE', L.uvE, `layers.${i}.uvE`) + prmRow('UV pole 強度 A eV²', 'uvA', L.uvA, `layers.${i}.uvA`);
+   body += prmRow('IR pole（Pole #2，0 eV）強度 A eV²', 'irA', L.irA, `layers.${i}.irA`);
    body += L.osc.map((o, j) => `<div class="osc"><div class="row"><select data-p="layers.${i}.osc.${j}.type" data-f="otype" aria-label="振盪器類型">${Object.keys(OSC).map(t=>`<option ${t===o.type?'selected':''}>${t}</option>`).join('')}</select>
      ${styleSel(o, `layers.${i}.osc.${j}.style`)}<button class="sm danger" data-act="delosc" data-i="${i}" data-j="${j}">刪除</button></div>
-     ${OSC[o.type].map(k => prmRow(k, k, o[k], `layers.${i}.osc.${j}.${k}`)).join('')}</div>`).join('');
+     ${OSC[o.type].map(k => prmRow(oscPrmLabel(o, k), k, o[k], `layers.${i}.osc.${j}.${k}`)).join('')}</div>`).join('');
    body += `<button class="sm" data-act="addosc" data-i="${i}" style="margin-top:6px">＋ 振盪器</button>`;
   }
   if (role === 'substrate') body += `<div style="margin-top:6px"><label for="sub${i}">基板厚度 mm（空白 = 半無限；填值才算背面反射）</label><input type="number" step="any" id="sub${i}" value="${esc(L.subThk||'')}" data-p="layers.${i}.subThk" data-f="raw"></div>`;
@@ -724,21 +746,30 @@ function renderLayers() {
  try { syncAutoSub(); } catch(e) {}   // Auto 面板的基板／厚度跟著模型走（否則勾背面反射會用面板上的舊值覆寫模型）
 }
 // WVASE GenOsc 振幅 style（手冊 Vol2 8-9、8-10）：照抄 WVASE 的 Amp/En/Br 時要選同一個 style，ε 才一致
-const STYLE_OSC = {lorentz: 'Lor', gaussian: 'Gau', harmonic: 'Har', tolo: 'ToLo'};
+const STYLE_OSC = {lorentz: 'Lor', gaussian: 'Gau', harmonic: 'Har', tolo: 'ToLo', drude: 'Drd'};
 const STYLE_DESC = {0: 'Amp = ε₂ 峰高', 1: 'Amp/Br = ε₂ 峰高', 2: 'Amp·En/Br = ε₂ 峰高', 5: '同 .0，En/Br 用 cm⁻¹', 6: '同 .1，用 cm⁻¹', 7: '同 .2，En/Br 用 cm⁻¹'};
+// Drude style（WVASE 手冊 Vol2 8-20）
+const STYLE_DESC_DRD = {0: '−Amp·Br/(E²+iBr·E)，Amp eV', 1: '−Amp/(E²+iBr·E)，Amp = ωp² eV²', 5: '同 .0，用 cm⁻¹', 6: '同 .1，Amp cm⁻²、Br cm⁻¹'};
 function styleSel(o, path) {
  const pre = STYLE_OSC[o.type]; if (!pre) return '';
- const def = o.type === 'lorentz' || o.type === 'harmonic' ? 2 : 0, cur = o.style == null || o.style === '' ? '' : String(o.style);
- return `<select data-p="${path}" data-f="ostyle" aria-label="振幅 style" title="振幅 style（Lor.0/1/2…）：照抄其他軟體的數值時要選一樣的 style" style="width:auto">` +
+ const drd = o.type === 'drude';
+ const def = o.type === 'lorentz' || o.type === 'harmonic' ? 2 : drd ? 1 : 0, cur = o.style == null || o.style === '' ? '' : String(o.style);
+ const list = drd ? [0, 1, 5, 6] : [0, 1, 2, 5, 6, 7], desc = drd ? STYLE_DESC_DRD : STYLE_DESC;
+ return `<select data-p="${path}" data-f="ostyle" aria-label="振幅 style" title="振幅 style（Lor.0/1/2…、Drd.0/1…）：照抄其他軟體的數值時要選一樣的 style" style="width:auto">` +
   `<option value="" ${cur === '' ? 'selected' : ''}>${pre}.${def}（預設 style）</option>` +
-  [0, 1, 2, 5, 6, 7].map((k) => `<option value="${k}" ${cur === String(k) ? 'selected' : ''}>${pre}.${k}：${STYLE_DESC[k]}</option>`).join('') + '</select>';
+  list.map((k) => `<option value="${k}" ${cur === String(k) ? 'selected' : ''}>${pre}.${k}：${desc[k]}</option>`).join('') + '</select>';
+}
+// 振盪器參數旁標 WVASE 單位（依 style）
+function oscPrmLabel(o, k) {
+ let u = ''; try { u = EFCore.wvaseUnit({type: o.type, style: o.style}, k); } catch (e) {}
+ return u ? `${k} ${u}` : k;
 }
 function getRef(path) { const ks = path.split('.'); let o = model; for (const k of ks) o = o[k]; return o; }
 function setRef(path, val) { const ks = path.split('.'); let o = model; for (const k of ks.slice(0,-1)) o = o[k]; o[ks[ks.length-1]] = val; }
 function newKind(L, kind) {
  L.kind = kind;
  if (kind === 'cauchy' && !L.A) Object.assign(L, {A:P(1.5,true,1,4), B:P(0.005,true,-0.1,0.3), C:P(0,false,-0.01,0.01)});
- if (kind === 'genosc' && !L.osc) Object.assign(L, {e1:P(1,true,0,10), uvE:P(10,false,5,30), uvA:P(0,false,0,500), irA:P(0,false,0,100), osc:dlOsc()}); 
+ if (kind === 'genosc' && !L.osc) Object.assign(L, {e1:P(1,true,0,10), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:dlOsc()}); 
  if (kind === 'lib' && !L.material) L.material = materials.includes('Si') ? 'Si' : materials[0];
 }
 function newOsc(type){ const o = {type}; for (const k of OSC[type]) { const d = OSC_DEF[k]; o[k] = P(d[0], ['amp','en','br'].includes(k), d[1], d[2]); }
@@ -801,13 +832,14 @@ function buildConfig(m) {
   } else {
    const oscs = L.osc.map(o => { const r = {type:o.type}; for (const k of OSC[o.type]) r[k] = num(o[k].v, 0); if (o.style != null && o.style !== '') r.style = +o.style; return r; });
    const poles = {};
-   if (num(L.uvA.v,0) !== 0 || L.uvA.fit) poles.uv = {position:num(L.uvE.v,10), magnitude:num(L.uvA.v,0)};
-   if (num(L.irA.v,0) !== 0 || L.irA.fit) poles.ir = {position:0, magnitude:num(L.irA.v,0)};
+   // Pole：WVASE 慣例 ε₁ = A/(En² − E²)，A 單位 eV²（IR pole 在 0 eV：−A/E²）
+   if (num(L.uvA.v,0) !== 0 || L.uvA.fit) poles.uv = {position:num(L.uvE.v,10), A:num(L.uvA.v,0)};
+   if (num(L.irA.v,0) !== 0 || L.irA.fit) poles.ir = {position:0, A:num(L.irA.v,0)};
    out.material = {model:'gen_osc', layer:{e1_offset:num(L.e1.v,1), egap:0, poles},
      oscillators:oscs, params:{e1_offset:num(L.e1.v,1), poles:JSON.parse(JSON.stringify(poles)), oscillators:oscs.map(o=>{const c={...o}; delete c.type; return c;})}, fit, bounds:bnd};
    reg('e1_offset', L.e1);
-   if (poles.uv) { reg('poles.uv.position', L.uvE, 0.1, 100); reg('poles.uv.magnitude', L.uvA, 0, 1e5); }
-   if (poles.ir) reg('poles.ir.magnitude', L.irA, 0, 1e5);
+   if (poles.uv) { reg('poles.uv.position', L.uvE, 0.1, 100); reg('poles.uv.A', L.uvA, 0, 1e7); }
+   if (poles.ir) reg('poles.ir.A', L.irA, 0, 1e5);
    L.osc.forEach((o, j) => OSC[o.type].forEach(k => reg(`oscillators[${j}].${k}`, o[k])));
   }
   if (role === 'film') {
@@ -847,7 +879,7 @@ async function run(kind, opt = {}) {
   r.kind = kind; lastRes = r; multiRes = null; $('msView').hidden = true;
   if (kind === 'fit') {
    undoModel = JSON.parse(JSON.stringify(model));
-   r.start = {};
+   r.start = {}; r.layers_cfg = job.model.layers;
    for (const [k, v] of Object.entries(r.params)) if (refs[k]) { r.start[k] = refs[k].v; if (r.vary.includes(k)) refs[k].v = +v.toPrecision(7); }
    for (const a of r.auto_thickness || []) { const L = model.layers[a.layer]; if (L && L.thk) L.thk.fit = true; }
    if (opt.undo) undoModel = opt.undo;
@@ -875,7 +907,7 @@ $('copyModel').onclick = async () => { const t = JSON.stringify(model, null, 1);
 $('pasteModel').onclick = () => {
  const ta = $('modelText');
  if (ta.hidden || !ta.value.trim()) { ta.hidden = false; ta.value = ''; ta.placeholder = '把模型 JSON 貼在這裡，再按一次「貼上模型 JSON」'; ta.focus(); return; }
- try { const m = JSON.parse(ta.value); if (!m.layers || m.layers.length < 2) throw 0; model = m; renderLayers(); save(); ta.hidden = true; setStatus('模型已套用'); }
+ try { const m = JSON.parse(ta.value); if (!m.layers || m.layers.length < 2) throw 0; model = migrateModel(m); renderLayers(); save(); ta.hidden = true; setStatus('模型已套用'); }
  catch(e) { setStatus('JSON 格式不對'); }
 };
 
@@ -1049,6 +1081,20 @@ function pname(k) {
   return `${nm} · ${m[2].replace(/oscillators_(\d+)__/, (s, j) => `osc${+j+1} `).replace(/poles__(\w+)__/, '$1 pole ').replace('thickness','厚度 nm').replace('e1_offset','ε₁ offset')}`; }
  return k.replace('MO__angle_offset','AOI 偏移 °').replace('MO__thickness_nonuniformity','厚度不均 %');
 }
+// 擬合參數顯示：WVASE（和 WVASE 畫面同單位、同數值）或報告（對外報告用的物理量）。只影響顯示與匯出。
+let pMode = (() => { try { return localStorage.getItem('ef_pmode') === 'report' ? 'report' : 'wvase'; } catch(e) { return 'wvase'; } })();
+const PMODE_NOTE = {wvase: '和 WVASE 畫面相同的名稱、單位、數值', report: '報告用物理量；誤差由 ±90% 和相關矩陣換算'};
+function syncPMode() { document.querySelectorAll('[data-pmode]').forEach(b => { const on = b.dataset.pmode === pMode; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); }); $('pmodeNote').textContent = PMODE_NOTE[pMode]; }
+document.querySelectorAll('[data-pmode]').forEach(b => b.onclick = () => { pMode = b.dataset.pmode; try { localStorage.setItem('ef_pmode', pMode); } catch(e) {} syncPMode(); if (lastRes && lastRes.kind === 'fit') showResult(); });
+syncPMode();
+function layerLabel(i) { const n = model.layers.length, L = model.layers[i]; return i === n-1 ? '基板' : (L && L.name) || 'L'+i; }
+function pRows(r, mode) {
+ let layers = r.layers_cfg;
+ if (!layers) { try { layers = buildConfig().job.model.layers; } catch(e) { layers = []; } }
+ try { return EFCore.paramRows(layers, {params: r.params, vary: r.vary, correlation: r.correlation, corr_names: r.corr_names, start: r.start}, mode, {fom90: r.fom90 || {}, stat90: r.stat90 || {}}); }
+ catch(e) { return r.vary.map(n => ({key: n, layer: null, label: null, unit: null, direct: true, value: r.params[n], start: (r.start || {})[n], err: {fom90: (r.fom90 || {})[n], stat90: (r.stat90 || {})[n]}})); }
+}
+const rowName = (row) => row.layer == null ? pname(row.key) : `${layerLabel(row.layer)} · ${row.label}${row.unit ? ' (' + row.unit + ')' : ''}`;
 const fmt = (v) => v === null || v === undefined || v === '' ? '—' : Math.abs(v) >= 1e4 || (Math.abs(v) < 1e-3 && v !== 0) ? (+v).toExponential(4) : (+v).toPrecision(6);
 function showResult() {
  const r = lastRes;
@@ -1066,7 +1112,13 @@ function showResult() {
    if (big(r.fom90[n]) || big((r.stat90 || {})[n])) return '⚠ 幾乎無約束';
    return '';
   };
-  $('ptab').tBodies[0].innerHTML = r.vary.map(n => { const w = warn(n); return `<tr${w ? ' class="pwarn"' : ''}><td>${esc(pname(n))}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(r.params[n])}</td><td class="num">${r.fom90[n]!=null?'± '+fmt(r.fom90[n]):'—'}</td><td class="num">${(r.stat90||{})[n]!=null?'± '+fmt(r.stat90[n]):'—'}</td><td class="num">${fmt(r.start[n])}</td></tr>`; }).join('') || '<tr><td colspan="5" class="note">沒有勾選要擬合的參數</td></tr>';
+  // 報告模式下，振盪器的換算量是一組：警告標在那組第一列（看這個振盪器所有擬合參數）
+  const rowWarn = (row) => {
+   if (r.vary.includes(row.key)) return warn(row.key);
+   const m = row.key.match(/^(L\d+__oscillators_\d+)#0$/);
+   return m ? [...new Set(r.vary.filter(n => n.startsWith(m[1] + '__')).map(warn).filter(Boolean))].join('、') : '';
+  };
+  $('ptab').tBodies[0].innerHTML = pRows(r, pMode).map(row => { const w = rowWarn(row), e = row.err.fom90, st = row.err.stat90; return `<tr${w ? ' class="pwarn"' : ''}><td>${esc(rowName(row))}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${e!=null?'± '+fmt(e):'—'}</td><td class="num">${st!=null?'± '+fmt(st):'—'}</td><td class="num">${fmt(row.start)}</td></tr>`; }).join('') || '<tr><td colspan="5" class="note">沒有勾選要擬合的參數</td></tr>';
   const cn = r.corr_names || [];
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
   const g = r.global_results || [];
@@ -1078,8 +1130,8 @@ function showResult() {
 }
 $('copyRes').onclick = async () => {
  const r = lastRes; if (!r) return;
- const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差`];
- r.vary.forEach(n => lines.push(`${pname(n)}\t${r.params[n]}\t${r.fom90[n] ?? ''}\t${(r.stat90 || {})[n] ?? ''}`));
+ const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差`];
+ pRows(r, pMode).forEach(row => lines.push(`${rowName(row)}\t${row.value ?? ''}\t${row.err.fom90 ?? ''}\t${row.err.stat90 ?? ''}`));
  copyText(lines.join('\n'), '結果');
 };
 $('copyCurve').onclick = () => {
@@ -1293,8 +1345,10 @@ function csvCell(v) { const s = v == null ? '' : String(v); return /[",\n]/.test
 function reportCsv() {
  const r = lastRes, L = [];
  L.push('# ellipsofit 擬合報告', `# 時間,${new Date().toISOString()}`, `# 起始 MSE,${r.mse_start ?? ''}`, `# MSE,${r.mse}`, `# MSE0 (M=0),${r.mse0 ?? ''}`, `# 引擎,${r.engine || ''}`, `# 迭代,${r.n_iter ?? ''}`, '');
+ L.push(`# 數值單位,${pMode === 'report' ? '報告' : 'WVASE'}`);
  L.push('參數,代號,值,±90% FOM（1.65·MSE·√C_ii）,±90% 統計誤差（1.65·σ，sandwich）,Profile 90% 下限,Profile 90% 上限');
- r.vary.forEach(n => { const p = plRes[n]; L.push([pname(n), n, r.params[n], r.fom90[n], (r.stat90 || {})[n], p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
+ // Profile 區間只對擬合參數本身算過：換算過的量（報告模式的 Drude ρ 等）留空
+ pRows(r, pMode).forEach(row => { const p = row.direct ? plRes[row.key] : null; L.push([rowName(row), row.key, row.value, row.err.fom90, row.err.stat90, p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
  const cn = r.corr_names || [];
  if (cn.length) { L.push('', '相關矩陣', ['', ...cn.map(pname)].map(csvCell).join(',')); r.correlation.forEach((row, i) => L.push([pname(cn[i]), ...row].map(csvCell).join(','))); }
  if (r.psi_fit) { L.push('', '擬合曲線'); const h = ['wavelength_nm']; r.angles.forEach(a => h.push(`psi_meas_${a}`, `psi_fit_${a}`, `delta_meas_${a}`, `delta_fit_${a}`)); if (r.T_fit) h.push('T_meas', 'T_fit'); L.push(h.join(','));
@@ -1311,7 +1365,7 @@ async function reportHtml() {
  const imgs = [];
  for (const [t, title] of [['psi', 'Ψ'], ['del', 'Δ'], ['res', '殘差'], ['T', 'T'], ['nk', 'n, k'], ['e12', 'ε₁, ε₂']]) { if (t === 'T' && !r.T_fit) continue; const src = await plotImage(t); if (src) imgs.push(`<h3>${title}</h3><img src="${src}" alt="${title}">`); }
  const layers = model.layers.map((L, i) => `<tr><td>${i === 0 ? '環境' : i === model.layers.length - 1 ? '基板' : '膜'}</td><td>${e(L.name || L.material || L.kind)}</td><td>${L.thk ? e(L.thk.v) + ' nm' : ''}</td></tr>`).join('');
- const params = r.vary.map(n => { const p = plRes[n]; return `<tr><td>${e(pname(n))}</td><td class="n">${e(fmt(r.params[n]))}</td><td class="n">${r.fom90[n] != null ? '± ' + e(fmt(r.fom90[n])) : '—'}</td><td class="n">${(r.stat90 || {})[n] != null ? '± ' + e(fmt(r.stat90[n])) : '—'}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
+ const params = pRows(r, pMode).map(row => { const p = row.direct ? plRes[row.key] : null; return `<tr><td>${e(rowName(row))}</td><td class="n">${e(fmt(row.value))}</td><td class="n">${row.err.fom90 != null ? '± ' + e(fmt(row.err.fom90)) : '—'}</td><td class="n">${row.err.stat90 != null ? '± ' + e(fmt(row.err.stat90)) : '—'}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
  const cn = r.corr_names || [];
  const corr = cn.length ? `<table><tr><th></th>${cn.map(n => `<th>${e(pname(n))}</th>`).join('')}</tr>${r.correlation.map((row, i) => `<tr><th>${e(pname(cn[i]))}</th>${row.map((v, j) => `<td class="n"${i !== j && Math.abs(v || 0) > 0.9 ? ' style="background:#fcc"' : ''}>${v == null ? '—' : v.toFixed(3)}</td>`).join('')}</tr>`).join('')}</table>` : '<p>無</p>';
  return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>ellipsofit 擬合報告</title><style>body{font-family:system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#111}table{border-collapse:collapse;margin:8px 0;font-size:13px}td,th{border:1px solid #ccc;padding:3px 7px}.n{text-align:right;font-variant-numeric:tabular-nums}img{max-width:100%}h2{margin-top:28px}@media print{.hint{display:none}h2,h3{break-after:avoid}img{break-inside:avoid}}</style></head><body>
@@ -1319,7 +1373,7 @@ async function reportHtml() {
 <h1>ellipsofit 擬合報告</h1><p>${e(new Date().toLocaleString())}　資料：${e(uploaded.R ? uploaded.R.name : '')}${uploaded.T ? '、' + e(uploaded.T.name) : ''}</p>
 <p>${r.mse_start != null ? '起始 MSE ' + e(fmt(r.mse_start)) + '　' : ''}MSE <b>${e(fmt(r.mse))}</b>　MSE0（M=0）${e(fmt(r.mse0))}　引擎 ${e(r.engine)}　${e(r.n_iter)} 次迭代　入射角 ${e(r.angles.join('°, '))}°</p>
 <h2>模型</h2><table><tr><th></th><th>名稱</th><th>厚度</th></tr>${layers}</table>
-<h2>擬合參數</h2><table><tr><th>參數</th><th>值</th><th>±90% FOM</th><th>±90% 統計誤差</th><th>Profile 90% 區間</th></tr>${params}</table>
+<h2>擬合參數</h2><p>數值單位：${pMode === 'report' ? '報告（Drude → ωp、Γ、ρ、τ；Lorentz → E0、γ、Δε；Pole → 位置、Δε₁(0)；誤差由 ±90% 與相關矩陣換算）' : 'WVASE（和 WVASE 畫面相同的名稱、單位、數值）'}</p><table><tr><th>參數</th><th>值</th><th>±90% FOM</th><th>±90% 統計誤差</th><th>Profile 90% 區間</th></tr>${params}</table>
 <p style="font-size:12px;color:#555">FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同），有穿透 T 時常偏小。統計誤差 = 1.65·σ，σ 由只除以量測 σ 的殘差依擬合實際權重推算（sandwich 共變異數），有 T 時比 FOM 準。</p>
 <h2>相關係數矩陣</h2>${corr}<h2>圖</h2>${imgs.join('')}
 <h2>模型 JSON</h2><pre style="font-size:11px;white-space:pre-wrap">${e(JSON.stringify(model))}</pre></body></html>`;
@@ -1470,6 +1524,8 @@ async function photoTRows(raw, unit, src) {
 }
 
 // ---------- ε1 ε2 編輯（拖曳振盪器）----------
+// Drude 的 Br 在 Drd.5/6 是 cm⁻¹：換成 eV 才能放在能量軸上
+const drdK = (o) => (+o.style >= 5 ? EFCore.HC * 1e-7 : 1);
 const OSC_LABEL = {lorentz:'Lorentz', gaussian:'Gaussian', harmonic:'Harmonic', drude:'Drude', tauc_lorentz:'Tauc-Lorentz', cody_lorentz:'Cody-Lorentz', tolo:'TOLO', cpm0:'CPM0', tanguy:'Tanguy'};
 const PRM_LABEL = {amp:'Amp', en:'En (eV)', br:'Br (eV)', Eg:'Eg (eV)', Ep:'Ep (eV)', Et:'Et (eV)', Eu:'Eu (eV)', elo:'Elo (eV)', blo:'Blo (eV)', R:'R', lng:'lng'};
 // 下方數值表：可直接輸入；拖曳時即時更新
@@ -1477,8 +1533,8 @@ function epsEditRows(L, i) {
  const inp = (path, p, lab) => `<label style="display:inline-flex;gap:4px;align-items:center;margin-right:8px">${lab}<input type="number" step="any" data-ep="${path}" value="${esc(p.v)}" aria-label="${esc(lab)}"></label>`;
  let h = `<table><tr><th>項目</th><th>模型</th><th>參數</th></tr>`;
  h += `<tr data-row="e1"><td>ε₁ offset</td><td>常數</td><td>${inp(`layers.${i}.e1`, L.e1, 'ε∞')}</td></tr>`;
- h += `<tr><td>UV pole</td><td>Sellmeier pole</td><td>${inp(`layers.${i}.uvE`, L.uvE, '位置 (eV)')}${inp(`layers.${i}.uvA`, L.uvA, '強度')}</td></tr>`;
- h += `<tr><td>IR pole</td><td>Drude-like pole</td><td>${inp(`layers.${i}.irA`, L.irA, '強度')}</td></tr>`;
+ h += `<tr><td>UV pole</td><td>A/(En²−E²)</td><td>${inp(`layers.${i}.uvE`, L.uvE, '位置 En (eV)')}${inp(`layers.${i}.uvA`, L.uvA, 'A (eV²)')}</td></tr>`;
+ h += `<tr><td>IR pole</td><td>−A/E²（0 eV）</td><td>${inp(`layers.${i}.irA`, L.irA, 'A (eV²)')}</td></tr>`;
  L.osc.forEach((o, j) => { h += `<tr data-row="${j}"><td>osc${j+1}</td><td>${esc(OSC_LABEL[o.type] || o.type)}</td><td>${OSC[o.type].map(k => inp(`layers.${i}.osc.${j}.${k}`, o[k], PRM_LABEL[k] || k)).join('')}</td></tr>`; });
  return h + '</table>';
 }
@@ -1545,10 +1601,10 @@ function drawEps() {
     if (o.type !== 'drude') return;
     // Drude：沒有中心能量。三角形放在 E = Br（夾在圖內），左右拖改 Br、上下拖改 Amp
     g += `<path d="${path(p)}" fill="none" stroke="#7048e8" stroke-width="1" stroke-dasharray="4 3" opacity=".8"/>`;
-    const Eh = Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, num(o.br.v, 0.5))), hx = s.x(Eh), hy = s.y(at(p, Eh));
+    const Eh = Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, num(o.br.v, 0.5) * drdK(o))), hx = s.x(Eh), hy = s.y(at(p, Eh));
     const lab = `osc${j+1} Drude`, right = hx > s.W - 170;
     g += `<path class="h" data-h="drude" data-j="${j}" d="M${hx},${hy-11}L${hx+10},${hy+7}L${hx-10},${hy+7}Z" fill="#7048e8" stroke="#fff" stroke-width="2"><title>${lab}：左右拖改 Br、上下拖改 Amp</title></path><text x="${hx+(right?-14:14)}" y="${hy-10}" text-anchor="${right?'end':'start'}">${lab}</text>`;
-    if (eps.drag && eps.drag.j === j) g += `<text class="val" x="${hx+(right?-14:14)}" y="${hy+8}" text-anchor="${right?'end':'start'}">Amp ${+(+o.amp.v).toPrecision(4)} · Br ${+(+o.br.v).toPrecision(3)} eV</text>`;
+    if (eps.drag && eps.drag.j === j) g += `<text class="val" x="${hx+(right?-14:14)}" y="${hy+8}" text-anchor="${right?'end':'start'}">Amp ${+(+o.amp.v).toPrecision(4)} · Br ${+(+o.br.v).toPrecision(3)} ${drdK(o) === 1 ? 'eV' : 'cm⁻¹'}</text>`;
     return;
    }
    g += `<path d="${path(p)}" fill="none" stroke="#e8590c" stroke-width="1" stroke-dasharray="4 3" opacity=".7"/>`;
@@ -1576,7 +1632,7 @@ $('epsSvg').addEventListener('pointerdown', (e) => {
  const s = epsScale(), r = $('epsSvg').getBoundingClientRect();
  const y0 = s.iy(e.clientY - r.top);
  eps.drag = {kind:h.dataset.h, j: h.dataset.h === 'e1' ? undefined : j, L, o, y0, amp0: o ? num(o.amp.v, 1) : 0, e10: num(L.e1.v, 1),
-  peak0: o && eps.data.parts[j] ? at(eps.data.parts[j], o.en ? num(o.en.v, 3) : Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, num(o.br.v, 0.5)))) : 1,
+  peak0: o && eps.data.parts[j] ? at(eps.data.parts[j], o.en ? num(o.en.v, 3) : Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, num(o.br.v, 0.5) * drdK(o)))) : 1,
   E0: s.ix(e.clientX - r.left), br0: o && o.br ? num(o.br.v, 0.5) : 0};
  $('epsSvg').setPointerCapture(e.pointerId); e.preventDefault();
 });
@@ -1588,7 +1644,7 @@ $('epsSvg').addEventListener('pointermove', (e) => {
  if (D.kind === 'peak') { D.o.en.v = r4(E); if (Math.abs(D.peak0) > 1e-6) D.o.amp.v = r4(Math.max(1e-3, D.amp0 * y / D.peak0)); }
  else if (D.kind === 'drude') {
   // Br 用倍率：往右拖 0.5 eV 變兩倍（Drude 的 Br 常小於圖的範圍，直接對應位置會卡在邊界）
-  D.o.br.v = r4(Math.min(20, Math.max(0.001, D.br0 * Math.pow(2, (E - D.E0) / 0.5))));
+  D.o.br.v = r4(Math.min(20 / drdK(D.o), Math.max(0.001 / drdK(D.o), D.br0 * Math.pow(2, (E - D.E0) / 0.5))));
   if (Math.abs(D.peak0) > 1e-6) D.o.amp.v = r4(Math.max(1e-3, D.amp0 * y / D.peak0));
  }
  else if (D.kind === 'br') D.o.br.v = r4(Math.max(0.01, 2 * (E - num(D.o.en.v, 3))));
@@ -1626,7 +1682,7 @@ $('recBox').addEventListener('click', async (e) => {
  const b = e.target.closest('button'); if (!b || !dbx) return;
  if (b.dataset.delPre) { await dbx.doc('presets/' + b.dataset.delPre).delete().catch(() => {}); presets = presets.filter(p => p.id !== b.dataset.delPre); renderDb(); renderLayers(); }
  if (b.dataset.delRec) { await dbx.doc('fits/' + b.dataset.delRec).delete().catch(() => {}); records = records.filter(r => r.id !== b.dataset.delRec); renderDb(); }
- if (b.dataset.useRec) { const r = records.find(x => x.id === b.dataset.useRec); if (r) { undoModel = clone(model); model = JSON.parse(r.model); $('undo').disabled = false; renderLayers(); save(); setStatus('已載入紀錄的模型，可以直接擬合'); } }
+ if (b.dataset.useRec) { const r = records.find(x => x.id === b.dataset.useRec); if (r) { undoModel = clone(model); model = parseModel(r.model); $('undo').disabled = false; renderLayers(); save(); setStatus('已載入紀錄的模型，可以直接擬合'); } }
 });
 async function saveRecord(r) {
  if (!dbx || !dataInfo) return;
@@ -1649,7 +1705,7 @@ function applyPreset(L, p) {
  undoModel = clone(model); $('undo').disabled = false;
  const keep = {thk: L.thk, name: L.name};
  for (const k of Object.keys(L)) delete L[k];
- Object.assign(L, JSON.parse(p.layer), keep);
+ Object.assign(L, migrateLayer(JSON.parse(p.layer)), keep);
  if (!L.name) L.name = p.name;
  renderLayers(); save(); if (tab === 'eps') { epsLayers(); refreshEps(); }
  setStatus(`已帶入材料預設「${p.name}」（厚度保留不變）`);
@@ -1668,9 +1724,9 @@ async function autoA(final = true) {
  const cands = [{label: '目前模型', m: clone(model)}];
  // 各膜層若有同名預設，也試「套用預設」的版本
  const withPre = clone(model); let usedPre = false;
- withPre.layers.forEach((L, i) => { if (i > 0 && i < withPre.layers.length-1) { const p = presets.find(x => x.name.toLowerCase() === String(L.name||'').toLowerCase()); if (p) { const keep = {thk: L.thk, name: L.name}; for (const k of Object.keys(L)) delete L[k]; Object.assign(L, JSON.parse(p.layer), keep); usedPre = true; } } });
+ withPre.layers.forEach((L, i) => { if (i > 0 && i < withPre.layers.length-1) { const p = presets.find(x => x.name.toLowerCase() === String(L.name||'').toLowerCase()); if (p) { const keep = {thk: L.thk, name: L.name}; for (const k of Object.keys(L)) delete L[k]; Object.assign(L, migrateLayer(JSON.parse(p.layer)), keep); usedPre = true; } } });
  if (usedPre) cands.push({label: '目前模型＋材料預設', m: withPre});
- for (const r of records) if (r.nfilm === nf && r.sub === sub) { try { cands.push({label: `${r.label}（${new Date(r.created).toLocaleDateString()}，${r.file || ''}）`, m: JSON.parse(r.model)}); } catch(e) {} }
+ for (const r of records) if (r.nfilm === nf && r.sub === sub) { try { cands.push({label: `${r.label}（${new Date(r.created).toLocaleDateString()}，${r.file || ''}）`, m: parseModel(r.model)}); } catch(e) {} }
  const seen = new Set(), list = cands.filter(c => { const k = JSON.stringify(c.m.layers); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 25);
  try {
   for (let i = 0; i < list.length; i++) {
@@ -1770,7 +1826,7 @@ const autoCands = [];
 function oscToLayer(L, c) {
  const B = {amp:[0, 1e4], en:[0.05, 30], br:[0.01, 20], Eg:[0.1, 10]};
  return {kind:'genosc', name: L.name, thk: P(+c.thickness.toPrecision(6), true, 0, 5000), e1: P(+c.e1_offset.toPrecision(6), true, -20, 50),
-  uvE: P(10, false, 5, 30), uvA: P(0, false, 0, 500), irA: P(0, false, 0, 100),
+  uvE: P(10, false, 5, 30), uvA: P(0, false, 0, 1e5), irA: P(0, false, 0, 100), pv: 2,
   osc: c.oscillators.map(o => { const r = {type: o.type}; for (const k of OSC[o.type]) r[k] = P(+(+o[k]).toPrecision(6), true, B[k][0], B[k][1]); return r; })};
 }
 async function autoB(extra) {
@@ -1829,7 +1885,12 @@ function quickToLayer(L, c) {
  const out = oscToLayer(L, c);
  out.thk = thk;
  out.e1 = P(+(+c.e1_offset).toPrecision(6), c.fit_e1 !== false, -20, 50);
- if (c.pole) { out.uvE = P(+(+c.pole.position).toPrecision(6), false, 0.1, 100); out.uvA = P(+(+c.pole.magnitude).toPrecision(6), true, 0, 500); }
+ if (c.pole) {
+  // Auto fit 回傳舊慣例 magnitude（= A/En²）；換成 WVASE 的 A（eV²）
+  const pos = +c.pole.position, f = pos > 0 ? pos * pos : 1;
+  out.uvE = P(+pos.toPrecision(6), false, 0.1, 100);
+  out.uvA = P(+(c.pole.A != null ? +c.pole.A : +c.pole.magnitude * f).toPrecision(6), true, 0, +(500 * f).toPrecision(6));
+ }
  return out;
 }
 function ensureFilm() { if (model.layers.length < 3) { model.layers.splice(1, 0, dlFilm('薄膜')); save(); renderLayers(); fillAutoLayers(); } }

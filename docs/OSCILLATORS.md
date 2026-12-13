@@ -1,121 +1,147 @@
-# 振盪器類型對照表
+# 振盪器公式與參數慣例
 
-ellipsofit 多振盪器模型（程式內部名稱 GenOsc）支援的振盪器類型與其物理意義。
+ellipsofit 的多振盪器模型（程式內部名稱 GenOsc）採用和 J.A. Woollam WVASE「General Oscillator」相同的公式與參數慣例：同一組 Amp、En、Br、style 輸入兩邊，算出的 ε 一樣。本文列出程式實際使用的公式（`ellipsometry/core/dispersion.py`、`ellipsometry/core/oscillators.py`；網頁的 `webapp/core.js` 與之逐點一致，見 `tests/test_js_core.py`）。
 
-## 公式對照
+- 光子能量 $E$（eV），$\varepsilon = \varepsilon_1 + i\varepsilon_2$。
+- 出處：WVASE 手冊 Vol. 2「Modeling and Fitting」第 8 章（GenOsc），頁碼以手冊的 8-n 表示。
+- 和教科書寫法不同的地方，在各節的「注意」標出。
 
-所有公式中：`E` = 光子能量 (eV)，`i` = √-1，輸出 ε = ε₁ + i·ε₂。
+## 整層結構
 
-### Lorentz（標準振盪器）
+$$
+\varepsilon(E) = \varepsilon_{1,\text{offset}} + \varepsilon_{\text{Pole}\,\#1}(E) + \varepsilon_{\text{Pole}\,\#2}(E) + \sum_i \varepsilon_{\text{osc},i}(E)
+$$
 
-```
-ε(E) = Amp · En² / (En² − E² − i·Br·E)
-```
+## Pole（UV pole = Pole #1，IR pole = Pole #2）
 
-- **物理：** 古典 Lorentz 阻尼振盪器，內帶 KK 一致性
-- **參數：** Amp（振幅，無單位）/ En（中心能量 eV）/ Br（FWHM 展寬 eV）
-- **適用：** 透明區的折射率調整、單峰吸收、interband 躍遷
-
----
-
-### Gaussian
-
-```
-ε₂(E) = Amp · [exp(-((E-En)/σ)²) − exp(-((E+En)/σ)²)]    其中 σ = Br / (2√ln2)
-ε₁(E) = Kramers-Kronig 從 ε₂ 數值反推
-```
-
-- **物理：** 高斯峰（非 Lorentz 拖尾）+ KK 確保因果性
-- **參數：** Amp / En / Br（FWHM）
-- **適用：** 非晶吸收峰、振動峰、雜質吸收
-
----
-
-### Drude（自由電子，金屬必備）
-
-```
-ε(E) = −Amp / (E² + i·Br·E)        其中 Amp = ωp²（plasma 頻率平方）
-                                          Br  = Γ（散射阻尼）
-```
-
-- **物理：** 自由電子氣體，**沒有共振能量**（峰在 E=0）
-- **參數：** Amp (eV²)/ Br (eV)，**沒有 En**
-- **適用：** 金屬（Au、Ag、Al、Cu）、高摻雜半導體
-- **典型值：** Au ωp²≈81 eV² (ωp≈9 eV)，Γ≈0.07 eV
-
----
-
-### Tauc-Lorentz（非晶半導體）
-
-```
-ε₂(E) = Amp · En · Br · (E − Eg)² / [E · ((E²−En²)² + Br²·E²)]    for E > Eg
-ε₂(E) = 0                                                          for E ≤ Eg
-ε₁(E) = Jellison-Modine 1996 解析式
-```
-
-- **物理：** Tauc band edge + Lorentz oscillator，KK 一致
-- **參數：** Amp / En / Br / Eg（bandgap）
-- **適用：** a-Si、a-SiN、a-Ge、非晶氧化物
-
----
-
-### Harmonic
-
-```
-ε(E) = Amp · En² / (En² − E² − i·Br·E)
-```
-
-- **物理：** 同 Lorentz（在常見商用軟體是別名）
-- **參數：** Amp / En / Br
-- **適用：** 等同 Lorentz
-
----
-
-## 參數需求快查
-
-| 類型 | Amp | En | Br | Eg | 共幾個 |
-|--|:--:|:--:|:--:|:--:|:--:|
-| `lorentz` | ✅ | ✅ | ✅ | – | 3 |
-| `gaussian` | ✅ | ✅ | ✅ | – | 3 |
-| `harmonic` | ✅ | ✅ | ✅ | – | 3 |
-| **`drude`** | ✅ | ❌ | ✅ | – | **2** |
-| `tauc_lorentz` | ✅ | ✅ | ✅ | ✅ | 4 |
-
----
-
-## Layer-level 參數（所有振盪器共用）
-
-GenOsc 整層的設定，**不屬於任何單一振盪器**：
+$$
+\varepsilon_1^{\text{pole}}(E) = \frac{A}{E_n^2 - E^2}, \qquad E_n = 0:\ \ \varepsilon_1^{\text{pole}} = -\frac{A}{E^2}
+$$
 
 | 參數 | 單位 | 意義 |
 |--|--|--|
-| `e1_offset` | 無 | 高頻介電常數 ε∞（相當於 1 + UV pole 貢獻）|
-| `Egap` | eV | 全模型 bandgap（給 Tauc-Lorentz 用）|
-| `uv_pole` | (eV, 無) | UV pole 位置與強度（高頻吸收外推）|
-| `ir_pole` | (eV, 無) | IR pole 位置與強度（低頻吸收外推）|
+| 位置 $E_n$ | eV | 量測範圍外的吸收位置（UV pole 在高能端；IR pole 固定在 0 eV）|
+| 強度 $A$ | eV² | WVASE 的 Pole Mag；`.mat` 檔存的就是這個值 |
 
-```
-ε_total(E) = e1_offset
-           + UV_pole 貢獻 (ε₁ only)
-           + IR_pole 貢獻 (ε₁ only)
-           + Σ_i ε_oscillator_i(E)
-```
+- 只貢獻 $\varepsilon_1$，沒有吸收。出處：手冊 8-14（Pole #1 & #2）。
+- 換成 Sellmeier 寫法：$A/(E_n^2-E^2) = B\,\lambda^2/(\lambda^2-\lambda_n^2)$，其中 $B = A/E_n^2$（對 $\varepsilon_1(0)$ 的貢獻 $\Delta\varepsilon_1(0)$）、$\lambda_n = hc/E_n$。
+- 0 eV 的 IR pole 等於沒有阻尼的 Drude 項，$A = \omega_p^2$。
 
----
+**存檔版本（2026-12 起）。** 舊版 ellipsofit 的 UV pole 強度存的是 $B = A/E_n^2$（無單位）。現在網頁、Python、存檔一律用 $A$（eV²）：
 
-## 選擇建議
+- 網頁模型 JSON 帶 `"ver": 2`，每個多振盪器層帶 `"pv": 2`。沒有這兩個標記的舊模型（瀏覽器裡存的、貼上的 JSON、雲端擬合紀錄、材料預設）載入時，UV pole 的值和上下限乘 $E_n^2$；IR pole 在 0 eV，$A$ 和舊值相同，不用換。
+- config／材料規格：`{"position": 10, "A": 30}` 是新寫法；舊的 `{"position": 10, "magnitude": 0.3}` 仍可讀（$A = \text{magnitude}\cdot E_n^2$），擬合路徑 `poles.uv.magnitude` 也照舊可用。
 
-| 情境 | 建議模型 |
+## Lorentz（Lor.n）
+
+$$
+\varepsilon(E) = \frac{a\,B_r\,E_n}{E_n^2 - E^2 - iB_rE}, \qquad a = \varepsilon_2(E_n)\ \text{（峰高）}
+$$
+
+style 決定 Amp 怎麼換成峰高 $a$（手冊 8-9、8-10）：
+
+| style | 峰高 $a$ | Amp 單位 | En、Br 單位 | 展開 |
+|--|--|--|--|--|
+| Lor.0 | Amp | 無 | eV | $\text{Amp}\,B_rE_n/(E_n^2-E^2-iB_rE)$ |
+| Lor.1 | Amp/Br | eV | eV | $\text{Amp}\,E_n/(\dots)$ |
+| Lor.2（預設）| Amp·En/Br | 無 | eV | $\text{Amp}\,E_n^2/(\dots)$，Amp = $\Delta\varepsilon_1(0)$ |
+| Lor.5 / 6 / 7 | 同 .0 / .1 / .2 | 無 / cm⁻¹ / 無 | cm⁻¹ | En、Br 先換成 eV（1 cm⁻¹ = 1.2398×10⁻⁴ eV）|
+
+- Br 是 $\varepsilon_2$ 峰的展寬（約等於 FWHM）。
+- **注意：** 教科書常寫成 $f\,\omega_p^2/(\omega_0^2-\omega^2-i\gamma\omega)$；對應關係是 $\gamma = B_r$、$f\omega_p^2 = a\,B_rE_n$。
+
+## Harmonic（Har.n）
+
+$$
+\varepsilon(E) = \frac{a\,B_r\,E_n}{E_n^2 - E^2 + B_r^2/4 - iB_rE}
+$$
+
+- $a$ 依 style 同 Lorentz 表（Har.0/1/2/5/6/7）。
+- **注意：** 分母多了 $+B_r^2/4$，所以 Harmonic 和 Lorentz 不是同一個公式；$B_r$ 小時兩者接近。
+
+## Gaussian（Gau.n）
+
+$$
+\varepsilon_2(E) = a\left[e^{-\left(\frac{E-E_n}{\sigma}\right)^2} - e^{-\left(\frac{E+E_n}{\sigma}\right)^2}\right],\qquad \sigma = \frac{B_r}{2\sqrt{\ln 2}}
+$$
+
+$$
+\varepsilon_1(E) = \frac{2a}{\sqrt{\pi}}\left[D\!\left(\frac{E+E_n}{\sigma}\right) - D\!\left(\frac{E-E_n}{\sigma}\right)\right]\quad(D = \text{Dawson 函數，解析 KK})
+$$
+
+- Br = FWHM，$a$ 依 style（預設 Gau.0：Amp = 峰高）。
+
+## Drude（Drd.n，沒有 En）
+
+| style | 公式 | Amp | Br | $\omega_p^2$（eV²）|
+|--|--|--|--|--|
+| Drd.0 | $-\text{Amp}\,B_r/(E^2 + iB_rE)$ | eV | eV | Amp·Br |
+| Drd.1（預設）| $-\text{Amp}/(E^2 + iB_rE)$ | eV² | eV | Amp |
+| Drd.5 | 同 Drd.0 | cm⁻¹ | cm⁻¹ | Amp·Br·$k^2$ |
+| Drd.6 | 同 Drd.1 | cm⁻² | cm⁻¹ | Amp·$k^2$ |
+
+$k$ = 1 cm⁻¹ 的能量（eV）。出處：手冊 8-20。
+
+- 統一寫法：$\varepsilon(E) = -\omega_p^2/(E^2 + i\Gamma E)$，$\Gamma = B_r$（cm⁻¹ style 乘 $k$）。這就是教科書的 Drude 式（以 eV 表示 $\hbar\omega_p$、$\hbar\Gamma$）。
+- 電阻率與散射時間（`drude_rt` 振盪器，或報告模式的換算）：
+
+$$
+\rho = \frac{\hbar\,\Gamma}{\varepsilon_0\,\omega_p^2},\qquad \tau = \frac{\hbar}{\Gamma}
+$$
+
+- 例（手冊圖 8-22）：Drd.1 Amp = 0.20385 eV²、Br = 0.08227 eV，等於 ρ = 0.003 Ω·cm、τ = 8 fs（`tests/test_param_display.py` 驗證）。
+- 舊版 ellipsofit 的 Drude 一律當 Drd.1；現在 style 留空也還是 Drd.1，舊模型結果不變。
+- **`.mat` 匯入：** Drude 行（type 6）照 [Genosc-Parser](https://github.com/ivergara/genosc-parser) 讀成「Amp、Br」兩欄，style 在第三個整數欄。這個排法還沒用 WVASE 實際存出的 Drude `.mat` 驗證；若第二欄是 0 而第三欄大於 0，改當成「Amp、En(=0)、Br」。
+
+## Tauc-Lorentz
+
+$$
+\varepsilon_2(E) = \frac{A\,E_0\,C\,(E-E_g)^2}{\left[(E^2-E_0^2)^2 + C^2E^2\right]E}\quad (E > E_g),\qquad 0\ \ (E \le E_g)
+$$
+
+- $\varepsilon_1$：Jellison & Modine (1996) 解析 KK（不含 $\varepsilon_\infty$）。
+- 參數 Amp（eV）、En = $E_0$、Br = $C$、Eg，都是 eV。WVASE 內部限制 $E_g < E_0$、$C < 2E_0$（手冊 8-23）。
+
+## Cody-Lorentz
+
+$$
+\varepsilon_2(E) = \frac{(E-E_g)^2}{(E-E_g)^2 + E_p^2}\cdot\frac{A\,E_0\,B_r\,E}{(E^2-E_0^2)^2 + B_r^2E^2}\quad (E > E_g + E_t)
+$$
+
+- $E \le E_g + E_t$ 時是 Urbach 尾巴 $\frac{E_1}{E}\,e^{(E-E_g-E_t)/E_u}$；$E_t$ 是相對 $E_g$ 的偏移（手冊 8-24）。$\varepsilon_1$ 用數值 KK。
+
+## 其他
+
+| 類型 | 公式 |
 |--|--|
-| 已知是純金屬（Au, Ag, Al）| Drude + 1-2 Lorentz（interband 修正） |
-| 透明介電（SiO2, Al2O3, MgO） | Cauchy 或 Sellmeier |
-| 半導體 (Si, GaAs) | Tauc-Lorentz × 1-3 |
-| 非晶半導體 (a-Si) | Tauc-Lorentz × 2-3 |
-| 不確定材料 | Lorentz × N + Drude（依 pseudo-ε 形狀） |
+| TOLO | $A\,\dfrac{E_{LO}^2 - E^2 - iB_{LO}E}{E_{TO}^2 - E^2 - iB_{TO}E}$，$A$ 依 style 0/1/2（5/6/7 用 cm⁻¹）|
+| CPPB | $\Phi e^{i\theta}\left(\dfrac{\Gamma}{2E_g - 2E - i\Gamma}\right)^{\mu}$；$\mu = 0$ 時 $\Phi e^{i\theta}\ln(2E_g-2E-i\Gamma)$ |
+| CPM0–3 | Adachi 臨界點模型（手冊 8-41）|
+| Tanguy | Wannier 激子（手冊 8-42；Tanguy, PRL 75, 4090 (1995)）|
+
+## 顯示切換：「WVASE」與「報告」
+
+網頁「擬合參數」上方的「數值單位」只改顯示和匯出（參數表、複製結果、CSV、HTML 報告），擬合本身不變。選擇記在瀏覽器裡。
+
+| 模型 | WVASE（和 WVASE 畫面一樣）| 報告 |
+|--|--|--|
+| 厚度 | nm | nm |
+| Pole | Pole #1/#2 Pos（eV）、Mag $A$（eV²）| 位置（eV）、$\Delta\varepsilon_1(0) = A/E_n^2$；0 eV pole → $\omega_p = \sqrt{A}$ |
+| Drude | Amp、Br（依 Drd style 的單位）| $\omega_p$（eV）、$\Gamma$（eV）、$\rho$（μΩ·cm）、$\tau$（fs）|
+| Lorentz | Amp、En、Br（依 Lor style）| $E_0$、$\gamma$（eV）、$\Delta\varepsilon = a\,B_r/E_n$ |
+| Harmonic | Amp、En、Br | $E_0$、$\gamma$、$\Delta\varepsilon = a B_rE_n/(E_n^2 + B_r^2/4)$ |
+| Gaussian | Amp、En、Br | 中心、FWHM（eV）、$\varepsilon_2$ 峰值 |
+| TOLO、CPPB | Amp、En、Br… | cm⁻¹ style 換成 eV |
+| 其他 | 原值 | 原值 |
+
+- 報告模式的誤差（± 90% FOM 和 ± 90% 統計誤差兩欄各自換算）用 Jacobian 和相關矩陣傳遞：$\sigma_q^2 = \sum_{ij} \frac{\partial q}{\partial p_i}\frac{\partial q}{\partial p_j}\sigma_i\sigma_j\rho_{ij}$，偏導數用中央差分（相對步長 10⁻⁶）。只依賴固定參數的量不顯示誤差。統計誤差欄也用同一個相關矩陣（FOM 的 $C$）；它本身來自 sandwich 共變異數，相關係數可能略有不同，所以換算後的統計誤差是近似值。
+- Profile 90% 區間只對擬合參數本身算；換算過的量（例如 ρ）留空。相關矩陣維持擬合參數的名稱。
+- 程式：`ellipsometry/core/param_display.py`（Python）與 `webapp/core.js` 的 `paramRows`，兩邊由 `tests/test_param_display.py` 對照。
 
 ## 參考資料
 
-- 商用橢偏軟體手冊的 General Oscillator Layer 章節
-- Jellison & Modine, *Appl. Phys. Lett.* 69, 371 (1996) — Tauc-Lorentz 解析 KK
-- Rakić et al., *Appl. Opt.* 34, 4755 (1995) — Drude-Lorentz for Au/Ag/Al/Cu
-- Johnson & Christy, *Phys. Rev. B* 6, 4370 (1972) — Au/Ag/Cu 經典資料
+- J.A. Woollam Co., *Guide to Using WVASE*, Vol. 2, ch. 8 (General Oscillator Layer).
+- G.E. Jellison Jr. & F.A. Modine, *Appl. Phys. Lett.* 69, 371 (1996) — Tauc-Lorentz。
+- A.S. Ferlauto et al., *J. Appl. Phys.* 92, 2424 (2002) — Cody-Lorentz。
+- B. Tanguy, *Phys. Rev. Lett.* 75, 4090 (1995) — Tanguy 激子。
+- I. Vergara, Genosc-Parser, https://github.com/ivergara/genosc-parser — `.mat` 振盪器行的欄位順序。

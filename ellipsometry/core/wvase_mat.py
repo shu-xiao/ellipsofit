@@ -215,19 +215,15 @@ def _parse_genosc(lines: list[str], name: str) -> GenOsc:
             oscillators.append(osc)
 
     # 建 GenOsc model
-    # WVASE pole 公式：ε1_pole = mag / (pos² − E²)
-    # 我們 Pole class 內：
-    #   pos > 0：ε1_contrib = mag · pos² / (pos² − E²) → mag_internal = WVASE_mag / pos²
-    #   pos == 0（0 eV IR pole）：ε1_contrib = −mag / E² → 直接用 WVASE_mag
+    # WVASE pole 公式（Vol.2 GenOsc Pole #1 & #2）：ε1_pole = A / (En² − E²)，A 單位 eV²。
+    # .mat 存的就是 A（Pole Mag），Pole 直接用 A，數值和 WVASE 畫面一樣。
+    # En = 0（0 eV IR pole）時為 −A / E²。
     uv_pole = None
     ir_pole = None
     if uv_mag != 0 and uv_pos > 0:
-        uv_pole = Pole(position=uv_pos, magnitude=uv_mag / (uv_pos ** 2))
-    if ir_mag != 0:
-        if ir_pos > 0:
-            ir_pole = Pole(position=ir_pos, magnitude=ir_mag / (ir_pos ** 2))
-        elif ir_pos == 0:
-            ir_pole = Pole(position=0.0, magnitude=ir_mag)
+        uv_pole = Pole(position=uv_pos, A=uv_mag)
+    if ir_mag != 0 and ir_pos >= 0:
+        ir_pole = Pole(position=ir_pos, A=ir_mag)
 
     return GenOsc(
         e1_offset=e1_offset,
@@ -266,6 +262,13 @@ def _parse_osc_line(vals: list[float], name: str):
     amp = p[0] if len(p) > 0 else 0.0
     en  = p[1] if len(p) > 1 else 0.0
     br  = p[2] if len(p) > 2 else 0.0
+    if osc_name == 'drude':
+        # Drude 沒有 En：參數順序 Amp, Br（依 Genosc-Parser 的 DrudeOsc(row[3], row[4])）。
+        # 尚未用 WVASE 實際存出的 Drude .mat 驗證；若第 2 欄是 0 而第 3 欄 > 0，
+        # 當成 Amp, En(=0), Br 的排法。
+        b1 = p[1] if len(p) > 1 else 0.0
+        b2 = p[2] if len(p) > 2 else 0.0
+        en, br = 0.0, (b1 if b1 > 0 or b2 <= 0 else b2)
     eg  = p[3] if (len(p) > 3 and osc_name in ('tauc_lorentz', 'cody_lorentz')) else 0.0
     extra = {}
     if osc_name == 'cody_lorentz':
@@ -274,7 +277,8 @@ def _parse_osc_line(vals: list[float], name: str):
                  'Eu': p[6] if len(p) > 6 else 0.0}
     # 第三欄 = WVASE style（0/1/2 eV、5/6/7 cm⁻¹；手冊 Vol2 8-9）。
     # 例：MgO_g.mat 的 '1 0 5 …' = Lor.5（En 396.66 cm⁻¹ = MgO TO 聲子）
-    style = int(vals[2]) if osc_name in ('lorentz', 'gaussian', 'harmonic') else None
+    # Drude：Drd.0 / Drd.1（eV）、Drd.5 / Drd.6（cm⁻¹）；手冊 Vol2 8-20
+    style = int(vals[2]) if osc_name in ('lorentz', 'gaussian', 'harmonic', 'drude') else None
     return GenOscOscillator(
         type=osc_name, amp=amp, en=en, br=br, Eg=eg, active=True, style=style, **extra,
     )

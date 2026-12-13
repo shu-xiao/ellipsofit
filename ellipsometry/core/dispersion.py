@@ -525,23 +525,87 @@ class Gaussian(DispersionModel):
 # 10. GenOsc — WVASE 風格綜合模型
 # =============================================================================
 
-@dataclass
 class Pole:
-    """UV / IR pole — 只對 ε1 有貢獻（無吸收）
+    """UV / IR pole — 只對 ε1 有貢獻（無吸收），與 WVASE GenOsc「Pole」相同
 
-    - position > 0：ε1_pole(E) = Mag·E_pole² / (E_pole² − E²)
-    - position == 0（WVASE 0 eV IR pole，A/(En²−E²) 在 En=0）：ε1_pole(E) = −Mag / E²
+    WVASE 慣例（WVASE Vol.2 GenOsc「Pole #1 & #2」）：
+        ε1_pole(E) = A / (En² − E²)
+        A  = 強度（WVASE 的 Pole Mag，單位 eV²）
+        En = 位置（eV）；En = 0 時為 −A / E²（Drude 型的 IR pole）
+
+    標準參數是 A（eV²），和 WVASE 顯示、.mat 檔存的數值一樣。
+
+    舊版存檔用 magnitude（無單位，ε1(0) 的增量 Δε1(0) = A/En²）。為了相容：
+      - Pole(position, magnitude=…) 仍可用，代表舊慣例，A = magnitude·En²
+      - .magnitude 屬性可讀寫（En > 0 時 = A/En²；En = 0 時 = A）
+    兩種寫法記住「以哪個為準」：用 A 建立／設定時，改位置 A 不變（WVASE 行為）；
+    用 magnitude 建立／設定時，改位置 Δε1(0) 不變（舊版行為），舊模型擬合結果不變。
     """
-    position: float       # eV
-    magnitude: float
+
+    def __init__(self, position: float, A: Optional[float] = None,
+                 magnitude: Optional[float] = None):
+        if A is not None and magnitude is not None:
+            raise ValueError('Pole: A 和 magnitude 只能給一個')
+        self.position = float(position)
+        if A is not None:
+            self._A, self._by_A = float(A), True
+        else:
+            self._mag, self._by_A = float(magnitude or 0.0), False
+
+    # --- WVASE 強度 A（eV²）---
+    @property
+    def A(self) -> float:
+        if self._by_A:
+            return self._A
+        return self._mag * self.position ** 2 if self.position != 0 else self._mag
+
+    @A.setter
+    def A(self, v: float):
+        self._A, self._by_A = float(v), True
+
+    # --- 舊慣例 magnitude = Δε1(0)（En = 0 時等於 A）---
+    @property
+    def magnitude(self) -> float:
+        if not self._by_A:
+            return self._mag
+        return self._A / self.position ** 2 if self.position != 0 else self._A
+
+    @magnitude.setter
+    def magnitude(self, v: float):
+        self._mag, self._by_A = float(v), False
+
+    def __repr__(self):
+        return f'Pole(position={self.position!r}, A={self.A!r})'
+
+    def __eq__(self, other):
+        if not isinstance(other, Pole):
+            return NotImplemented
+        return (np.isclose(self.position, other.position, rtol=1e-12, atol=0)
+                and np.isclose(self.A, other.A, rtol=1e-12, atol=1e-300))
+
+    def to_spec(self) -> dict:
+        return {'position': self.position, 'A': self.A}
 
     def eps1_contrib(self, E_eV: np.ndarray) -> np.ndarray:
         E = np.asarray(E_eV, dtype=float)
-        if self.magnitude == 0:
+        A = self.A
+        if A == 0:
             return np.zeros_like(E)
         if self.position == 0:
-            return -self.magnitude / (E ** 2)
-        return self.magnitude * self.position**2 / (self.position**2 - E**2)
+            return -A / (E ** 2)
+        return A / (self.position ** 2 - E ** 2)
+
+
+def pole_spec_merge(base: dict, override: dict) -> dict:
+    """合併 pole spec：override 給了 A 就丟掉 base 的 magnitude，反之亦然"""
+    out = dict(base or {})
+    ov = dict(override or {})
+    if 'A' in ov:
+        out.pop('magnitude', None)
+    if 'magnitude' in ov:
+        out.pop('A', None)
+    out.update(ov)
+    return out
 
 
 @dataclass
@@ -608,6 +672,26 @@ class GenOscOscillator:
         else:
             a_peak = amp * en / br
         return a_peak, en, br
+
+    def drude_params(self) -> tuple:
+        """Drude 的 (ωp² [eV²], Γ [eV])，依 WVASE Drude style（手冊 Vol.2 8-20）：
+
+            Drd.0：ε = −Amp·Br/(E² + iBr·E)     Amp [eV]、Br [eV]     → ωp² = Amp·Br
+            Drd.1：ε = −Amp/(E² + iBr·E)        Amp [eV²]、Br [eV]    → ωp² = Amp
+            Drd.5：同 Drd.0，Amp、Br 用 cm⁻¹                          → ωp² = Amp·Br·k²
+            Drd.6：同 Drd.1，Amp 用 cm⁻²、Br 用 cm⁻¹                  → ωp² = Amp·k²
+        k = 1 cm⁻¹ 換成 eV。style None 視為 Drd.1（舊版行為）。
+        """
+        style = 1 if self.style is None else int(self.style)
+        if style not in (0, 1, 5, 6):
+            raise ValueError(f'不支援的 Drude style: {style}')
+        k = _CM1_TO_EV if style >= 5 else 1.0
+        g = self.br * k
+        if style in (0, 5):
+            wp2 = self.amp * self.br * k * k
+        else:
+            wp2 = self.amp * k * k
+        return max(wp2, 0.0), g
 
 
 # 每種振盪器需要的參數（GUI 與驗證用）
@@ -730,8 +814,9 @@ def _genosc_term(osc, E, egap_default):
         a_pk, en, br = osc.peak_params()
         return _osc.gaussian_eps(E, a_pk, en, br)
     if t == 'drude':
-        # Drude 在 GenOsc 內以 (Amp, Br) = (ωₚ², Γ) 詮釋（無 En）
-        return _drude_eps(E, np.sqrt(max(osc.amp, 0)), osc.br)
+        # Drude（無 En），Amp/Br 的意義依 WVASE Drd style，見 drude_params()
+        wp2, g = osc.drude_params()
+        return _drude_eps(E, np.sqrt(wp2), g)
     if t == 'drude_rt':
         return _drude_eps_rho_tau(E, osc.rho, osc.tau)
     if t == 'tauc_lorentz':
@@ -859,7 +944,7 @@ def create_dispersion(spec) -> DispersionModel:
                 oscs_raw[i].update(po)
         poles_raw = dict(layer.get('poles', {}))
         for k, v in (p.get('poles', {}) or {}).items():
-            poles_raw[k] = {**poles_raw.get(k, {}), **v}
+            poles_raw[k] = pole_spec_merge(poles_raw.get(k, {}), v)
 
         uv = Pole(**poles_raw['uv']) if 'uv' in poles_raw else None
         ir = Pole(**poles_raw['ir']) if 'ir' in poles_raw else None
@@ -1030,7 +1115,7 @@ if __name__ == '__main__':
         'model': 'gen_osc',
         'layer': {
             'e1_offset': 1.0,
-            'poles': {'uv': {'position': 20.0, 'magnitude': 100.0}},
+            'poles': {'uv': {'position': 20.0, 'A': 40000.0}},
         },
         'oscillators': [
             {'type': 'lorentz', 'amp': 3.0, 'en': 4.5, 'br': 0.3},
