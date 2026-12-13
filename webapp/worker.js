@@ -100,6 +100,7 @@ import webapi
 }
 
 const ready = init().catch(e => post({type: 'fatal', error: String(e && e.message || e)}));
+let uploadSeq = 0;
 
 self.onmessage = async (ev) => {
   const {id, cmd, args} = ev.data;
@@ -108,7 +109,12 @@ self.onmessage = async (ev) => {
     const api = py.globals.get('webapi');
     let out;
     if (cmd === 'upload') {
-      const path = '/upload/' + args.name.replace(/[^\w.\-]/g, '_');
+      // 每次上傳放進獨立序號子目錄：避免非 ASCII 檔名（例如 NbTiN_Ψ.txt / NbTiN_Δ.txt 或中文檔名）
+      // 替換成底線後撞名覆蓋，同時保留原本的檔名 basename 供角度／ΨΔ 判斷使用。
+      const dir = '/upload/u' + (++uploadSeq);
+      py.FS.mkdirTree(dir);
+      const safe = String(args.name || 'file').replace(/[^\w.\-]/g, '_') || 'file';
+      const path = dir + '/' + safe;
       py.FS.writeFile(path, new Uint8Array(args.bytes));
       out = path;
     } else if (cmd === 'fit') {

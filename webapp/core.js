@@ -697,22 +697,38 @@ function parsePsiDelta(files, opts = {}) {
   return {wavelength: wl, angles: angs, psi: M(0), delta: M(1, (x) => wv ? (((180 - x + 180) % 360) + 360) % 360 - 180 : x),
     sigma_psi: sig ? M(2) : null, sigma_delta: sig ? M(3) : null, depol: null};
 }
-function parseTransmission(text) {
+const T_PERCENT_HEADER_RE = /(%T\b|T\s*%|T\s*\(\s*%\s*\)|\(\s*%\s*T?\s*\)|\bpercent\b|百分比)/i;
+function headerMentionsPercent(lines) {
+  for (const raw of lines.slice(0, 20)) {
+    const s = raw.trim(); if (!s) continue;
+    if (s[0] !== '%' && s[0] !== '#') {
+      const toks = s.split('%')[0].trim().replace(/,/g, ' ').split(/\s+/);
+      if (toks.length >= 2 && isFinite(Number(toks[0])) && isFinite(Number(toks[1]))) break;
+    }
+    const body = s.replace(/^[%#]+\s*/, '');
+    if (T_PERCENT_HEADER_RE.test(body)) return true;
+  }
+  return false;
+}
+function parseTransmission(text, unit = 'auto') {
+  if (!['auto', 'fraction', 'percent'].includes(unit)) throw new Error('不支援的穿透率單位：' + unit);
   const lines = text.split(/\r?\n/), rows = [];
   if (/RTmethod\[/.test(lines.slice(0, 5).join('\n'))) {
     for (const line of lines) {
       const p = line.trim().split(/\s+/); if (!p[0]) continue;
       let v = p.map(Number);
-      if (!v.every(isFinite)) { if (p.length >= 5 && ['pT', 'sT', 'T'].includes(p[0])) { v = p.slice(1).map(Number); if (!v.every(isFinite)) continue; } else continue; }
+      if (!v.every(isFinite)) { if (p.length >= 5 && ['pT', 'sT', 'uT', 'T'].includes(p[0])) { v = p.slice(1).map(Number); if (!v.every(isFinite)) continue; } else continue; }
       rows.push(v);
     }
     if (!rows.length) throw new Error('找不到穿透數據');
-    const unit = wvaseUnit(lines); if (unit !== 'nm') for (const r of rows) r[0] = toNm(r[0], unit);
+    const unitWl = wvaseUnit(lines); if (unitWl !== 'nm') for (const r of rows) r[0] = toNm(r[0], unitWl);
     const s = argsort(rows.map((r) => r[0])), four = rows[0].length >= 4;
     let wl = s.map((i) => rows[i][0]), T = s.map((i) => rows[i][four ? 2 : 1]);
     let sig = four ? s.map((i) => rows[i][3]) : null;          // 逐點 σ_T（WVASE pT 第 4 欄）
-    if (Math.max(...T) > 1.5) { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
-    return {wavelength: wl, T, sigma_T: sig};
+    // WVASE pT/sT/uT 依手冊 Vol4 p.13 一律為 0–1 分數，auto 不自動除以 100
+    const resolved = unit === 'auto' ? 'fraction' : unit;
+    if (resolved === 'percent') { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
+    return {wavelength: wl, T, sigma_T: sig, unit: resolved, is_wvase: true};
   }
   // 簡易格式：% / # 註解，可有 header，兩欄 nm T（或三欄含 σ）
   for (const line of lines) {
@@ -723,8 +739,9 @@ function parseTransmission(text) {
   if (!rows.length) throw new Error('穿透檔需至少 2 欄 (nm, T)');
   let T = rows.map((r) => r[1]);
   let sig = rows.every((r) => r.length >= 3) ? rows.map((r) => r[2]) : null;   // 第 3 欄 σ_T
-  if (Math.max(...T) > 1.5) { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
-  return {wavelength: rows.map((r) => r[0]), T, sigma_T: sig};
+  const resolved = unit === 'auto' ? ((headerMentionsPercent(lines) || Math.max(...T) > 1.5) ? 'percent' : 'fraction') : unit;
+  if (resolved === 'percent') { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
+  return {wavelength: rows.map((r) => r[0]), T, sigma_T: sig, unit: resolved, is_wvase: false};
 }
 
 // ---------------------------------------------------------------------------
@@ -790,7 +807,7 @@ function simulate(job, R, Tdat) {
     if (validIdx.length > 0) {
       // fitter._sigma_T_eff：有效 T 點的逐點 σ 全為有限正值就用它，否則用 weighting.sigma_T
       const perPoint = sigT && sigT.length === T.length && validIdx.every((i) => sigT[i] != null && isFinite(sigT[i]) && sigT[i] > 0);
-      const sT = (i) => perPoint ? sigT[i] : (w.sigma_T ?? 1), wT = (w.T_weight_percent ?? 100) / 100;
+      const sT = (i) => perPoint ? sigT[i] : (w.sigma_T ?? 0.005), wT = (w.T_weight_percent ?? 100) / 100;
       let t2 = 0;
       for (const i of validIdx) t2 += ((res.T[i] - T[i]) / sT(i) * wT) ** 2;
       mse2 += t2 / Math.max(validIdx.length - M, 1);

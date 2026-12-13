@@ -243,3 +243,33 @@ def test_narrow_T_range_no_extrapolation_and_sigma_T_matches_python(tmp_path):
             assert a['mse'] == pytest.approx(b['mse'], rel=1e-7)
     finally:
         webapi.load_transmission(str(WEB / 'demo_T.dat'))
+
+
+def test_transmission_unit_detection_matches_python(tmp_path):
+    """WVASE pT 固定分數、簡易 %T 標頭與手動切換單位在 JS 與 Python 完全一致"""
+    from ellipsometry.core.io import read_transmission
+
+    cases = [
+        ('pt.dat', 't\nRTmethod[PolRT=0]\nOriginal[t.dat]\nnm\npT 300 0 0.0043 0.005\npT 600 0 0.0031 0.005\n', 'auto'),
+        ('pct_hdr.txt', 'nm\tT(%)\n300\t0.80\n600\t0.40\n', 'auto'),
+        ('cmt.txt', '% nm T\n300 0.50\n600 0.30\n', 'auto'),
+        ('force.txt', '300 0.80\n600 0.40\n', 'percent'),
+    ]
+    runner = (
+        "const fs = require('fs'); global.self = global;\n"
+        "eval(fs.readFileSync(process.argv[2], 'utf8'));\n"
+        "const cs = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));\n"
+        "const out = cs.map(c => EFCore.parseTransmission(c.text, c.unit));\n"
+        "fs.writeFileSync(process.argv[4], JSON.stringify(out));\n"
+    )
+    (tmp_path / 'trun.js').write_text(runner)
+    (tmp_path / 'tin.json').write_text(json.dumps([{'text': t, 'unit': u} for _, t, u in cases]))
+    subprocess.run(['node', str(tmp_path / 'trun.js'), str(WEB / 'core.js'),
+                    str(tmp_path / 'tin.json'), str(tmp_path / 'tout.json')], check=True)
+    js_out = json.loads((tmp_path / 'tout.json').read_text())
+    for (fname, text, unit), js_t in zip(cases, js_out):
+        p = tmp_path / fname
+        p.write_text(text, encoding='utf-8')
+        py_t = read_transmission(p, unit=unit)
+        assert js_t['unit'] == py_t.unit
+        np.testing.assert_allclose(js_t['T'], py_t.T, rtol=1e-12, atol=1e-12)

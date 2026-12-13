@@ -95,11 +95,11 @@ def load_reflection_split(files_json: str, opts_json: str = '{}') -> str:
     return json.dumps(_clean(_data_json(d)))
 
 
-def load_transmission(path: str) -> str:
-    t = read_transmission(path)
+def load_transmission(path: str, unit: str = 'auto') -> str:
+    t = read_transmission(path, unit=unit)
     _DATA['T'] = t
     _RAW.pop('T', None)
-    return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T}))
+    return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T, 'unit': t.unit}))
 
 
 def clear_transmission() -> str:
@@ -166,10 +166,29 @@ def simulate(cfg_json: str) -> str:
         'vary': names}))
 
 
+METAL_AUTO_THK_MAX = 150.0   # nm：含 Drude 的金屬膜超過 ~100–150 nm 趨膚深度幾乎不透光，粗掃上限不應開到 2000 nm
+
+
+def _layer_has_drude(layer_cfg: dict) -> bool:
+    """此膜層是否包含啟用中的 Drude（自由載子／金屬）項"""
+    mat = layer_cfg.get('material')
+    if not isinstance(mat, dict):
+        return False
+    m = str(mat.get('model', '')).lower()
+    if m in ('drude', 'drude_lorentz'):
+        return True
+    if m == 'gen_osc':
+        return any(
+            str(o.get('type', '')).lower() in ('drude', 'drude_rt') and o.get('active', True)
+            for o in (mat.get('oscillators') or [])
+        )
+    return False
+
+
 def _auto_thickness(cfg, d, T, say=None):
-    """起始厚度填 0 或空白的膜（環境與基板以外）：先粗掃厚度（1–2000 nm，對數 15 點，
-    其他參數每點少量迭代），MSE 最低的 3 個格點再把厚度放開細修，挑細修後 MSE 最低的當起點。
-    回傳 [(層, 厚度)]"""
+    """起始厚度填 0 或空白的膜（環境與基板以外）：先粗掃厚度（含 Drude 膜 1–150 nm，其餘 1–2000 nm，
+    對數 15 點，其他參數每點少量迭代），MSE 最低的 3 個格點再把厚度放開細修，挑細修後 MSE 最低的當起點。
+    回傳 [(層, 厚度, 起始參數)]"""
     from ellipsometry.core.advanced import thickness_scan
     layers = cfg['model']['layers']
     done = []
@@ -189,11 +208,21 @@ def _auto_thickness(cfg, d, T, say=None):
         scan_model = copy.deepcopy(cfg['model'])
         scan_model.setdefault('fit', {})['engine'] = 'wvase'
         scan_model['fit'].pop('global', None)
+        scan_hi = METAL_AUTO_THK_MAX if _layer_has_drude(L) else 2000.0
+        bounds = L.get('thickness_bounds')
+        if isinstance(bounds, (list, tuple)) and len(bounds) == 2 and bounds[1] is not None:
+            try:
+                b_hi = float(bounds[1])
+                if math.isfinite(b_hi) and b_hi > 1.0:
+                    scan_hi = min(scan_hi, b_hi)
+            except (TypeError, ValueError):
+                pass
         # 厚度固定時 Drude 等參數會部分補償，格點 MSE 的排序不可靠（迭代少，對 numpy/scipy
         # 版本也很敏感：demo 在 Python 3.8 曾挑到 26 nm、最後停在 28.8 nm）。
         # 所以取 MSE 最低的 3 個格點，厚度放開各細修 30 次，用細修後的 MSE 挑起點
-        out = thickness_scan(scan_model, d, T, i, 1.0, 2000.0, n=15, log=True, max_iter=8,
-                             progress=say, refine=3, refine_iter=30, refine_from='grid')
+        out = thickness_scan(scan_model, d, T, i, 1.0, scan_hi, n=15, log=True, max_iter=8,
+                             progress=say, refine=3, refine_iter=30, refine_from='grid',
+                             continuation='smart')
         L['thickness'] = out['best']
         L['fit_thickness'] = True
         # 掃描在最佳厚度時已把這層的其他參數（ε1 offset、振盪器…）擬過一輪，一起當起點

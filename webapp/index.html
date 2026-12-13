@@ -37,6 +37,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 button.sm{min-height:32px;padding:4px 9px;font-size:13px}
 :focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+[hidden]{display:none!important}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .note{font-size:13px;color:var(--mute);margin:6px 0 0}
@@ -125,6 +126,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   </div>
   <p class="note" style="margin:4px 0 0" title="檔名沒有 psi／del 的話，檔案第一行要寫 header（例如 nm  Psi_70、nm  Delta_70）。角度寫在檔名（例如 S1_psi_70.dat）、表頭，或選完後填">Ψ、Δ 分開存：檔名含 psi／del，兩個一起選。</p>
   <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
+  <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tUnit" aria-label="穿透率單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">自動判斷</option><option value="fraction">分數 (0–1)</option><option value="percent">百分比 (%)</option></select></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片（Claude 讀圖）</h3>
   <p class="note" id="photoNA" style="margin:0">檢查讀圖功能中…</p>
@@ -483,7 +485,7 @@ async function afterReady() {
  // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去
  for (const f of uploaded.mats) { try { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); } catch(e) {} }
  if (uploaded.R) { try { const d = await pyLoadReflection(uploaded.R); if (!dataInfo) dataInfo = d; } catch(e) {} }
- if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); await rawCall('load_transmission', [p]); } catch(e) {} }
+ if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); await rawCall('load_transmission', [p, uploaded.T.unit || 'auto']); } catch(e) {} }
  for (const s of msList) {
   try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
  }
@@ -610,16 +612,34 @@ async function pyLoadReflection(f, viaCall) {
  for (const x of f.split) files.push({path: await c('upload', x), kind: x.kind});
  return c('load_reflection_split', [JSON.stringify(files), JSON.stringify(f.opts || {})]);
 }
-async function setTransmission(f) {
- try { jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes)); }
- catch(je) { jsData.T = null; const p = await call('upload', f); await call('load_transmission', [p]); }
- uploaded.T = f; $('useT').checked = true;
- if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p]); }
+function showTUnit(unit, isWvase) {
+ $('tUnitBox').hidden = false;
+ $('tUnitInfo').textContent = (unit === 'percent' ? '已當作：百分比 (%)（÷100）' : '已當作：分數 (0–1)') + (isWvase ? '（WVASE pT）' : '');
+}
+async function setTransmission(f, unit = 'auto') {
+ let resolved = 'fraction', isWvase = false;
+ try {
+  jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes), unit);
+  resolved = jsData.T.unit || 'fraction'; isWvase = !!jsData.T.is_wvase;
+ } catch(je) {
+  jsData.T = null;
+  const p = await call('upload', f);
+  const res = await call('load_transmission', [p, unit]);
+  resolved = (res && res.unit) || 'fraction';
+ }
+ uploaded.T = {...f, unit}; $('useT').checked = true;
+ $('tUnit').value = unit; showTUnit(resolved, isWvase);
+ if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, unit]); }
 }
 $('fT').onchange = async (e) => {
  const file = e.target.files[0]; if (!file) return;
- try { await setTransmission(await readFile(file)); setStatus('T 已載入'); }
+ try { await setTransmission(await readFile(file), 'auto'); setStatus('T 已載入'); if (jsData.R) livePreview(); }
  catch(err) { setStatus('T 讀檔失敗：' + (err.error||err)); }
+};
+$('tUnit').onchange = async () => {
+ if (!uploaded.T) return;
+ try { await setTransmission(uploaded.T, $('tUnit').value); setStatus('已切換 T 單位'); if (jsData.R) livePreview(); }
+ catch(err) { setStatus('T 單位切換失敗：' + (err.error||err)); }
 };
 $('demo').onclick = async () => {
  const txt = DEMO.trim();
