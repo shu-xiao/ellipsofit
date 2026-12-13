@@ -16,6 +16,13 @@ kind='simple'（由簡入繁，給吸收膜，例如 NbTiN）：不用 Cauchy；
 Lorentz（先放 Amp、再 Br、再 En，再固定厚度擬全部振盪器，最後連厚度一起放），每一步要 MSE 降 ≥ 10%、
 ΔAIC < −10、相關性 < 0.98 才保留（MSE 降 ≥ 50% 時相關高也保留，但標警告），否則停止。
 
+厚度多重解：定厚度的粗掃保留最多 3 條厚度不同的路線，各自用全部數據精修後依 AIC 挑；另一條路線
+MSE 只差 10% 以內時，建議的候選附多重解警告（note / rival）。起點少（有填大約厚度）時每個起點也試
+「先固定厚度擬色散再放開」。
+
+多餘振盪器：最大參數相關 ≥ 0.98（或有振幅為 0 的振盪器）時，逐一試拿掉振盪器（Drude 除外）重擬，
+AIC 變好或 MSE 只差 1% 以內就拿掉（Quick 的基本模型、Full 金屬／介電分支、由簡入繁的完整模型）。
+
 回傳數個候選模型（各自的 MSE、參數數、最大相關性），讓使用者挑。
 """
 from __future__ import annotations
@@ -206,6 +213,171 @@ def _read_back(r, idx, e1, oscs):
 
 
 # ---------------------------------------------------------------------------
+# 厚度多重解：保留數條厚度路線各自用全部數據精修，以 AIC 挑；MSE 相近時給多重解警告
+# ---------------------------------------------------------------------------
+
+BRANCH_KEEP = 3          # 粗掃後保留幾條彼此不同的厚度路線用全部數據精修
+BRANCH_SEP = 0.15        # 厚度相差超過 15% 才算不同路線
+RIVAL_GAP = 0.10         # 另一條路線精修後 MSE 只差 10% 以內 → 多重解警告
+FIX_FIRST_MAX_STARTS = 5  # 厚度起點不多於此數時，每個起點也試「先固定厚度擬色散再放開」
+
+
+def _distinct_by_thk(items, thk_of, k=BRANCH_KEEP, sep=BRANCH_SEP):
+    """items 已依好壞排序；取前 k 個厚度彼此相差 > sep 的"""
+    out = []
+    for it in items:
+        t = thk_of(it)
+        if t is None or not np.isfinite(t):
+            continue
+        if all(abs(t - thk_of(o)) > sep * max(min(t, thk_of(o)), 1.0) for o in out):
+            out.append(it)
+        if len(out) >= k:
+            break
+    return out
+
+
+def _rival(paths, thk_of, mse_of, sep=BRANCH_SEP, gap=RIVAL_GAP):
+    """paths 依 AIC 排好；回傳和最佳解厚度不同、MSE 只差 gap 以內的第一條（多重解），否則 None"""
+    if len(paths) < 2:
+        return None
+    t0, m0 = thk_of(paths[0]), mse_of(paths[0])
+    for p in paths[1:]:
+        t, m = thk_of(p), mse_of(p)
+        if t is None or t0 is None or abs(t - t0) <= sep * max(min(t, t0), 1.0):
+            continue
+        g = (m - m0) / max(m0, 1e-12)
+        if g < gap:
+            return {'thickness': float(t), 'mse': float(m), 'gap': float(max(g, 0.0))}
+    return None
+
+
+def _rival_note(rv) -> str:
+    return (f'⚠️ 另一個厚度 {rv["thickness"]:.3g} nm 的 MSE 只差 {rv["gap"] * 100:.0f}%，'
+            '可能有多重解，建議加 T、多角度或用其他方法確認厚度')
+
+
+def _scan_thickness_genosc(cfg, idx, data, T, e1_0, oscs0, grid, say, tag,
+                           coarse_iter=12, refine_iter=40, fix_first=None):
+    """GenOsc 起始模型掃厚度起點，回傳依 AIC 排序的精修路線 [(r, thk, e1, oscs), ...] 與多重解資訊
+
+    每個起點粗掃（抽樣波長）厚度和色散一起放開。起點少時（有填大約厚度、或關掉完整掃描；
+    fix_first=None 時以 ≤ FIX_FIRST_MAX_STARTS 個起點判斷）每個起點再加一種：先固定厚度擬色散、
+    再一起放開，避免起始色散太差時厚度一動就被拉到旁邊的局部極小（例如 20 nm 被拉到 15 nm）。
+    粗掃結果依 MSE 排序後取 BRANCH_KEEP 條厚度不同的路線，各自用全部數據精修，依 AIC 挑。
+    """
+    ds, Ts = _subsample(data, T)
+    if fix_first is None:
+        fix_first = len(grid) <= FIX_FIRST_MAX_STARTS
+    pool = []
+    for k, th in enumerate(grid):
+        say(f'{tag}：厚度起點 {th} nm（{k+1}/{len(grid)}）')
+        try:
+            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, oscs0), th, True), ds, Ts,
+                     max_iter=coarse_iter, coarse=True)
+            pool.append((r, _read_back(r, idx, e1_0, oscs0)))
+        except Exception:
+            pass
+        if not fix_first:
+            continue
+        try:
+            r1 = _fit(_with_film(cfg, idx, genosc_spec(e1_0, oscs0), th, False), ds, Ts,
+                      max_iter=coarse_iter, coarse=True)
+            _, e1f, of = _read_back(r1, idx, e1_0, oscs0)
+            e1f, of = _clip_rep(e1f, of)
+            r2 = _fit(_with_film(cfg, idx, genosc_spec(e1f, of), th, True), ds, Ts,
+                      max_iter=coarse_iter, coarse=True)
+            pool.append((r2, _read_back(r2, idx, e1f, of)))
+        except Exception:
+            pass
+    pool = [p for p in pool if np.isfinite(p[0].mse) and p[1][0] is not None]
+    if not pool:
+        return [], None
+    pool.sort(key=lambda p: p[0].mse)
+    picks = _distinct_by_thk(pool, lambda p: float(p[1][0]))
+    paths = []
+    for rank, (_, (t0, e10, o0)) in enumerate(picks):
+        say(f'{tag}：厚度路線 {rank+1}/{len(picks)}（{t0:.3g} nm）用全部數據精修')
+        try:
+            e10, o0 = _clip_rep(e10, o0)
+            rf = _fit(_with_film(cfg, idx, genosc_spec(e10, o0), t0, True), data, T, max_iter=refine_iter)
+        except Exception:
+            continue
+        tf, e1f, of = _read_back(rf, idx, e10, o0)
+        paths.append((rf, float(tf if tf is not None else t0), e1f, of))
+    paths.sort(key=lambda p: _aic(p[0]))
+    # 精修後收斂到同一個厚度的路線只留最好的一條
+    uniq = _distinct_by_thk(paths, lambda p: p[1], k=len(paths))
+    return uniq, _rival(uniq, lambda p: p[1], lambda p: float(p[0].mse))
+
+
+# ---------------------------------------------------------------------------
+# 多餘振盪器：拿掉後重擬，AIC 變好（或 MSE 幾乎不變）就拿掉
+# ---------------------------------------------------------------------------
+
+PRUNE_CORR = 0.98        # 最大參數相關超過這個值（或有振幅為 0 的振盪器）才試著拿掉振盪器
+PRUNE_MSE_TOL = 0.01     # 拿掉後 MSE 變差不超過 1% 也算「幾乎不變」
+PRUNE_KEEP_TYPES = ('drude',)   # Drude 不在這裡拿：振幅為 0 時另有「拿掉 Drude」的步驟與說明
+
+
+def _is_dead(o) -> bool:
+    lo, hi = OSC_BOUNDS['amp']
+    return float(o.get('amp', 1.0)) <= lo + 1e-5 * (hi - lo)
+
+
+def _prune_oscillators(r, state, oscs_of, drop, refit, corr_of, say, tag):
+    """反向逐一剔除：每輪試拿掉每個可拿的振盪器並重擬，取 AIC 最好的；
+    AIC 變好或 MSE 只差 PRUNE_MSE_TOL 以內就拿掉，再看下一輪。
+
+    state 是呼叫端自己的模型表示；oscs_of(state) 回傳振盪器 list，drop(state, j) 回傳少第 j 個的
+    state，refit(state) 用全部數據重擬並回傳 (FitResult, 新 state)，corr_of(r) 回傳最大參數相關。
+    回傳 (r, state, 拿掉的振盪器說明 list)。
+    """
+    removed = []
+    while True:
+        oscs = oscs_of(state)
+        cand = [j for j, o in enumerate(oscs) if o['type'] not in PRUNE_KEEP_TYPES]
+        if len(oscs) < 2 or not cand:
+            break
+        if corr_of(r) < PRUNE_CORR and not any(_is_dead(oscs[j]) for j in cand):
+            break
+        a0, m0, best = _aic(r), float(r.mse), None
+        for j in cand:
+            try:
+                rj, sj = refit(drop(state, j))
+            except Exception:
+                continue
+            if not np.isfinite(rj.mse):
+                continue
+            if (_aic(rj) < a0 or rj.mse <= (1.0 + PRUNE_MSE_TOL) * m0) and \
+                    (best is None or _aic(rj) < _aic(best[0])):
+                best = (rj, sj, j)
+        if best is None:
+            break
+        o = oscs[best[2]]
+        desc = OSC_NAME.get(o['type'], o['type']) + (f' @ {o["en"]:.2f} eV' if 'en' in o else '')
+        say(f'{tag}：拿掉多餘的 {desc}（MSE {m0:.3g} → {best[0].mse:.3g}）')
+        removed.append(desc)
+        r, state = best[0], best[1]
+    return r, state, removed
+
+
+def _prune_genosc(cfg, idx, data, T, r, thk, e1, oscs, say, tag, max_iter=60):
+    """GenOsc（e1 + 振盪器 + 厚度）版的 _prune_oscillators；回傳 (r, thk, e1, oscs, removed)"""
+    def refit(st):
+        t, e, oo = st
+        e, oo = _clip_rep(e, oo)
+        rr = _fit(_with_film(cfg, idx, genosc_spec(e, oo), t, True), data, T, max_iter=max_iter)
+        t2, e2, o2 = _read_back(rr, idx, e, oo)
+        return rr, (t2 if t2 is not None else t, e2, o2)
+
+    r, (thk, e1, oscs), removed = _prune_oscillators(
+        r, (thk, e1, oscs), lambda st: st[2],
+        lambda st, j: (st[0], st[1], [o for i, o in enumerate(st[2]) if i != j]),
+        refit, _max_corr, say, tag)
+    return r, thk, e1, oscs, removed
+
+
+# ---------------------------------------------------------------------------
 # 1. 厚度
 # ---------------------------------------------------------------------------
 
@@ -243,25 +415,18 @@ def _thickness_dielectric(cfg, idx, data, T, say, o=None):
 
 
 def _thickness_metal(cfg, idx, data, T, say, o=None):
+    """金屬膜定厚度：Drude + UV Lorentz 掃厚度起點，保留最多 3 條厚度路線（多重解時各自走完再比）"""
     oscs = [{'type': 'drude', 'amp': 60.0, 'br': 1.0},
             {'type': 'lorentz', 'amp': 3.0, 'en': 6.0, 'br': 3.0}]
-    best = None
     grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100], o or FULL_DEFAULTS)
-    for k, th in enumerate(grid):
-        say(f'定厚度（金屬，Drude + UV Lorentz）：起點 {th} nm（{k+1}/{len(grid)}）')
-        try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(3.0, oscs), th, True), data, T, max_iter=15, coarse=True)
-        except Exception:
-            continue
-        if best is None or r.mse < best[0].mse:
-            best = (r, th)
-    if best is None:
+    paths, rival = _scan_thickness_genosc(cfg, idx, data, T, 3.0, oscs, grid, say,
+                                          '定厚度（金屬，Drude + UV Lorentz）', coarse_iter=15)
+    if not paths:
         return None
-    r = best[0]
-    thk, e1, o2 = _read_back(r, idx, 3.0, oscs)
-    return {'thk': float(thk), 'mse': float(r.mse), 'range': [float(data.wavelength.min()),
-                                                              float(data.wavelength.max())],
-            'nk': lambda w, e1=e1, o2=o2: _nk_from_rep(e1, o2, w), 'e1': e1, 'oscs': o2}
+    rng = [float(data.wavelength.min()), float(data.wavelength.max())]
+    alts = [{'thk': thk, 'mse': float(r.mse), 'range': rng, 'e1': e1, 'oscs': o2,
+             'nk': lambda w, e1=e1, o2=o2: _nk_from_rep(e1, o2, w)} for r, thk, e1, o2 in paths]
+    return dict(alts[0], alts=alts, rival=rival)
 
 
 # Full 模式可以關掉的步驟（UI「要跑的步驟」）。預設照舊，只有逐點 n,k 預設取部分波長：
@@ -726,32 +891,13 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     # 1. 定厚度：用完整起始模型（e1 + Drude + 2 Lorentz）掃厚度起點。
     #    只用 Drude 定厚度在沒有 T 時會掉進假解（例如 1.5 nm、ε 很大），後面每一步都救不回來。
     full0 = drude_lorentz_start(2, float(E.min()), float(E.max()))
-    trials = []
     grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
-    ds, Ts = _subsample(data, T)
-    for k, th in enumerate(grid):
-        say(f'{tag} 第 1 步（完整模型定厚度）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
-        try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, full0), th, True), ds, Ts, max_iter=12, coarse=True)
-            trials.append((r.mse, r))
-        except Exception:
-            continue
-    if not trials:
+    paths, rival = _scan_thickness_genosc(cfg, idx, data, T, e1_0, full0, grid, say,
+                                          f'{tag} 第 1 步（完整模型定厚度）')
+    if not paths:
         return {'candidates': [], 'pbp': {}, 'steps': []}
-    trials.sort(key=lambda x: x[0])
-    best_thk = None
-    for rank, (_, r0) in enumerate(trials[:2]):     # 前 2 名用全部數據精修，取 MSE 低者
-        t0_, e10, o0 = _read_back(r0, idx, e1_0, full0)
-        try:
-            say(f'{tag} 第 1 步：起點 {rank+1}（{t0_:.3g} nm）用全部數據精修')
-            rf = _fit(_with_film(cfg, idx, genosc_spec(e10, o0), t0_, True), data, T, max_iter=40)
-        except Exception:
-            continue
-        tf = rf.params.get(f'L{idx}__thickness', t0_)
-        if best_thk is None or rf.mse < best_thk[0]:
-            best_thk = (rf.mse, float(tf), rf, _read_back(rf, idx, e10, o0))
-    if best_thk is None:
-        return {'candidates': [], 'pbp': {}, 'steps': []}
+    rf, tf, e10, o0 = paths[0]
+    best_thk = (rf.mse, float(tf), rf, (tf, e10, o0))
     thk = best_thk[1]
     # 由簡入繁從 Drude 開始：厚度先固定在上面定的值，之後加 Lorentz 時才放開
     try:
@@ -865,8 +1011,13 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     # 保險：定厚度用的完整模型（e1 + Drude + 2 Lorentz）若 AIC 明顯比由簡入繁的結果好，
     # 表示逐步加振盪器沒走到（例如 Drude 不適用的膜）→ 列出來並改推薦它
     _, _, rref, (tref, e1ref, oref) = best_thk
-    cref = _candidate('完整模型（定厚度用的 e1 + Drude + 2 Lorentz）', rref,
-                      tref if tref is not None else thk, e1ref, oref)
+    tref = tref if tref is not None else thk
+    rref, tref, e1ref, oref, removed = _prune_genosc(cfg, idx, data, T, rref, tref, e1ref, oref, say,
+                                                     f'{tag}（完整模型）')
+    lab = '完整模型（定厚度用的 e1 + Drude + 2 Lorentz）'
+    if removed:
+        lab = f'完整模型（定厚度用，拿掉多餘的 {"、".join(removed)} 後剩 {len(oref)} 個振盪器）'
+    cref = _candidate(lab, rref, tref, e1ref, oref)
     cref.update({'aic': _aic(rref), 'kept': False, 'reference': True})
     a_rec = out[0]['aic'] if out and 'aic' in out[0] else float('inf')
     if cref['aic'] < a_rec + daic_min:
@@ -879,6 +1030,11 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
         out = out + [cref]
     if out:
         out[0]['recommended'] = True
+        # 定厚度時另一條厚度路線 MSE 只差 10% 以內，且和建議的厚度不同 → 多重解警告
+        if rival and abs(rival['thickness'] - out[0]['thickness']) > BRANCH_SEP * max(
+                min(rival['thickness'], out[0]['thickness']), 1.0):
+            out[0]['rival'] = rival
+            out[0]['note'] = '；'.join(x for x in (out[0].get('note'), _rival_note(rival)) if x)
         a0 = min(c['aic'] for c in out if 'aic' in c)
         for c in out:
             if 'aic' in c:
@@ -921,7 +1077,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
         st = (_thickness_dielectric if br == 'dielectric' else _thickness_metal)(cfg, film_index, data, T, say, o)
         if st is None:
             continue
-        best = None
+        done = []
         for a, st1 in enumerate(st.get('alts') or [st]):
             thk = st1['thk']
             tag = f'{name}（厚度起點 {thk:.0f} nm）' if len(st.get('alts') or []) > 1 else name
@@ -938,13 +1094,25 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
             except Exception as ex:
                 say(f'{tag}：擬合失敗 {ex}')
                 continue
-            if best is None or r.mse < best[0].mse:
-                best = (r, thk2, e1, oscs, ok, eps1, n, k, thk)
-        if best is None:
+            done.append((r, thk2, e1, oscs, ok, eps1, n, k, thk))
+        if not done:
             continue
-        r, thk2, e1, oscs, ok, eps, n, k, thk = best
+        # 每條厚度路線都走完逐點與振盪器擬合後依 AIC 挑；厚度不同但 MSE 相近 → 多重解警告
+        done.sort(key=lambda b: _aic(b[0]))
+        rival = _rival(done, lambda b: b[1], lambda b: float(b[0].mse))
+        r, thk2, e1, oscs, ok, eps, n, k, thk = done[0]
+        r, thk2, e1, oscs, removed = _prune_genosc(cfg, film_index, data, T, r, thk2, e1, oscs, say, name)
         pbp[br] = {'wavelength': wl[ok], 'n': n[ok], 'k': k[ok], 'thickness': thk}
-        cands.append(_candidate(f'{name}：{len(oscs)} 個振盪器', r, thk2, e1, oscs))
+        c0 = _candidate(f'{name}：{len(oscs)} 個振盪器', r, thk2, e1, oscs)
+        notes = []
+        if removed:
+            notes.append('已拿掉多餘的振盪器：' + '、'.join(removed) + '（拿掉後 AIC 較好或 MSE 幾乎不變）')
+        if rival:
+            c0['rival'] = rival
+            notes.append(_rival_note(rival))
+        if notes:
+            c0['note'] = '；'.join(notes)
+        cands.append(c0)
         # 5. 依殘差加振盪器
         for extra in range(max_extra):
             m2 = np.imag(_eps_of(e1, oscs, E[ok]))
@@ -1241,22 +1409,21 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     # ---- 2. 完整擬合 ----
     # 起點掃描只用抽樣波長與 10 次迭代，排名可能和全數據不同：
     # 挑前 3 個起點（含不同厚度分支）用全部數據完整擬合，並視需要加「先固定厚度擬色散再放開」起點避免卡局部極小。
-    def _prune_dead(rbest, thk_b, rep_b):
-        for _ in range(len(rep_b['oscs'])):
-            dead = [j for j, o in enumerate(rep_b['oscs'])
-                    if o['type'] != 'drude' and o.get('amp', 1.0) <= QUICK_BOUNDS['amp'][0] + 1e-5 * (QUICK_BOUNDS['amp'][1] - QUICK_BOUNDS['amp'][0])]
-            if not dead or len(rep_b['oscs']) - len(dead) < 1:
-                break
-            rep_p = {**rep_b, 'oscs': [o for j, o in enumerate(rep_b['oscs']) if j not in dead]}
-            say(f'{name}：{len(dead)} 個振盪器振幅為 0，拿掉後重擬')
-            try:
-                rp = _fit(_with_film(base_cfg, idx, quick_spec(rep_p), thk_b, True, thk_bounds), data, T, 60)
-            except Exception:
-                break
-            if rp.mse > 1.05 * rbest.mse:
-                break
-            rbest = rp
-            thk_b, rep_b = _quick_read_back(rp, idx, rep_p)
+    pruned = []
+
+    def _prune_extra(rbest, thk_b, rep_b):
+        """拿掉多餘的振盪器：振幅為 0，或參數相關很高且拿掉後 AIC 較好／MSE 幾乎不變（Drude 不拿）"""
+        def refit(st):
+            t, rp = st
+            rr = _fit(_with_film(base_cfg, idx, quick_spec(rp), t, True, thk_bounds), data, T, 60)
+            t2, rp2 = _quick_read_back(rr, idx, rp)
+            return rr, (t2 if t2 is not None else t, rp2)
+
+        rbest, (thk_b, rep_b), removed = _prune_oscillators(
+            rbest, (thk_b, rep_b), lambda st: st[1]['oscs'],
+            lambda st, j: (st[0], {**st[1], 'oscs': [o for i, o in enumerate(st[1]['oscs']) if i != j]}),
+            refit, lambda rr: _max_corr_quick(rr, idx), say, name)
+        pruned[:] = removed
         return rbest, thk_b, rep_b
 
     def full_from(r0, fix_first: bool = False):
@@ -1268,7 +1435,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         say(f'{name}：整個模型（厚度 + 全部振盪器）直接一起擬合')
         rbest = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, True, thk_bounds), data, T, 60)
         thk_b, rep_b = _quick_read_back(rbest, idx, rep)
-        return _prune_dead(rbest, thk_b, rep_b)
+        return rbest, thk_b, rep_b
 
     def full_from_thk(th_init: float):
         """從原始起始色散 + 指定厚度出發：先固定厚度擬色散，再全部放開（避開同時動厚度掉進局部極小）"""
@@ -1278,7 +1445,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         say(f'{name}：厚度 {th_init:g} nm 起點全部參數放開精修')
         r2 = _fit(_with_film(base_cfg, idx, quick_spec(rep1), th_init, True, thk_bounds), data, T, 60)
         thk_b, rep_b = _quick_read_back(r2, idx, rep1)
-        return _prune_dead(r2, thk_b, rep_b)
+        return r2, thk_b, rep_b
 
     # 挑前 3 個起點用全部數據完整擬合；若有不同厚度的後續起點優先補進第 3 席
     picked = list(trials[:2])
@@ -1323,6 +1490,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
                 best_path = path
 
     rbest, thk_b, rep_b = best_path
+    # 只對選中的路線拿掉多餘振盪器（每條路線都做太慢）
+    rbest, thk_b, rep_b = _prune_extra(rbest, thk_b, rep_b)
 
     # 第二好的起點若收斂到不同厚度且 MSE 接近 → 多重解警告
     rival = None
@@ -1360,6 +1529,9 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     pole_txt = ' + UV pole' if rep_b.get('pole') else ''
     cands = [candidate(f'{name}：基本模型（{n_osc} 個振盪器{pole_txt}）',
                        rbest, rep_b, thk_b, True, base=True)]
+    if pruned:
+        cands[0]['pruned'] = list(pruned)
+        cands[0]['reasons'].append('已拿掉多餘的振盪器：' + '、'.join(pruned) + '（拿掉後 AIC 較好或 MSE 幾乎不變）')
 
     # ---- 3. 變體：e1 offset／厚度／pole 放開或固定 ----
     if variants:
