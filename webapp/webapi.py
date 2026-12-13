@@ -168,7 +168,8 @@ def simulate(cfg_json: str) -> str:
 
 def _auto_thickness(cfg, d, T, say=None):
     """起始厚度填 0 或空白的膜（環境與基板以外）：先粗掃厚度（1–2000 nm，對數 15 點，
-    其他參數每點少量迭代），挑 MSE 最低的當起點。回傳 [(層, 厚度)]"""
+    其他參數每點少量迭代），MSE 最低的 3 個格點再把厚度放開細修，挑細修後 MSE 最低的當起點。
+    回傳 [(層, 厚度)]"""
     from ellipsometry.core.advanced import thickness_scan
     layers = cfg['model']['layers']
     done = []
@@ -188,13 +189,15 @@ def _auto_thickness(cfg, d, T, say=None):
         scan_model = copy.deepcopy(cfg['model'])
         scan_model.setdefault('fit', {})['engine'] = 'wvase'
         scan_model['fit'].pop('global', None)
+        # 厚度固定時 Drude 等參數會部分補償，格點 MSE 的排序不可靠（迭代少，對 numpy/scipy
+        # 版本也很敏感：demo 在 Python 3.8 曾挑到 26 nm、最後停在 28.8 nm）。
+        # 所以取 MSE 最低的 3 個格點，厚度放開各細修 30 次，用細修後的 MSE 挑起點
         out = thickness_scan(scan_model, d, T, i, 1.0, 2000.0, n=15, log=True, max_iter=8,
-                             progress=say, refine=0)
+                             progress=say, refine=3, refine_iter=30, refine_from='grid')
         L['thickness'] = out['best']
         L['fit_thickness'] = True
         # 掃描在最佳厚度時已把這層的其他參數（ε1 offset、振盪器…）擬過一輪，一起當起點
-        best = min(out['minima'], key=lambda m: m['mse']) if out.get('minima') else None
-        start = {k: v for k, v in (best['params'] if best else {}).items()
+        start = {k: v for k, v in (out.get('best_params') or {}).items()
                  if k.startswith(f'L{i}__') and k != f'L{i}__thickness'}
         done.append((i, out['best'], start))
     return done

@@ -135,16 +135,18 @@ class MultiFitter(Fitter):
         return sub
 
     def _residual_both(self, params):
-        rE, rT = [], []
+        rE, rT, nE = [], [], 0
         for k, f in enumerate(self.fitters):
             e, t = f._residual_both_parts(self._sub_params(k, params))
             rE.append(e)
+            nE += f._n_E_points(e)
             if t is not None and t.size > 0:
                 rT.append(t)
         return _combine_rt_residuals(
             np.concatenate(rE),
             np.concatenate(rT) if rT else None,
             len(self._vary_names(params)),
+            n_E=nE,
         )
 
     def _wvase_stat_residual(self, params):

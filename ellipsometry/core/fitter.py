@@ -388,8 +388,24 @@ def _delta_residual(delta_calc, delta_meas, unwrap: bool = True):
     return diff
 
 
+_SINCOS_KNEE = np.pi / 18   # |Δc−Δm| ≤ 10°：sin_cos 殘差的大小 = 弧長，和回報 MSE 完全一致
+
+
+def _sincos_magnitude(w):
+    """sin_cos 殘差的大小 g(w)（w 為弧度、已 wrap 到 [−π, π]）
+
+    |w| ≤ 10°：g = w。|w| > 10°：g = sgn(w)·[w0 + A·sin((|w|−w0)·π / (2(π−w0)))]，
+    A = 2(π−w0)/π，使 g 與 g' 在 10° 連續、g'(±π) = 0（w0 = 0 時就是舊版的弦長 2·sin(w/2)）。
+    """
+    w0 = _SINCOS_KNEE
+    a = np.abs(w)
+    amp = 2.0 * (np.pi - w0) / np.pi
+    tail = w0 + amp * np.sin((a - w0) * np.pi / (2.0 * (np.pi - w0)))
+    return np.where(a <= w0, w, np.sign(w) * tail)
+
+
 def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
-                          nvarys: int) -> np.ndarray:
+                          nvarys: int, n_E: Optional[int] = None) -> np.ndarray:
     """把橢偏與穿透殘差依自由度正規化合併，使 ‖r‖² / max(N_tot − M, 1) = MSE_E² + MSE_T²。
 
     依 WVASE 手冊 Vol2 eq. 11.22–11.24：MSE_total² = MSE_E² + MSE_T²，
@@ -398,12 +414,16 @@ def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
     - 有 T 時 r_E 乘 √(dof_tot / dof_E)、r_T 乘 √(dof_tot / dof_T)，
       兩者相對權重即 (1/√dof_E) : (1/√dof_T)，使最佳化器最小化 MSE_total²，
       且 wvase_lm._mse、wvase_statistics 與 profile_likelihood 尺度一致。
+    - n_E：橢偏的「資料點數」N_E（Ψ、Δ 各算一點，有 %Depol 再加）。預設 r_E.size；
+      sin_cos 模式一個 Δ 拆成 sin、cos 兩個分量，r_E.size 比 N_E 多 N，要另外傳 n_E，
+      否則 MSE_E 會變成以 3N−M 正規化，和回報的 MSE（2N−M）不同。
     """
     if r_T is None or r_T.size == 0:
         return r_E
-    dof_E = max(r_E.size - nvarys, 1)
+    nE = int(r_E.size if n_E is None else n_E)
+    dof_E = max(nE - nvarys, 1)
     dof_T = max(r_T.size - nvarys, 1)
-    dof_tot = max(r_E.size + r_T.size - nvarys, 1)
+    dof_tot = max(nE + r_T.size - nvarys, 1)
     return np.concatenate([
         r_E * np.sqrt(dof_tot / dof_E),
         r_T * np.sqrt(dof_tot / dof_T),
@@ -576,13 +596,19 @@ class Fitter:
         r_psi *= ang_factor * wl_factor
 
         if self.delta_residual_mode == 'sin_cos':
-            # 拆 sin/cos 兩個殘差 — topology 正確、無 wrap 問題
-            d_c = np.deg2rad(res.delta)
-            d_m = np.deg2rad(self.data.delta)
-            # σ 在 rad 表示為 σ_deg·π/180，sin/cos 的雜訊比例與 Δ 等同
+            # 拆 sin/cos 兩個分量 — 跨過 ±180° 時連續，不會像 wrap 一樣跳號
+            # 舊版用弦長 (sinΔc − sinΔm, cosΔc − cosΔm) = 2·sin(w/2)·(cos μ, −sin μ)，
+            # 平方和 4·sin²(w/2) 不等於回報 MSE 用的 w²。這裡改成
+            #   (r_sin, r_cos) = g(w) · (cos μ, −sin μ) / σ，  w = wrap(Δc − Δm)，μ = Δm + w/2
+            # |w| ≤ 10° 時 g(w) = w（弧長），平方和恰為 (w/σ)²：收斂點附近最佳化器最小化的
+            # 就是回報的 MSE。|w| > 10° 時 g 平滑變平（g'(±180°) = 0，像舊版弦長一樣有界），
+            # 離解很遠時 LM 不會被 ±180° 附近的大殘差卡住；兩分量在 ±180° 兩側值與斜率都連續。
+            w = np.deg2rad(_delta_residual(res.delta, self.data.delta, True))
+            g = _sincos_magnitude(w)
+            mu = np.deg2rad(self.data.delta) + 0.5 * w
             sd_rad = np.deg2rad(sigma_del)
-            r_sin = (np.sin(d_c) - np.sin(d_m)) / sd_rad * ang_factor * wl_factor
-            r_cos = (np.cos(d_c) - np.cos(d_m)) / sd_rad * ang_factor * wl_factor
+            r_sin = g * np.cos(mu) / sd_rad * ang_factor * wl_factor
+            r_cos = -g * np.sin(mu) / sd_rad * ang_factor * wl_factor
             e_parts = [r_psi.ravel(), r_sin.ravel(), r_cos.ravel()]
         elif self.delta_residual_mode == 'wrap':
             r_del = (_delta_residual(res.delta, self.data.delta, True)
@@ -615,7 +641,14 @@ class Fitter:
     def _residual_both(self, params):
         """target=both 殘差：直接 fit Ψ, Δ, T（最小化 MSE_E² + MSE_T²）"""
         r_E, r_T = self._residual_both_parts(params)
-        return _combine_rt_residuals(r_E, r_T, len(self._vary_names(params)))
+        return _combine_rt_residuals(r_E, r_T, len(self._vary_names(params)),
+                                     n_E=self._n_E_points(r_E))
+
+    def _n_E_points(self, r_E: np.ndarray) -> int:
+        """橢偏資料點數 N_E（Ψ、Δ 各一點）：sin_cos 模式一個 Δ 佔兩個分量，要扣掉一份"""
+        if self.delta_residual_mode == 'sin_cos':
+            return int(r_E.size - self.data.delta.size)
+        return int(r_E.size)
 
     def _residual_e2(self, params, eps_extracted_per_angle):
         """target=e2_only 殘差：fit oscillator 的 ε2 到 extracted ε2"""
