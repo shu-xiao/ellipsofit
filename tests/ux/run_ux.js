@@ -266,6 +266,19 @@ const scenarios = {
     check('S6.csv', '「下載 CSV」有下載檔案', !!dl, dl ? dl.suggestedFilename() : p.errors.slice(-1)[0] || '');
     const [dl2] = await Promise.all([p.waitForEvent('download', { timeout: 15000 }).catch(() => null), p.click('#btnRepHtml')]);
     check('S6.html', '「下載 HTML 報告」有下載檔案', !!dl2, dl2 ? dl2.suggestedFilename() : p.errors.slice(-1)[0] || '');
+    // 匯出薄膜 ε1、ε2：預設 300–2000 nm 每 10 nm，171 行、無表頭、tab、CRLF
+    await p.waitForFunction(() => !document.getElementById('btnE12').disabled, null, { timeout: 15000 }).catch(() => {});
+    const [dl3] = await Promise.all([p.waitForEvent('download', { timeout: 15000 }).catch(() => null), p.click('#btnE12').catch(() => {})]);
+    let e12ok = false, e12d = p.errors.slice(-1)[0] || '';
+    if (dl3) {
+      const raw = fs.readFileSync(await dl3.path(), 'latin1');
+      const lines = raw.split('\r\n');
+      const rows = lines.slice(0, -1);
+      e12ok = /^e1e2_.*\.txt$/.test(dl3.suggestedFilename()) && lines[lines.length - 1] === '' && rows.length === 171 &&
+        rows.every(l => /^\d+\t\S+\t\S+$/.test(l)) && rows[0].startsWith('300\t') && rows[170].startsWith('2000\t');
+      e12d = `${dl3.suggestedFilename()}：${rows.length} 行；${JSON.stringify(rows[0])}`;
+    }
+    check('S6.e1e2', '「下載 ε₁ε₂ .txt」171 行、tab、CRLF、300–2000 nm', e12ok, e12d);
     await shot(p, 'S6_advanced', true);
     check('S6.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();

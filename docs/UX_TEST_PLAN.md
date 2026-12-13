@@ -102,6 +102,7 @@ BASE_URL=http://127.0.0.1:8811/ node tests/ux/run_ux.js
 ### S6 進階功能與匯出（P4）
 - Profile likelihood、厚度掃描、逐點擬合加 KK、Hampel 尖刺偵測：每一項都能跑完並顯示結果文字；跑超過 3 秒的，進度要顯示在**自己的面板**裡。
 - 「下載 CSV」和「下載 HTML 報告」都要真的下載到檔案。
+- 「下載 ε₁ε₂ .txt」下載 `e1e2_<膜名>.txt`：預設 300–2000 nm 每 10 nm 共 171 行，沒有表頭，三欄用 tab 分隔，CRLF 換行（和 WVASE 匯出的 e1e2 .txt 同格式）。
 - 沒有 JS 錯誤。
 
 ### S7 版面（全部人物）
