@@ -12,11 +12,14 @@ import math
 import re
 import time
 
+from pathlib import Path
+
 import numpy as np
 
 from ellipsometry.core.dispersion import MaterialLibrary, create_dispersion
 from ellipsometry.core.fitter import Fitter
-from ellipsometry.core.io import (EllipsometryData, read_psi_delta, read_reflection, read_transmission)
+from ellipsometry.core.io import (EllipsometryData, align_transmission,
+                                  read_psi_delta, read_reflection, read_transmission)
 
 _DATA = {}          # 'R' / 'T' → 已讀入的資料物件
 
@@ -116,16 +119,9 @@ def _prepare_pair(d, T, cfg):
     rng = cfg.get('wavelength_range')
     if rng:
         d = d.crop_wavelength(*rng)
-        if T is not None:
-            T = T.crop_wavelength(*rng)
-    if T is not None and (len(T.wavelength) != len(d.wavelength)
-                          or not np.allclose(T.wavelength, d.wavelength)):
-        # 內插到反射波長
-        from ellipsometry.core.io import TransmissionData
-        T = TransmissionData(wavelength=d.wavelength,
-                             T=np.interp(d.wavelength, T.wavelength, T.T), angle=T.angle,
-                             sigma_T=(np.interp(d.wavelength, T.wavelength, T.sigma_T)
-                                      if T.sigma_T is not None else None))
+    if T is not None:
+        # 對齊到反射波長；超出 T 實測範圍的點設為 NaN（不外插），sigma_T 一併內插
+        T = align_transmission(T, d.wavelength)
     sel = cfg.get('angles')
     if sel:
         idx = [i for i, a in enumerate(d.angles) if any(abs(a - s) < 1e-6 for s in sel)]
@@ -408,7 +404,6 @@ def multi_fit(cfg_json: str, progress=None) -> str:
 
 def generate(cfg_json: str, opts_json: str) -> str:
     """用目前模型產生模擬資料，回傳 WVASE 格式文字（R）與兩欄文字（T）"""
-    import os
     import tempfile
     from ellipsometry.core.generate import generate_data
     from ellipsometry.core.io import write_transmission, write_wvase_data
@@ -429,14 +424,14 @@ def generate(cfg_json: str, opts_json: str) -> str:
                          noise_delta=float(o.get('noise_delta') or 0),
                          noise_T=float(o.get('noise_T') or 0), include_T=inc_T,
                          seed=o.get('seed'))
-    tmp = tempfile.mkdtemp()
-    pr, pt = os.path.join(tmp, 'gen_r.dat'), os.path.join(tmp, 'gen_t.dat')
-    write_wvase_data(pr, d, comment='ellipsofit Generate Data')
-    out = {'R_text': open(pr, encoding='utf-8').read(), 'T_text': None,
-           'n_wl': int(wl.size), 'angles': angles}
-    if T is not None:
-        write_transmission(pt, T, comment='ellipsofit Generate Data')
-        out['T_text'] = open(pt, encoding='utf-8').read()
+    with tempfile.TemporaryDirectory() as tmp:
+        pr, pt = Path(tmp) / 'gen_r.dat', Path(tmp) / 'gen_t.dat'
+        write_wvase_data(pr, d, comment='ellipsofit Generate Data')
+        out = {'R_text': pr.read_text(encoding='utf-8'), 'T_text': None,
+               'n_wl': int(wl.size), 'angles': angles}
+        if T is not None:
+            write_transmission(pt, T, comment='ellipsofit Generate Data')
+            out['T_text'] = pt.read_text(encoding='utf-8')
     return json.dumps(out)
 
 

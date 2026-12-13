@@ -4,7 +4,7 @@
 # 使用方式：
 #   1. 複製這個檔案為 config.yaml
 #   2. 修改下方參數（資料路徑、膜層、初始值）
-#   3. 執行：python run_fit.py --config config.yaml
+#   3. 執行：python -m ellipsometry.core.fitter config.yaml
 #
 # 單位約定：
 #   - 波長：nm

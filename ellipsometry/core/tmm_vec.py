@@ -31,17 +31,9 @@ def _snell_cos(n_first, theta_first, n_layers):
     回傳: list of (Nw,) complex cos(θ_i) — 主分支取 Im≥0
     """
     sin_first = np.sin(theta_first)
-    # Snell: n_0 sin(θ_0) = n_i sin(θ_i) → sin(θ_i) = n_0 sin(θ_0) / n_i
+    # Snell: n_0 sin(θ_0) = n_i sin(θ_i) → 共用 forward_cos（與 tmm is_forward_angle 一致）
     n0_sin0 = n_first * sin_first    # (Nw,) complex
-    cos_list = []
-    for n_i in n_layers:
-        sin_i = n0_sin0 / n_i
-        cos_i = np.sqrt(1.0 - sin_i * sin_i)
-        # 主分支：使 forward 方向能量正確（Im(n·cosθ) ≥ 0 是常用判準）
-        bad = (n_i * cos_i).imag < 0
-        cos_i = np.where(bad, -cos_i, cos_i)
-        cos_list.append(cos_i)
-    return cos_list
+    return [forward_cos(n_i, n0_sin0) for n_i in n_layers]
 
 
 def _fresnel_rt(n1, cos1, n2, cos2, polarization='s'):

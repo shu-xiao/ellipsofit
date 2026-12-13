@@ -25,7 +25,8 @@ import numpy as np
 import yaml
 import lmfit
 
-from .io import EllipsometryData, TransmissionData, read_reflection, read_transmission
+from .io import (EllipsometryData, TransmissionData, align_transmission,
+                 read_reflection, read_transmission)
 from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
                         wvase_statistics)
@@ -387,6 +388,28 @@ def _delta_residual(delta_calc, delta_meas, unwrap: bool = True):
     return diff
 
 
+def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
+                          nvarys: int) -> np.ndarray:
+    """把橢偏與穿透殘差依自由度正規化合併，使 ‖r‖² / max(N_tot − M, 1) = MSE_E² + MSE_T²。
+
+    依 WVASE 手冊 Vol2 eq. 11.22–11.24：MSE_total² = MSE_E² + MSE_T²，
+    其中 MSE_E² 以 1/(N_E − M)、MSE_T² 以 1/(N_T − M) 正規化。
+    - 無有效 T 點時原樣回傳 r_E；
+    - 有 T 時 r_E 乘 √(dof_tot / dof_E)、r_T 乘 √(dof_tot / dof_T)，
+      兩者相對權重即 (1/√dof_E) : (1/√dof_T)，使最佳化器最小化 MSE_total²，
+      且 wvase_lm._mse、wvase_statistics 與 profile_likelihood 尺度一致。
+    """
+    if r_T is None or r_T.size == 0:
+        return r_E
+    dof_E = max(r_E.size - nvarys, 1)
+    dof_T = max(r_T.size - nvarys, 1)
+    dof_tot = max(r_E.size + r_T.size - nvarys, 1)
+    return np.concatenate([
+        r_E * np.sqrt(dof_tot / dof_E),
+        r_T * np.sqrt(dof_tot / dof_T),
+    ])
+
+
 # =============================================================================
 # 主擬合類別
 # =============================================================================
@@ -404,7 +427,7 @@ class Fitter:
                  T_data: Optional[TransmissionData] = None):
         self.config = config
         self.data = data
-        self.T_data = T_data
+        self.T_data = align_transmission(T_data, data.wavelength) if T_data is not None else None
 
         # 解析 fit 設定
         fit_cfg = config.get('fit', {})
@@ -528,8 +551,8 @@ class Fitter:
         )
         return layers, res
 
-    def _residual_both(self, params):
-        """target=both 殘差：直接 fit Ψ, Δ, T"""
+    def _residual_both_parts(self, params):
+        """target=both 殘差分開回傳 (r_E, r_T)，供單樣品與多樣品依 WVASE eq. 11.22–11.24 合併"""
         _, res = self._forward(params)
 
         # 計算 per-angle weights
@@ -560,30 +583,39 @@ class Fitter:
             sd_rad = np.deg2rad(sigma_del)
             r_sin = (np.sin(d_c) - np.sin(d_m)) / sd_rad * ang_factor * wl_factor
             r_cos = (np.cos(d_c) - np.cos(d_m)) / sd_rad * ang_factor * wl_factor
-            residuals = [r_psi.ravel(), r_sin.ravel(), r_cos.ravel()]
+            e_parts = [r_psi.ravel(), r_sin.ravel(), r_cos.ravel()]
         elif self.delta_residual_mode == 'wrap':
             r_del = (_delta_residual(res.delta, self.data.delta, True)
                      / sigma_del * ang_factor * wl_factor)
-            residuals = [r_psi.ravel(), r_del.ravel()]
+            e_parts = [r_psi.ravel(), r_del.ravel()]
         else:   # raw
             r_del = ((res.delta - self.data.delta)
                      / sigma_del * ang_factor * wl_factor)
-            residuals = [r_psi.ravel(), r_del.ravel()]
-
-        if self.T_data is not None and res.T is not None:
-            wl_w_T = np.ones_like(self.T_data.wavelength)
-            for wrng in self.wl_weights:
-                mask = ((self.T_data.wavelength >= wrng['range'][0]) &
-                        (self.T_data.wavelength <= wrng['range'][1]))
-                wl_w_T[mask] = wrng['weight']
-            r_T = (res.T - self.T_data.T) / self._sigma_T_eff() * np.sqrt(wl_w_T) * self.T_weight
-            residuals.append(r_T)
+            e_parts = [r_psi.ravel(), r_del.ravel()]
 
         if self.use_depol and res.depol is not None:
-            residuals.append((self._depol_residual(res.depol)
-                              * ang_factor * wl_factor).ravel())
+            e_parts.append((self._depol_residual(res.depol)
+                            * ang_factor * wl_factor).ravel())
+        r_E = np.concatenate(e_parts)
 
-        return np.concatenate(residuals)
+        r_T = None
+        if self.T_data is not None and res.T is not None:
+            ok = np.isfinite(self.T_data.T)
+            if np.any(ok):
+                wl_w_T = np.ones_like(self.T_data.wavelength)
+                for wrng in self.wl_weights:
+                    mask = ((self.T_data.wavelength >= wrng['range'][0]) &
+                            (self.T_data.wavelength <= wrng['range'][1]))
+                    wl_w_T[mask] = wrng['weight']
+                r_T = ((res.T[ok] - self.T_data.T[ok]) / self._sigma_T_eff(ok)
+                       * np.sqrt(wl_w_T[ok]) * self.T_weight)
+
+        return r_E, r_T
+
+    def _residual_both(self, params):
+        """target=both 殘差：直接 fit Ψ, Δ, T（最小化 MSE_E² + MSE_T²）"""
+        r_E, r_T = self._residual_both_parts(params)
+        return _combine_rt_residuals(r_E, r_T, len(self._vary_names(params)))
 
     def _residual_e2(self, params, eps_extracted_per_angle):
         """target=e2_only 殘差：fit oscillator 的 ε2 到 extracted ε2"""
@@ -671,6 +703,7 @@ class Fitter:
         """WVASE MSE 用的殘差（(c−m)/σ，Δ 用 wrap，不含使用者角度/波長權重）
 
         有 %Depol 資料時併入橢偏部分（與 Ψ、Δ 同等計入 N，推論）。
+        超出 T 實測波長範圍的點（NaN）不計入 r_T。
         """
         sigma_psi = self.data.sigma_psi if self.data.sigma_psi is not None else self.sigma_psi
         sigma_del = self.data.sigma_delta if self.data.sigma_delta is not None else self.sigma_delta
@@ -682,38 +715,42 @@ class Fitter:
         r_E = np.concatenate(parts)
         r_T = None
         if T_fit is not None and self.T_data is not None:
-            r_T = (T_fit - self.T_data.T) / self._sigma_T_eff() * self.T_weight
+            ok = np.isfinite(self.T_data.T)
+            if np.any(ok):
+                r_T = (T_fit[ok] - self.T_data.T[ok]) / self._sigma_T_eff(ok) * self.T_weight
         return r_E, r_T
 
-    def _sigma_T_eff(self):
-        """T 的 σ：資料檔有逐點 σ（WVASE pT 第 4 欄）就用它，和 Ψ/Δ 一致；否則用 weighting.sigma_T"""
+    def _sigma_T_eff(self, mask=None):
+        """T 的 σ：有效 T 點的逐點 σ（WVASE pT 第 4 欄）全為有限正值就用它，否則用 weighting.sigma_T"""
         sd = getattr(self.T_data, 'sigma_T', None)
         if sd is not None:
             sd = np.asarray(sd, dtype=float)
-            if sd.shape == np.shape(self.T_data.T) and np.all(np.isfinite(sd)) and np.all(sd > 0):
-                return sd
+            if sd.shape == np.shape(self.T_data.T):
+                sub = sd[mask] if mask is not None else sd
+                if sub.size > 0 and np.all(np.isfinite(sub)) and np.all(sub > 0):
+                    return sub
         return self.sigma_T
 
     def _compute_wvase_mse(self, psi_fit, delta_fit, T_fit, nvarys, depol_fit=None):
         """獨立算 WVASE-style MSE（與優化用的殘差脫鉤，可直接和 WVASE 對）
 
             MSE_E = √(1/(2N−M) · Σ {[(Ψc−Ψm)/σΨ]² + [wrap(Δc−Δm)/σΔ]²})
-            有 T 時依 Vol2 eq. 11.22：MSE = √(MSE_E² + MSE_T²)，
-            MSE_T = √(1/(N_T−M) · Σ [w_T·(Tc−Tm)/σT]²)，w_T = T_weight_percent/100（推論）
+            有 T 時依 WVASE 手冊 Vol2 eq. 11.22–11.24：MSE = √(MSE_E² + MSE_T²)，
+            MSE_T = √(1/(N_T−M) · Σ [w_T·(Tc−Tm)/σT]²)，w_T = T_weight_percent/100
 
         永遠用 wrap mode 算 Δ，不受 delta_residual_mode 影響。
         """
         r_E, r_T = self._wvase_residual_parts(psi_fit, delta_fit, T_fit, depol_fit)
         mse2 = np.sum(r_E**2) / max(r_E.size - nvarys, 1)
-        if r_T is not None:
+        if r_T is not None and r_T.size > 0:
             mse2 += np.sum(r_T**2) / max(r_T.size - nvarys, 1)
         return float(np.sqrt(mse2))
 
     def _wvase_stat_residual(self, params):
-        """Fit|Stats 用的殘差向量（與 _compute_wvase_mse 一致）"""
+        """Fit|Stats 與 profile_likelihood 用的殘差向量（與 _compute_wvase_mse 同一目標函數）"""
         _, res = self._forward(params)
         r_E, r_T = self._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
-        return r_E if r_T is None else np.concatenate([r_E, r_T])
+        return _combine_rt_residuals(r_E, r_T, len(self._vary_names(params)))
 
     def _auto_finite_bounds(self, params: 'lmfit.Parameters',
                             verbose: bool = True) -> 'lmfit.Parameters':
@@ -887,6 +924,7 @@ class Fitter:
         流程：(Global fit) → 局部擬合（lmfit 或 WVASE LM）→ WVASE MSE / MSE0 / Fit|Stats
         """
         n_vary = sum(1 for p in self.params.values() if p.vary)
+        n_T_valid = int(np.sum(np.isfinite(self.T_data.T))) if self.T_data is not None else 0
         if verbose:
             print(f'\n=== 開始擬合 ===')
             print(f'  Target:        {self.target}')
@@ -897,7 +935,7 @@ class Fitter:
             print(f'  Max iterations:{self.max_iter}')
             print(f'  變數參數:      {n_vary} 個')
             print(f'  資料點:        {self.data.psi.size * 2}'
-                  + (f' + {self.T_data.T.size}' if self.T_data else ''))
+                  + (f' + {n_T_valid}' if self.T_data is not None else ''))
 
         # 預備殘差函式
         if self.target == 'both':
@@ -936,7 +974,7 @@ class Fitter:
 
         names = self._vary_names(params_fit)
         nvarys = len(names)
-        ndata = self.data.psi.size * 2 + (self.T_data.T.size if self.T_data else 0)
+        ndata = self.data.psi.size * 2 + n_T_valid
 
         # WVASE-style MSE / MSE0（永遠獨立計算，可直接與 WVASE 對比）
         mse_wvase = self._compute_wvase_mse(final_calc.psi, final_calc.delta, final_calc.T, nvarys,
@@ -1076,8 +1114,18 @@ def fit_from_config(config_path: str | Path, verbose: bool = True) -> FitResult:
     if 'transmission' in cfg['data']:
         T_cfg = cfg['data']['transmission']
         T_data = read_transmission(T_cfg['file'])
-        if wr:
-            T_data = T_data.crop_wavelength(*wr)
 
     fitter = Fitter(cfg, data, T_data)
     return fitter.fit(verbose=verbose)
+
+
+if __name__ == '__main__':
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog='python -m ellipsometry.core.fitter',
+        description='依 YAML 設定檔執行橢偏擬合',
+    )
+    ap.add_argument('config', help='YAML 設定檔路徑（參考 config.example.yaml）')
+    ap.add_argument('-q', '--quiet', action='store_true', help='安靜模式（不印詳細過程）')
+    args = ap.parse_args()
+    fit_from_config(args.config, verbose=not args.quiet)

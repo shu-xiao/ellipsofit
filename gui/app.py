@@ -1,8 +1,11 @@
 """
-Ellipsometry Fit Tool — Streamlit GUI
+Ellipsometry Fit Tool — Streamlit GUI（舊版，桌面版請改用 webapp/desktop.py）
 
-啟動方式：
+啟動方式（舊版）：
     streamlit run gui/app.py
+
+建議改用桌面版：
+    python webapp/desktop.py（或 run_web.sh / run_web.bat）
 
 特色：
     - 拖曳上傳 .dat 檔
@@ -69,8 +72,8 @@ section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"]
 </style>
 ''', unsafe_allow_html=True)
 
-st.title('🔬 Ellipsometry Fit Tool')
-st.caption('擬合 ψ, Δ, T 量測資料到光學模型 — 對應 WVASE 工作流程')
+st.title('🔬 Ellipsometry Fit Tool（舊版 Streamlit GUI）')
+st.caption('擬合 ψ, Δ, T 量測資料到光學模型 — 舊版介面，桌面版請改用 `webapp/desktop.py`（`run_web.sh` / `run_web.bat`）')
 
 
 # =============================================================================

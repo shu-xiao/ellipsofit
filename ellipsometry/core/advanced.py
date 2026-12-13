@@ -146,8 +146,6 @@ def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
         raise ValueError('有效的逐點資料太少（< 5 點）')
     eps = (np.asarray(n, dtype=float)[ok][order] + 1j * np.asarray(k, dtype=float)[ok][order]) ** 2
     e1, e2 = eps.real, eps.imag
-    if E.size < 5:
-        raise ValueError('有效的逐點資料太少（< 5 點）')
     emax = float(E[-1])
     h = emax / 4000.0
     Eg = np.arange(4001) * h

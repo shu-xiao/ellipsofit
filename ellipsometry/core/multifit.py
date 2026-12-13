@@ -20,7 +20,7 @@ from typing import Optional
 import lmfit
 import numpy as np
 
-from .fitter import Fitter, FitResult
+from .fitter import Fitter, FitResult, _combine_rt_residuals
 from .wvase_fit import WVASE_FIT_DEFAULTS, wvase_statistics
 
 
@@ -135,12 +135,31 @@ class MultiFitter(Fitter):
         return sub
 
     def _residual_both(self, params):
-        return np.concatenate([f._residual_both(self._sub_params(k, params))
-                               for k, f in enumerate(self.fitters)])
+        rE, rT = [], []
+        for k, f in enumerate(self.fitters):
+            e, t = f._residual_both_parts(self._sub_params(k, params))
+            rE.append(e)
+            if t is not None and t.size > 0:
+                rT.append(t)
+        return _combine_rt_residuals(
+            np.concatenate(rE),
+            np.concatenate(rT) if rT else None,
+            len(self._vary_names(params)),
+        )
 
     def _wvase_stat_residual(self, params):
-        return np.concatenate([f._wvase_stat_residual(self._sub_params(k, params))
-                               for k, f in enumerate(self.fitters)])
+        rE, rT = [], []
+        for k, f in enumerate(self.fitters):
+            _, res = f._forward(self._sub_params(k, params))
+            e, t = f._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
+            rE.append(e)
+            if t is not None and t.size > 0:
+                rT.append(t)
+        return _combine_rt_residuals(
+            np.concatenate(rE),
+            np.concatenate(rT) if rT else None,
+            len(self._vary_names(params)),
+        )
 
     def _joint_mse(self, params, nvarys):
         rE, rT = [], []
@@ -148,7 +167,7 @@ class MultiFitter(Fitter):
             _, res = f._forward(self._sub_params(k, params))
             e, t = f._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
             rE.append(e)
-            if t is not None:
+            if t is not None and t.size > 0:
                 rT.append(t)
         rE = np.concatenate(rE)
         mse2 = np.sum(rE ** 2) / max(rE.size - nvarys, 1)
@@ -190,11 +209,12 @@ class MultiFitter(Fitter):
             sub = self._sub_params(k, params_fit)
             layers, res = f._forward(sub)
             nv_k = sum(1 for n in names if n.startswith(_prefix(k)))
+            n_t = int(np.sum(np.isfinite(f.T_data.T))) if f.T_data is not None else 0
             samples.append(FitResult(
                 success=bool(info['success']), message=info['message'],
                 mse=f._compute_wvase_mse(res.psi, res.delta, res.T, nv_k, res.depol),
                 chi_square=float('nan'),
-                n_data=f.data.psi.size * 2 + (f.T_data.T.size if f.T_data else 0),
+                n_data=f.data.psi.size * 2 + n_t,
                 n_param=nv_k, n_iter=info['n_iter'],
                 params={n: sub[n].value for n in sub},
                 params_stderr={n: None for n in sub},

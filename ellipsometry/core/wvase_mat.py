@@ -216,15 +216,18 @@ def _parse_genosc(lines: list[str], name: str) -> GenOsc:
 
     # 建 GenOsc model
     # WVASE pole 公式：ε1_pole = mag / (pos² − E²)
-    # 我們 Pole class 內：ε1_contrib = mag · pos² / (pos² − E²)
-    # → 兩者差一個 pos² 因子！必須做轉換：
-    #   WVASE mag → 我們 mag_internal = WVASE_mag / pos²
+    # 我們 Pole class 內：
+    #   pos > 0：ε1_contrib = mag · pos² / (pos² − E²) → mag_internal = WVASE_mag / pos²
+    #   pos == 0（0 eV IR pole）：ε1_contrib = −mag / E² → 直接用 WVASE_mag
     uv_pole = None
     ir_pole = None
     if uv_mag != 0 and uv_pos > 0:
         uv_pole = Pole(position=uv_pos, magnitude=uv_mag / (uv_pos ** 2))
-    if ir_mag != 0 and ir_pos > 0:
-        ir_pole = Pole(position=ir_pos, magnitude=ir_mag / (ir_pos ** 2))
+    if ir_mag != 0:
+        if ir_pos > 0:
+            ir_pole = Pole(position=ir_pos, magnitude=ir_mag / (ir_pos ** 2))
+        elif ir_pos == 0:
+            ir_pole = Pole(position=0.0, magnitude=ir_mag)
 
     return GenOsc(
         e1_offset=e1_offset,

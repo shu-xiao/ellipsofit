@@ -33,8 +33,12 @@ fs.writeFileSync(process.argv[4], JSON.stringify(out));
 """
 
 
-def _osc_film(name, oscs, e1=2.0, thk=40.0, uv=None):
-    poles = {'uv': uv} if uv else {}
+def _osc_film(name, oscs, e1=2.0, thk=40.0, uv=None, ir=None):
+    poles = {}
+    if uv:
+        poles['uv'] = uv
+    if ir:
+        poles['ir'] = ir
     return {'name': name, 'thickness': thk, 'coherent': True, 'fit_thickness': True,
             'material': {'model': 'gen_osc', 'layer': {'e1_offset': e1, 'egap': 0, 'poles': poles},
                          'oscillators': oscs,
@@ -71,7 +75,8 @@ JOBS = [
          sub='Si', angles=[70.0], rng=(400, 900)),
     _job([_osc_film('a', DL, thk=12.0),
           _osc_film('b', [{'type': 'tauc_lorentz', 'amp': 80.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.6}],
-                    e1=1.5, thk=60.0, uv={'position': 9.0, 'magnitude': 2.0})], sub='MgO'),
+                    e1=1.5, thk=60.0, uv={'position': 9.0, 'magnitude': 2.0},
+                    ir={'position': 0.0, 'magnitude': 0.4})], sub='MgO'),
     _job([_osc_film('g', [{'type': 'gaussian', 'amp': 2.0, 'en': 3.0, 'br': 1.0}], thk=25.0)], sub='Au_JC'),
 ]
 
@@ -93,6 +98,11 @@ def _eps_cases():
     cases = [{'spec': {'model': 'gen_osc', 'layer': {'e1_offset': 1.2, 'egap': 0,
                                                      'poles': {'uv': {'position': 10.0, 'magnitude': 3.0}}},
                        'oscillators': [o]}, 'E': E} for o in EPS]
+    cases.append({'spec': {'model': 'gen_osc', 'layer': {'e1_offset': 2.5, 'egap': 0,
+                                                         'poles': {'uv': {'position': 10.0, 'magnitude': 2.0},
+                                                                   'ir': {'position': 0.0, 'magnitude': 0.6}}},
+                           'oscillators': [{'type': 'lorentz', 'amp': 2.0, 'en': 3.0, 'br': 1.0, 'style': 0}]},
+                  'E': E})
     cases += [{'spec': name, 'E': E} for name in ('Si', 'Au_JC', 'SiO2', 'Al2O3')]
     return cases
 
@@ -166,7 +176,7 @@ def test_simulate_matches_python(both, i):
     assert a['mse'] == pytest.approx(b['mse'], rel=1e-7)
 
 
-@pytest.mark.parametrize('i', range(len(EPS) + 4))
+@pytest.mark.parametrize('i', range(len(_eps_cases())))
 def test_material_eps_matches_python(both, i):
     js, py = both
     a, b = js['eps'][i], py['eps'][i]
@@ -194,6 +204,42 @@ def test_per_point_sigma_T_mse_matches_python(tmp_path):
     try:
         for j, a in zip(jobs, js['sims']):
             b = json.loads(webapi.simulate(json.dumps(j)))
+            assert a['mse'] == pytest.approx(b['mse'], rel=1e-7)
+    finally:
+        webapi.load_transmission(str(WEB / 'demo_T.dat'))
+
+
+def test_narrow_T_range_no_extrapolation_and_sigma_T_matches_python(tmp_path):
+    """T 波長範圍窄於 R 且網格錯開並附逐點 σ_T：超出範圍不外插（為 null），JS 與 Python MSE 一致"""
+    import webapi
+    raw = [(float(p[0]), float(p[1])) for l in (WEB / 'demo_T.dat').read_text().splitlines()
+           if l.strip() and not l.startswith('%') for p in [l.split()]]
+    # 只取 500–1200 nm 並偏移 +3 nm（製造不同網格 + 兩端超出實測範圍），附逐點 σ_T
+    sub = [(w + 3.0, t, 0.003 + 0.005 * (w - 500.0) / 700.0) for w, t in raw if 500.0 <= w <= 1200.0]
+    t_txt = '\n'.join(f'{w:.1f}\t{t:.6f}\t{s:.6f}' for w, t, s in sub) + '\n'
+    (tmp_path / 'T_narrow.dat').write_text(t_txt)
+    jobs = [JOBS[1], JOBS[3]]
+    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(), 'T': t_txt, 'jobs': jobs, 'eps': []}
+    (tmp_path / 'in.json').write_text(json.dumps(inp))
+    (tmp_path / 'run.js').write_text(NODE_RUNNER)
+    subprocess.run(['node', str(tmp_path / 'run.js'), str(WEB / 'core.js'), str(tmp_path / 'in.json'),
+                    str(tmp_path / 'out.json')], check=True)
+    js = json.loads((tmp_path / 'out.json').read_text())
+    webapi.load_reflection(str(WEB / 'demo_R.dat'))
+    webapi.load_transmission(str(tmp_path / 'T_narrow.dat'))
+    try:
+        for j, a in zip(jobs, js['sims']):
+            b = json.loads(webapi.simulate(json.dumps(j)))
+            wl = a['wavelength']
+            # 超出 [sub[0][0], sub[-1][0]] 的點在兩邊皆必須為 None（不外插）
+            for w, ta, tb in zip(wl, a['T_meas'], b['T_meas']):
+                if w < sub[0][0] or w > sub[-1][0]:
+                    assert ta is None and tb is None
+                else:
+                    assert ta is not None and tb is not None
+                    assert ta == pytest.approx(tb, abs=1e-12)
+            assert any(t is None for t in a['T_meas'])
+            assert any(t is not None for t in a['T_meas'])
             assert a['mse'] == pytest.approx(b['mse'], rel=1e-7)
     finally:
         webapi.load_transmission(str(WEB / 'demo_T.dat'))
