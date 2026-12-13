@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SITE="${1:-$ROOT/tests/ux/.site}"
 SP="${SP:-/tmp/ef-ux-sp}"
 cd "$ROOT"
-[ -d "$SP/lmfit" ] || pip install -q --target "$SP" lmfit asteval dill tmm
+[ -d "$SP/lmfit" ] || pip install -q --target "$SP" lmfit==1.3.4 asteval==1.0.9 dill==0.4.1 tmm==0.2.0
 python webapp/build_bundle.py --site-packages "$SP"
 mkdir -p "$SITE"
 python webapp/make_standalone.py webapp/dist/index.html "$SITE/index.html"

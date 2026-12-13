@@ -321,7 +321,7 @@ def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
             # 穿透：所有穿透光束都收（WVASE Et/pT 不受 Model|Options 光束數影響）
             T = incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
                                          substrate.thickness_nm, n_exit, 0.0, wl,
-                                         n_back=np.inf, want_T=True)['T']
+                                         n_back=np.inf, want_T=True, want_R=False)['T']
 
     return TMMResult(wavelength=wl, angles=list(aoi_deg_list),
                      psi=psi, delta=delta, T=T, R_unp=R_unp,

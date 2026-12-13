@@ -29,8 +29,11 @@ from scipy.optimize import least_squares
 from scipy.signal import find_peaks, peak_widths
 
 from .dispersion import create_dispersion
-from .fitter import Fitter
+from .fitter import (Fitter, _delta_residual, _sincos_magnitude,
+                     model_option_values)
 from .io import EllipsometryData, TransmissionData
+from .tmm_vec import (_beam_weight_sum, _iface, coh_rt_vec, forward_cos,
+                      stokes_to_ellips)
 
 HC = 1239.84193
 
@@ -79,13 +82,16 @@ def _with_film(cfg, idx, material, thickness, fit_thk, thk_bounds=(0.5, 5000.0))
     return c
 
 
-AUTOFIT_MAX_ITER = 32   # Auto fit 裡每一次擬合最多 32 次迭代
+AUTOFIT_COARSE_MAX_ITER = 15   # Auto fit 厚度起點粗掃單次上限
+AUTOFIT_REFINE_MAX_ITER = 60   # Auto fit 完整／精修單次上限（不再靜默截斷 40/60）
+AUTOFIT_MAX_ITER = AUTOFIT_REFINE_MAX_ITER   # 相容別名
 
 
-def _fit(cfg, data, T, max_iter=40):
+def _fit(cfg, data, T, max_iter=40, coarse: bool = False):
     c = copy.deepcopy(cfg)
     c.setdefault('fit', {})
-    c['fit'].update({'engine': 'wvase', 'max_iter': min(int(max_iter), AUTOFIT_MAX_ITER), 'target': 'both'})
+    cap = AUTOFIT_COARSE_MAX_ITER if coarse else AUTOFIT_REFINE_MAX_ITER
+    c['fit'].update({'engine': 'wvase', 'max_iter': min(int(max_iter), cap), 'target': 'both'})
     c['fit'].pop('global', None)
     # Auto fit 的篩選擬合只給 10–60 次迭代，λ0 = 1e-3（接近 Gauss-Newton）才收斂得到；
     # 上下界仍用 fraction-to-boundary，不會像舊版一步把厚度撞到 0。
@@ -96,7 +102,8 @@ def _fit(cfg, data, T, max_iter=40):
     return f.fit(verbose=False)
 
 
-SCAN_POINTS = 40   # 厚度起點掃描只用這麼多個波長（均勻抽樣），最好的起點再用全部數據精修
+SCAN_POINTS = 40          # 厚度起點掃描只用這麼多個波長（均勻抽樣），最好的起點再用全部數據精修
+SCAN_MIN_T_POINTS = 12    # 粗掃時 T 有效區間保底點數（低於此值則粗掃暫忽略 T，避免 N_T ≤ M）
 
 
 def _take(obj, idx):
@@ -111,17 +118,61 @@ def _take(obj, idx):
     return type(obj)(**kw)
 
 
-def _subsample(data, T, n=None):
-    """均勻抽 n 個波長給厚度掃描用；T 取最接近這些波長的點。點數不多時原樣回傳"""
+def _subsample(data, T, n=None, min_T_points=None):
+    """均勻抽 n 個波長給厚度掃描用；若附窄範圍 T，在 T 有效區間內保底點數。
+
+    - 原始資料落在 T 有效波長範圍內的點數 < min_T_points 時，粗掃階段暫忽略 T（回傳 Ts=None），
+      避免 N_T ≤ M 使自由度 (N_T − M) 失真；完整資料精修仍使用全部 T。
+    - 否則確保抽樣後的波長至少有 min_T_points 個落在 T 有效範圍內，並保留 T 端點不縮窄有效區間。
+    """
     n = SCAN_POINTS if n is None else n
+    min_t = SCAN_MIN_T_POINTS if min_T_points is None else int(min_T_points)
+
+    t_range = None
+    orig_in_t = None
+    if T is not None:
+        t_valid = np.isfinite(T.wavelength) & np.isfinite(T.T)
+        if not np.any(t_valid):
+            T = None
+        else:
+            t_wl_v = T.wavelength[t_valid]
+            t_lo, t_hi = float(t_wl_v.min()), float(t_wl_v.max())
+            t_range = (t_lo, t_hi)
+            orig_in_t = np.flatnonzero((data.wavelength >= t_lo) & (data.wavelength <= t_hi))
+            if min_t > 0 and orig_in_t.size < min_t:
+                T = None
+                t_range = None
+                orig_in_t = None
+
     if not n or data.n_wavelength <= 1.5 * n:
         return data, T
+
     i = np.unique(np.round(np.linspace(0, data.n_wavelength - 1, n)).astype(int))
+    if orig_in_t is not None and min_t > 0:
+        in_t_sel = (data.wavelength[i] >= t_range[0]) & (data.wavelength[i] <= t_range[1])
+        if int(in_t_sel.sum()) < min_t:
+            need = min(min_t, orig_in_t.size)
+            extra = orig_in_t[np.unique(np.round(np.linspace(0, orig_in_t.size - 1, need)).astype(int))]
+            i = np.unique(np.concatenate([i, extra]))
     d = _take(data, i)
     if T is None or len(T.wavelength) <= 1.5 * n:
         return d, T
-    j = np.unique(np.abs(T.wavelength[None, :] - d.wavelength[:, None]).argmin(axis=1))
+    j = np.abs(T.wavelength[None, :] - d.wavelength[:, None]).argmin(axis=1)
+    t_valid_idx = np.flatnonzero(np.isfinite(T.wavelength) & np.isfinite(T.T))
+    t_lo_idx = t_valid_idx[int(np.argmin(T.wavelength[t_valid_idx]))]
+    t_hi_idx = t_valid_idx[int(np.argmax(T.wavelength[t_valid_idx]))]
+    j = np.unique(np.concatenate([j, [t_lo_idx, t_hi_idx]]))
     return d, _take(T, j)
+
+
+def _aic(r) -> float:
+    """以回報的 WVASE MSE（PR #20 已對齊 2N−M 與 R+T）計算單一 AIC"""
+    n, k = max(int(r.n_data), 1), int(r.n_param)
+    mse = float(r.mse)
+    if not np.isfinite(mse):
+        return float('inf')
+    rss = mse * mse * max(n - k, 1)
+    return float(n * np.log(max(rss, 1e-300) / n) + 2 * k)
 
 
 def _crop(data, T, lo, hi):
@@ -170,7 +221,7 @@ def _thickness_dielectric(cfg, idx, data, T, say, o=None):
     for k, th in enumerate(grid):
         say(f'定厚度（介電，{lo:.0f} nm 以上透明區）：起點 {th} nm（{k+1}/{len(grid)}）')
         try:
-            results.append(_fit(_with_film(cfg, idx, mat, th, True), d, t, max_iter=15))
+            results.append(_fit(_with_film(cfg, idx, mat, th, True), d, t, max_iter=15, coarse=True))
         except Exception:
             continue
     if not results:
@@ -198,7 +249,7 @@ def _thickness_metal(cfg, idx, data, T, say, o=None):
     for k, th in enumerate(grid):
         say(f'定厚度（金屬，Drude + UV Lorentz）：起點 {th} nm（{k+1}/{len(grid)}）')
         try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(3.0, oscs), th, True), data, T, max_iter=15)
+            r = _fit(_with_film(cfg, idx, genosc_spec(3.0, oscs), th, True), data, T, max_iter=15, coarse=True)
         except Exception:
             continue
         if best is None or r.mse < best[0].mse:
@@ -248,19 +299,17 @@ def _nk_from_rep(e1, oscs, w):
 # 2. 逐點 n, k
 # ---------------------------------------------------------------------------
 
-def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
-    """逐波長求 n,k。max_points：波長太多時只均勻取這麼多個（只拿來放振盪器，不用每個波長都算）"""
+def _point_by_point_fallback(cfg, idx, data, thk, nk0, order, say=None):
+    """非理想效應或中間含非相干層時的通用後備路徑（透過 Fitter 單點擬合）"""
     wl = data.wavelength
-    order = np.argsort(wl)[::-1]
-    if max_points and order.size > int(max_points):
-        order = order[np.unique(np.round(np.linspace(0, order.size - 1, int(max_points))).astype(int))]
     n_out, k_out, ok = np.full(wl.size, np.nan), np.full(wl.size, np.nan), np.zeros(wl.size, bool)
+    if order.size == 0:
+        return n_out, k_out, ok
     n, k = nk0(wl[order[0]])
     for c, i in enumerate(order):
         w = float(wl[i])
         if say and c % 20 == 0:
             say(f'逐點求 n,k：{c+1}/{order.size}（{w:.0f} nm）')
-        # 只用 Ψ/Δ：厚度還不準時，σ 很小的 T 會把逐點 n,k 拉到錯的解；T 留到後面全資料擬合再用
         d1, t1 = _crop(data, None, w - 1e-6, w + 1e-6)
         mat = {'model': 'constant', 'params': {'n': max(n, 0.05), 'k': max(k, 0.0)},
                'fit': ['n', 'k'], 'bounds': {'n': [0.02, 12.0], 'k': [0.0, 12.0]}}
@@ -268,6 +317,167 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
             r = _fit(_with_film(cfg, idx, mat, thk, False), d1, t1, max_iter=25)
             n, k = r.params[f'L{idx}__n'], r.params[f'L{idx}__k']
             n_out[i], k_out[i], ok[i] = n, k, True
+        except Exception:
+            pass
+    return n_out, k_out, ok
+
+
+def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
+    """逐波長求 n,k。max_points：波長太多時只均勻取這麼多個（只拿來放振盪器，不用每個波長都算）
+
+    迴圈外一次預計算固定層複數折射率，迴圈內直接對單波長以 2 變數 least_squares
+    呼叫 tmm_vec（角度軸同步向量化、上一波長解作 warm-start），消除逐波長重建 Fitter 與 deepcopy。
+    """
+    wl = np.asarray(data.wavelength, dtype=float)
+    order = np.argsort(wl)[::-1]
+    if max_points and order.size > int(max_points):
+        order = order[np.unique(np.round(np.linspace(0, order.size - 1, int(max_points))).astype(int))]
+    n_out, k_out, ok = np.full(wl.size, np.nan), np.full(wl.size, np.nan), np.zeros(wl.size, bool)
+    if order.size == 0:
+        return n_out, k_out, ok
+
+    layers_cfg = cfg['layers']
+    mo = model_option_values(cfg, None)
+    has_nonideal = any(float(mo[k]) != 0.0 for k in ('thickness_nonuniformity', 'bandwidth', 'angle_spread'))
+    films_coherent = all(ld.get('coherent', True) for ld in layers_cfg[1:-1])
+    if len(layers_cfg) < 3 or not (1 <= idx <= len(layers_cfg) - 2) or not films_coherent or has_nonideal:
+        return _point_by_point_fallback(cfg, idx, data, thk, nk0, order, say=say)
+
+    # 迴圈外預計算固定層複數折射率（僅算 order 中需要的波長）
+    wl_ord = wl[order]
+    nk_ord = [None if li == idx else create_dispersion(ld['material']).n_complex(wl_ord)
+              for li, ld in enumerate(layers_cfg)]
+
+    films_d = [float(ld['thickness']) for ld in layers_cfg[1:-1]]
+    films_d[idx - 1] = float(thk)
+    sub_ld = layers_cfg[-1]
+    d_sub_raw = sub_ld['thickness']
+    d_sub = np.inf if (isinstance(d_sub_raw, str) and d_sub_raw.lower() == 'infinite') else float(d_sub_raw)
+    sub_finite = np.isfinite(d_sub)
+    sub_coh = bool(sub_ld.get('coherent', True))
+    n_back = float(mo['backside_reflections'])
+    first_frac = float(mo['first_reflection'])
+
+    sin_thetas = np.sin(np.deg2rad([a + mo['angle_offset'] for a in data.angles]))
+    fit_cfg = cfg.get('fit', {}) or {}
+    delta_mode = fit_cfg.get('delta_residual_mode', 'sin_cos')
+    if 'unwrap_delta' in fit_cfg and 'delta_residual_mode' not in fit_cfg:
+        delta_mode = 'wrap' if fit_cfg['unwrap_delta'] else 'raw'
+    w_cfg = fit_cfg.get('weighting', {}) or {}
+    ang_w = np.array([w_cfg.get('angle_weights', {}).get(a, 1.0) for a in data.angles], dtype=float)
+    ang_factor = np.sqrt(ang_w)
+    sigma_psi_def = float(w_cfg.get('sigma_psi', 1.0))
+    sigma_del_def = float(w_cfg.get('sigma_delta', 1.0))
+
+    if sub_finite and sub_coh:
+        fwd_d = [np.inf] + films_d + [d_sub, np.inf]
+    else:
+        fwd_d = [np.inf] + films_d + [np.inf]
+    rev_d = fwd_d[::-1]
+
+    n, k = nk0(wl[order[0]])
+    n = float(n) if np.isfinite(n) else 2.0
+    k = float(k) if np.isfinite(k) else 0.0
+
+    for c, i in enumerate(order):
+        w = float(wl[i])
+        if say and c % 20 == 0:
+            say(f'逐點求 n,k：{c+1}/{order.size}（{w:.0f} nm）')
+
+        n_amb = complex(nk_ord[0][c])
+        n_sub = complex(nk_ord[-1][c])
+        nsin = n_amb * sin_thetas     # (Nang,)
+
+        if sub_finite and sub_coh:
+            fwd_n = [complex(nk_ord[li][c]) if li != idx else (1.0 + 0j)
+                     for li in range(len(layers_cfg))] + [1.0 + 0j]
+            cos_fwd = [forward_cos(val, nsin) if li != idx else None
+                       for li, val in enumerate(fwd_n)]
+        else:
+            fwd_n = [complex(nk_ord[li][c]) if li != idx else (1.0 + 0j)
+                     for li in range(len(layers_cfg))]
+            cos_fwd = [forward_cos(val, nsin) if li != idx else None
+                       for li, val in enumerate(fwd_n)]
+
+        use_backside = sub_finite and (not sub_coh) and (n_back > 0)
+        if use_backside:
+            c_sub = cos_fwd[-1]
+            c_exit = forward_cos(1.0 + 0j, nsin)
+            kz_sub = 2.0 * np.pi * n_sub * c_sub / w
+            A = np.exp(-4.0 * (kz_sub * d_sub).imag)
+            rb_s, _ = _iface('s', n_sub, c_sub, 1.0 + 0j, c_exit)
+            rb_p, _ = _iface('p', n_sub, c_sub, 1.0 + 0j, c_exit)
+
+        psi_m = data.psi[i]
+        del_m = data.delta[i]
+        del_m_rad = np.deg2rad(del_m)
+        sp = data.sigma_psi[i] if data.sigma_psi is not None else sigma_psi_def
+        sd = data.sigma_delta[i] if data.sigma_delta is not None else sigma_del_def
+        psi_scale = ang_factor / sp
+        del_scale = ang_factor / sd
+        del_rad_scale = ang_factor / np.deg2rad(sd)
+
+        def res_fn(x):
+            nc = complex(x[0], x[1])
+            fwd_n[idx] = nc
+            cos_fwd[idx] = forward_cos(nc, nsin)
+
+            if not sub_finite or sub_coh:
+                rs, _, _ = coh_rt_vec('s', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                rp, _, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                rho = -rp / rs
+                psi_c = np.rad2deg(np.arctan(np.abs(rho)))
+                del_c = np.rad2deg(np.angle(rho))
+            elif not use_backside:
+                rs, _, _ = coh_rt_vec('s', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                rp, _, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                Spp = first_frac * (rp.real * rp.real + rp.imag * rp.imag)
+                Sss = first_frac * (rs.real * rs.real + rs.imag * rs.imag)
+                Sps = first_frac * (rp * np.conj(rs))
+                psi_r, del_r, _ = stokes_to_ellips(Spp, Sss, Sps)
+                psi_c, del_c = np.rad2deg(psi_r), np.rad2deg(del_r)
+            else:
+                rev_n = fwd_n[::-1]
+                cos_rev = cos_fwd[::-1]
+                rf_s, tf_s, _ = coh_rt_vec('s', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                rfr_s, tfr_s, _ = coh_rt_vec('s', rev_n, rev_d, nsin, w, cos_list=cos_rev)
+                rf_p, tf_p, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                rfr_p, tfr_p, _ = coh_rt_vec('p', rev_n, rev_d, nsin, w, cos_list=cos_rev)
+                tp_term = tf_p * rb_p * tfr_p
+                ts_term = tf_s * rb_s * tfr_s
+                zp_term = rfr_p * rb_p
+                zs_term = rfr_s * rb_s
+                Spp = (first_frac * (rf_p * np.conj(rf_p))
+                       + _beam_weight_sum(tp_term * np.conj(tp_term) * A,
+                                          zp_term * np.conj(zp_term) * A, n_back)).real
+                Sss = (first_frac * (rf_s * np.conj(rf_s))
+                       + _beam_weight_sum(ts_term * np.conj(ts_term) * A,
+                                          zs_term * np.conj(zs_term) * A, n_back)).real
+                Sps = (first_frac * (rf_p * np.conj(rf_s))
+                       + _beam_weight_sum(tp_term * np.conj(ts_term) * A,
+                                          zp_term * np.conj(zs_term) * A, n_back))
+                psi_r, del_r, _ = stokes_to_ellips(Spp, Sss, Sps)
+                psi_c, del_c = np.rad2deg(psi_r), np.rad2deg(del_r)
+
+            r_psi = (psi_c - psi_m) * psi_scale
+            if delta_mode == 'sin_cos':
+                dw = np.deg2rad(_delta_residual(del_c, del_m, True))
+                g_s = _sincos_magnitude(dw) * del_rad_scale
+                mu = del_m_rad + 0.5 * dw
+                return np.concatenate([r_psi, g_s * np.cos(mu), -g_s * np.sin(mu)])
+            if delta_mode == 'wrap':
+                return np.concatenate([r_psi, _delta_residual(del_c, del_m, True) * del_scale])
+            return np.concatenate([r_psi, (del_c - del_m) * del_scale])
+
+        x0 = np.array([float(np.clip(n, 0.05, 11.999)), float(np.clip(k, 0.0, 11.999))])
+        try:
+            sol = least_squares(
+                res_fn, x0, bounds=([0.02, 0.0], [12.0, 12.0]),
+                xtol=1e-6, ftol=1e-6, gtol=1e-6, max_nfev=60,
+            )
+            if np.all(np.isfinite(sol.x)):
+                n, k = float(sol.x[0]), float(sol.x[1])
+                n_out[i], k_out[i], ok[i] = n, k, True
         except Exception:
             pass
     return n_out, k_out, ok
@@ -378,7 +588,7 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
     for k, th in enumerate(grid):
         say(f'{tag}：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), data, T, max_iter=12)
+            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), data, T, max_iter=12, coarse=True)
             trials.append((r.mse, r))
         except Exception:
             continue
@@ -498,13 +708,6 @@ def _step_fit(cfg, idx, data, T, thk, e1, oscs, free, fit_thk, max_iter):
     return r, (t2 if t2 is not None else thk), e12, o2
 
 
-def _aic_r(r) -> float:
-    n, k = max(int(r.n_data), 1), int(r.n_param)
-    chi2 = float(r.chi_square) if np.isfinite(r.chi_square) and r.chi_square > 0 else \
-        float(r.mse) ** 2 * max(n - k, 1)
-    return float(n * np.log(max(chi2, 1e-300) / n) + 2 * k)
-
-
 def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
                   min_gain=0.10, max_corr=0.98, daic_min=-10.0, opts=None, big_gain=0.5):
     """由簡入繁（見本節說明）。回傳 {'candidates': [...], 'pbp': {...}, 'steps': [...]}"""
@@ -525,7 +728,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     for k, th in enumerate(grid):
         say(f'{tag} 第 1 步（完整模型定厚度）：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, full0), th, True), ds, Ts, max_iter=12)
+            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, full0), th, True), ds, Ts, max_iter=12, coarse=True)
             trials.append((r.mse, r))
         except Exception:
             continue
@@ -554,7 +757,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
         return {'candidates': [], 'pbp': {}, 'steps': []}
     _, e1, oscs = _read_back(r, idx, e1_0, base)
     c0 = _candidate(f'第 1 步：e1 + Drude', r, thk, e1, oscs)
-    c0.update({'aic': _aic_r(r), 'step': 1, 'kept': True, 'note': '起點：吸收膜不用 Cauchy；厚度由 Drude + 2 Lorentz 掃描決定，這步只擬 e1 + Drude'})
+    c0.update({'aic': _aic(r), 'step': 1, 'kept': True, 'note': '起點：吸收膜不用 Cauchy；厚度由 Drude + 2 Lorentz 掃描決定，這步只擬 e1 + Drude'})
     cands, steps = [c0], [c0]
 
     # 2. 逐點 ε（數據要的 ε2）
@@ -596,7 +799,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
             say(f'{tag} {lab}：擬合失敗 {ex}')
             break
         c = _candidate(lab, rr, t2, e12, o2)
-        c.update({'aic': _aic_r(rr), 'step': step + 2})
+        c.update({'aic': _aic(rr), 'step': step + 2})
         daic = c['aic'] - steps_kept_aic(steps)
         gain = 1.0 - rr.mse / max(r.mse, 1e-300)
         c['dAIC_step'] = daic
@@ -641,7 +844,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
             say(f'{tag}：Drude 振幅接近 0，試拿掉 Drude')
             r3, t3, e13, o3 = _step_fit(cfg, idx, data, T, thk, e1, o3, all_free(e1, o3), True, 60)
             c = _candidate('拿掉 Drude（振幅已接近 0）', r3, t3, e13, o3)
-            c.update({'aic': _aic_r(r3), 'step': len(steps) + 1, 'dAIC_step': _aic_r(r3) - steps_kept_aic(steps)})
+            c.update({'aic': _aic(r3), 'step': len(steps) + 1, 'dAIC_step': _aic(r3) - steps_kept_aic(steps)})
             if r3.mse <= 1.05 * r.mse:
                 c['kept'], c['note'] = True, f'保留：少 2 個參數，MSE {r3.mse:.3g}（原 {r.mse:.3g}）'
             else:
@@ -660,7 +863,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     _, _, rref, (tref, e1ref, oref) = best_thk
     cref = _candidate('完整模型（定厚度用的 e1 + Drude + 2 Lorentz）', rref,
                       tref if tref is not None else thk, e1ref, oref)
-    cref.update({'aic': _aic_r(rref), 'kept': False, 'reference': True})
+    cref.update({'aic': _aic(rref), 'kept': False, 'reference': True})
     a_rec = out[0]['aic'] if out and 'aic' in out[0] else float('inf')
     if cref['aic'] < a_rec + daic_min:
         cref['kept'] = True
@@ -878,13 +1081,6 @@ def _max_corr_quick(r, idx) -> float:
     return float(np.nanmax(c))
 
 
-def _aic(r) -> float:
-    n, k = max(int(r.n_data), 1), int(r.n_param)
-    chi2 = float(r.chi_square) if np.isfinite(r.chi_square) and r.chi_square > 0 else \
-        float(r.mse) ** 2 * max(n - k, 1)
-    return float(n * np.log(max(chi2, 1e-300) / n) + 2 * k)
-
-
 def _at_bounds(r, spec, idx, thk_bounds, rel=1e-5) -> list:
     hits = []
     for path, (lo, hi) in (spec.get('bounds') or {}).items():
@@ -1025,7 +1221,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     for k, th in enumerate(starts):
         say(f'{name}：厚度起點 {th} nm（{k+1}/{len(starts)}）')
         try:
-            r = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th, True, thk_bounds), ds, Ts, 10)
+            r = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th, True, thk_bounds), ds, Ts, 10, coarse=True)
             trials.append((float(r.mse), th, r))
         except Exception:
             continue

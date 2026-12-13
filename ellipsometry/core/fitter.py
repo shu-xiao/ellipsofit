@@ -263,6 +263,110 @@ def build_static_materials(config: dict, mapping: dict) -> dict:
     return static
 
 
+def _bind_direct_setter(mat: DispersionModel, path: str):
+    """嘗試把材料參數路徑綁定為 (target_obj, attr_name)，成功就能就地 setattr 而不重建材料"""
+    tokens = _tokenize_path(path)
+    if isinstance(mat, GenOsc):
+        if tokens == ['e1_offset']:
+            return (mat, 'e1_offset')
+        if tokens == ['egap']:
+            return (mat, 'Egap')
+        if (len(tokens) == 3 and tokens[0] == 'oscillators'
+                and isinstance(tokens[1], int) and isinstance(tokens[2], str)):
+            j = tokens[1]
+            if 0 <= j < len(mat.oscillators) and hasattr(mat.oscillators[j], tokens[2]):
+                return (mat.oscillators[j], tokens[2])
+        if (len(tokens) == 3 and tokens[0] == 'poles'
+                and tokens[1] in ('uv', 'ir') and isinstance(tokens[2], str)):
+            pole = mat.uv_pole if tokens[1] == 'uv' else mat.ir_pole
+            if pole is not None and hasattr(pole, tokens[2]):
+                return (pole, tokens[2])
+        return None
+    if isinstance(mat, (Constant, Cauchy, Drude)):
+        if len(tokens) == 1 and isinstance(tokens[0], str) and hasattr(mat, tokens[0]):
+            return (mat, tokens[0])
+    return None
+
+
+class _LayerUpdater:
+    """免 deepcopy 的就地層堆疊更新器（供 Fitter 熱迴圈重複使用）
+
+    - 靜態材料層直接沿用 static_materials，厚度變更只改 Layer.thickness_nm。
+    - 動態材料層若所有擬合路徑皆可綁定至模型屬性（GenOsc / Constant / Cauchy / Drude），
+      每次殘差評估只做就地 setattr，免 deepcopy 也免重建 DispersionModel。
+    - 其他動態模型保留一份工作用 dict 並預解析路徑容器，免 deepcopy 與重複字串解析，
+      更新數值後再呼叫 create_dispersion。
+    """
+
+    def __init__(self, config: dict, mapping: dict, static_materials: dict):
+        self._layers: list[Layer] = []
+        self._thk_bindings: list[tuple[str, Layer]] = []
+        self._attr_bindings: list[tuple[str, Any, str]] = []
+        self._dict_bindings: list[tuple[str, Any, Any]] = []
+        self._rebuild_layers: list[tuple[Layer, dict]] = []
+
+        per_layer_paths: dict[int, list[tuple[str, str]]] = {}
+        for pname, (li, path) in mapping.items():
+            if path is not None:
+                per_layer_paths.setdefault(li, []).append((pname, path))
+
+        for li, ld in enumerate(config['layers']):
+            thk = ld['thickness']
+            if isinstance(thk, str) and thk.lower() == 'infinite':
+                thk = np.inf
+            if li in static_materials:
+                mat = static_materials[li]
+                layer = Layer(
+                    name=ld.get('name', f'layer{li}'),
+                    material=mat,
+                    thickness_nm=float(thk),
+                    coherent=ld.get('coherent', True),
+                )
+                self._layers.append(layer)
+                continue
+
+            work_ld = copy.deepcopy(ld)
+            mat = create_dispersion(work_ld['material'])
+            layer = Layer(
+                name=work_ld.get('name', f'layer{li}'),
+                material=mat,
+                thickness_nm=float(thk),
+                coherent=work_ld.get('coherent', True),
+            )
+            self._layers.append(layer)
+
+            pitems = per_layer_paths.get(li, [])
+            bound = [(pname, _bind_direct_setter(mat, path)) for pname, path in pitems]
+            if bound and all(b is not None for _, b in bound):
+                for pname, (obj, attr) in bound:
+                    self._attr_bindings.append((pname, obj, attr))
+            elif pitems:
+                pdict = work_ld['material']['params']
+                for pname, path in pitems:
+                    tokens = _tokenize_path(path)
+                    cur = pdict
+                    for tok in tokens[:-1]:
+                        cur = cur[tok]
+                    self._dict_bindings.append((pname, cur, tokens[-1]))
+                self._rebuild_layers.append((layer, work_ld['material']))
+
+        for pname, (li, path) in mapping.items():
+            if path is None:
+                self._thk_bindings.append((pname, self._layers[li]))
+
+    def update(self, params: lmfit.Parameters) -> list[Layer]:
+        for pname, layer in self._thk_bindings:
+            layer.thickness_nm = float(params[pname].value)
+        for pname, obj, attr in self._attr_bindings:
+            setattr(obj, attr, float(params[pname].value))
+        if self._rebuild_layers:
+            for pname, container, key in self._dict_bindings:
+                container[key] = float(params[pname].value)
+            for layer, mat_spec in self._rebuild_layers:
+                layer.material = create_dispersion(mat_spec)
+        return self._layers
+
+
 def build_layers_from_params(config: dict, params: lmfit.Parameters,
                              mapping: dict,
                              static_materials: Optional[dict] = None) -> list[Layer]:
@@ -537,6 +641,64 @@ class Fitter:
         self.use_depol = (getattr(data, 'depol', None) is not None
                           and bool(fit_cfg.get('fit_depolarization', True)))
 
+        # 熱迴圈快取：就地層更新器、固定 model options 與權重因子（避免每次殘差評估重複配置）
+        self._layer_updater = _LayerUpdater(config, self.mapping, self._static_materials)
+        self._has_mo_params = bool(self._mo_names)
+        self._mo_cfg = self.config.get('model_options', {}) or {}
+        self._base_mo = model_option_values(self.config, None)
+        self._base_angles = [a + self._base_mo['angle_offset'] for a in self.data.angles]
+        self._base_backside = {
+            'n_reflections': self._base_mo['backside_reflections'],
+            'first_reflection': self._base_mo['first_reflection'],
+        }
+        self._base_nonideal = {
+            'thickness_nonuniformity': self._base_mo['thickness_nonuniformity'],
+            'bandwidth': self._base_mo['bandwidth'],
+            'angle_spread': self._base_mo['angle_spread'],
+            'n_points': self._mo_cfg.get('convolution_points', 5),
+            'profile': self._mo_cfg.get('convolution_profile', 'gaussian'),
+        }
+        self._build_weight_cache()
+
+    def _build_weight_cache(self):
+        """預計算角度／波長權重因子與有效 σ，避免在殘差熱迴圈中重複配置陣列"""
+        ang_w = np.array([self.angle_weights.get(a, 1.0) for a in self.data.angles], dtype=float)
+        wl_w = np.ones_like(self.data.wavelength, dtype=float)
+        for wrng in self.wl_weights:
+            mask = ((self.data.wavelength >= wrng['range'][0]) &
+                    (self.data.wavelength <= wrng['range'][1]))
+            wl_w[mask] = wrng['weight']
+        self._ew_factor = np.sqrt(ang_w)[np.newaxis, :] * np.sqrt(wl_w)[:, np.newaxis]
+
+        sigma_psi = self.data.sigma_psi if self.data.sigma_psi is not None else self.sigma_psi
+        sigma_del = self.data.sigma_delta if self.data.sigma_delta is not None else self.sigma_delta
+        self._sigma_psi_eff = sigma_psi
+        self._sigma_del_eff = sigma_del
+        self._psi_scale = self._ew_factor / sigma_psi
+        self._del_scale = self._ew_factor / sigma_del
+        self._del_rad_scale = self._ew_factor / np.deg2rad(sigma_del)
+        self._delta_meas_rad = np.deg2rad(self.data.delta)
+
+        self._T_ok = None
+        self._T_has_ok = False
+        self._T_meas_ok = None
+        self._T_scale = None
+        self._T_stat_scale = None
+        if self.T_data is not None:
+            ok = np.isfinite(self.T_data.T)
+            self._T_ok = ok
+            self._T_has_ok = bool(np.any(ok))
+            if self._T_has_ok:
+                wl_w_T = np.ones_like(self.T_data.wavelength, dtype=float)
+                for wrng in self.wl_weights:
+                    mask = ((self.T_data.wavelength >= wrng['range'][0]) &
+                            (self.T_data.wavelength <= wrng['range'][1]))
+                    wl_w_T[mask] = wrng['weight']
+                sigma_T_ok = self._sigma_T_eff(ok)
+                self._T_meas_ok = self.T_data.T[ok]
+                self._T_scale = (np.sqrt(wl_w_T[ok]) * self.T_weight) / sigma_T_ok
+                self._T_stat_scale = self.T_weight / sigma_T_ok
+
     def _check_valid_target(self):
         if self.target in ('e2_only', 'e1_only'):
             # 不能 fit 厚度
@@ -549,19 +711,32 @@ class Fitter:
 
     # ---------- 殘差函式 ----------
 
-    def _forward(self, params, compute_T=None):
-        """用目前參數做正向計算（含 AOI offset 與背面修正設定）"""
-        layers = build_layers_from_params(self.config, params, self.mapping,
-                                          self._static_materials)
-        mo = model_option_values(self.config, params)
-        angles = [a + mo['angle_offset'] for a in self.data.angles]
-        backside = {'n_reflections': mo['backside_reflections'],
-                    'first_reflection': mo['first_reflection']}
-        mo_cfg = self.config.get('model_options', {}) or {}
-        nonideal = {'thickness_nonuniformity': mo['thickness_nonuniformity'],
-                    'bandwidth': mo['bandwidth'], 'angle_spread': mo['angle_spread'],
-                    'n_points': mo_cfg.get('convolution_points', 5),
-                    'profile': mo_cfg.get('convolution_profile', 'gaussian')}
+    def _forward(self, params, compute_T=None, fresh_layers: bool = False):
+        """用目前參數做正向計算（含 AOI offset 與背面修正設定）
+
+        fresh_layers=False（熱迴圈預設）：透過 _LayerUpdater 就地更新免 deepcopy；
+        fresh_layers=True：回傳全新獨立的 Layer 物件列表（供 FitResult 保存快照用）。
+        """
+        if fresh_layers:
+            layers = build_layers_from_params(self.config, params, self.mapping,
+                                              self._static_materials)
+        else:
+            layers = self._layer_updater.update(params)
+
+        if self._has_mo_params:
+            mo = model_option_values(self.config, params)
+            angles = [a + mo['angle_offset'] for a in self.data.angles]
+            backside = {'n_reflections': mo['backside_reflections'],
+                        'first_reflection': mo['first_reflection']}
+            nonideal = {'thickness_nonuniformity': mo['thickness_nonuniformity'],
+                        'bandwidth': mo['bandwidth'], 'angle_spread': mo['angle_spread'],
+                        'n_points': self._mo_cfg.get('convolution_points', 5),
+                        'profile': self._mo_cfg.get('convolution_profile', 'gaussian')}
+        else:
+            angles = self._base_angles
+            backside = self._base_backside
+            nonideal = self._base_nonideal
+
         res = calculate(
             layers, self.data.wavelength, angles,
             compute_transmission=(self.T_data is not None) if compute_T is None else compute_T,
@@ -575,73 +750,41 @@ class Fitter:
         """target=both 殘差分開回傳 (r_E, r_T)，供單樣品與多樣品依 WVASE eq. 11.22–11.24 合併"""
         _, res = self._forward(params)
 
-        # 計算 per-angle weights
-        ang_w = np.array([self.angle_weights.get(a, 1.0) for a in self.data.angles])
-        # 計算 per-wavelength weights
-        wl_w = np.ones_like(self.data.wavelength)
-        for wrng in self.wl_weights:
-            mask = ((self.data.wavelength >= wrng['range'][0]) &
-                    (self.data.wavelength <= wrng['range'][1]))
-            wl_w[mask] = wrng['weight']
-
-        # (Nw, Nangle) → flatten
-        sigma_psi = self.data.sigma_psi if self.data.sigma_psi is not None else self.sigma_psi
-        sigma_del = self.data.sigma_delta if self.data.sigma_delta is not None else self.sigma_delta
-
-        r_psi = (res.psi - self.data.psi) / sigma_psi
-
-        # Δ 殘差三種模式
-        ang_factor = np.sqrt(ang_w)[np.newaxis, :]
-        wl_factor  = np.sqrt(wl_w)[:, np.newaxis]
-        r_psi *= ang_factor * wl_factor
+        r_psi = (res.psi - self.data.psi) * self._psi_scale
 
         if self.delta_residual_mode == 'sin_cos':
             # 拆 sin/cos 兩個分量 — 跨過 ±180° 時連續，不會像 wrap 一樣跳號
-            # 舊版用弦長 (sinΔc − sinΔm, cosΔc − cosΔm) = 2·sin(w/2)·(cos μ, −sin μ)，
-            # 平方和 4·sin²(w/2) 不等於回報 MSE 用的 w²。這裡改成
-            #   (r_sin, r_cos) = g(w) · (cos μ, −sin μ) / σ，  w = wrap(Δc − Δm)，μ = Δm + w/2
+            # (r_sin, r_cos) = g(w) · (cos μ, −sin μ) / σ，  w = wrap(Δc − Δm)，μ = Δm + w/2
             # |w| ≤ 10° 時 g(w) = w（弧長），平方和恰為 (w/σ)²：收斂點附近最佳化器最小化的
-            # 就是回報的 MSE。|w| > 10° 時 g 平滑變平（g'(±180°) = 0，像舊版弦長一樣有界），
-            # 離解很遠時 LM 不會被 ±180° 附近的大殘差卡住；兩分量在 ±180° 兩側值與斜率都連續。
+            # 就是回報的 MSE。|w| > 10° 時 g 平滑變平（g'(±180°) = 0）。
             w = np.deg2rad(_delta_residual(res.delta, self.data.delta, True))
-            g = _sincos_magnitude(w)
-            mu = np.deg2rad(self.data.delta) + 0.5 * w
-            sd_rad = np.deg2rad(sigma_del)
-            r_sin = g * np.cos(mu) / sd_rad * ang_factor * wl_factor
-            r_cos = -g * np.sin(mu) / sd_rad * ang_factor * wl_factor
+            g_scaled = _sincos_magnitude(w) * self._del_rad_scale
+            mu = self._delta_meas_rad + 0.5 * w
+            r_sin = g_scaled * np.cos(mu)
+            r_cos = -g_scaled * np.sin(mu)
             e_parts = [r_psi.ravel(), r_sin.ravel(), r_cos.ravel()]
         elif self.delta_residual_mode == 'wrap':
-            r_del = (_delta_residual(res.delta, self.data.delta, True)
-                     / sigma_del * ang_factor * wl_factor)
+            r_del = _delta_residual(res.delta, self.data.delta, True) * self._del_scale
             e_parts = [r_psi.ravel(), r_del.ravel()]
         else:   # raw
-            r_del = ((res.delta - self.data.delta)
-                     / sigma_del * ang_factor * wl_factor)
+            r_del = (res.delta - self.data.delta) * self._del_scale
             e_parts = [r_psi.ravel(), r_del.ravel()]
 
         if self.use_depol and res.depol is not None:
-            e_parts.append((self._depol_residual(res.depol)
-                            * ang_factor * wl_factor).ravel())
+            e_parts.append((self._depol_residual(res.depol) * self._ew_factor).ravel())
         r_E = np.concatenate(e_parts)
 
         r_T = None
-        if self.T_data is not None and res.T is not None:
-            ok = np.isfinite(self.T_data.T)
-            if np.any(ok):
-                wl_w_T = np.ones_like(self.T_data.wavelength)
-                for wrng in self.wl_weights:
-                    mask = ((self.T_data.wavelength >= wrng['range'][0]) &
-                            (self.T_data.wavelength <= wrng['range'][1]))
-                    wl_w_T[mask] = wrng['weight']
-                r_T = ((res.T[ok] - self.T_data.T[ok]) / self._sigma_T_eff(ok)
-                       * np.sqrt(wl_w_T[ok]) * self.T_weight)
+        if self._T_has_ok and res.T is not None:
+            r_T = (res.T[self._T_ok] - self._T_meas_ok) * self._T_scale
 
         return r_E, r_T
 
     def _residual_both(self, params):
         """target=both 殘差：直接 fit Ψ, Δ, T（最小化 MSE_E² + MSE_T²）"""
         r_E, r_T = self._residual_both_parts(params)
-        return _combine_rt_residuals(r_E, r_T, len(self._vary_names(params)),
+        nvarys = sum(1 for p in params.values() if p.vary)
+        return _combine_rt_residuals(r_E, r_T, nvarys,
                                      n_E=self._n_E_points(r_E))
 
     def _n_E_points(self, r_E: np.ndarray) -> int:
@@ -652,8 +795,7 @@ class Fitter:
 
     def _residual_e2(self, params, eps_extracted_per_angle):
         """target=e2_only 殘差：fit oscillator 的 ε2 到 extracted ε2"""
-        layers = build_layers_from_params(self.config, params, self.mapping,
-                                          self._static_materials)
+        layers = self._layer_updater.update(params)
         # 找「目標層」= 第一個含 fittable material params 的層
         target_li = self._find_target_layer_index()
         target_mat: DispersionModel = layers[target_li].material
@@ -671,8 +813,7 @@ class Fitter:
 
     def _residual_e1(self, params, eps_extracted_per_angle):
         """target=e1_only 殘差"""
-        layers = build_layers_from_params(self.config, params, self.mapping,
-                                          self._static_materials)
+        layers = self._layer_updater.update(params)
         target_li = self._find_target_layer_index()
         target_mat: DispersionModel = layers[target_li].material
 
@@ -738,19 +879,15 @@ class Fitter:
         有 %Depol 資料時併入橢偏部分（與 Ψ、Δ 同等計入 N，推論）。
         超出 T 實測波長範圍的點（NaN）不計入 r_T。
         """
-        sigma_psi = self.data.sigma_psi if self.data.sigma_psi is not None else self.sigma_psi
-        sigma_del = self.data.sigma_delta if self.data.sigma_delta is not None else self.sigma_delta
-        parts = [((psi_fit - self.data.psi) / sigma_psi).ravel(),
-                 (_delta_residual(delta_fit, self.data.delta, True) / sigma_del).ravel()]
+        parts = [((psi_fit - self.data.psi) / self._sigma_psi_eff).ravel(),
+                 (_delta_residual(delta_fit, self.data.delta, True) / self._sigma_del_eff).ravel()]
         if self.use_depol and depol_fit is not None:
             ok = np.isfinite(self.data.depol).ravel()
             parts.append(self._depol_residual(depol_fit).ravel()[ok])
         r_E = np.concatenate(parts)
         r_T = None
-        if T_fit is not None and self.T_data is not None:
-            ok = np.isfinite(self.T_data.T)
-            if np.any(ok):
-                r_T = (T_fit[ok] - self.T_data.T[ok]) / self._sigma_T_eff(ok) * self.T_weight
+        if T_fit is not None and self._T_has_ok:
+            r_T = (T_fit[self._T_ok] - self._T_meas_ok) * self._T_stat_scale
         return r_E, r_T
 
     def _sigma_T_eff(self, mask=None):
@@ -1002,8 +1139,8 @@ class Fitter:
         params_fit, info = self._local_fit(residual_fn, params_init, self.max_iter,
                                            abort_check, verbose)
 
-        # 重建 final layers + 算 final calc
-        final_layers, final_calc = self._forward(params_fit)
+        # 重建 final layers + 算 final calc（fresh_layers=True 確保 FitResult 持有獨立快照）
+        final_layers, final_calc = self._forward(params_fit, fresh_layers=True)
 
         names = self._vary_names(params_fit)
         nvarys = len(names)

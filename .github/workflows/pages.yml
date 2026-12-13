@@ -29,7 +29,7 @@ jobs:
 
       - name: Pure-Python packages bundled for Pyodide
         run: |
-          pip install --target /tmp/sp lmfit asteval dill tmm
+          pip install --target /tmp/sp lmfit==1.3.4 asteval==1.0.9 dill==0.4.1 tmm==0.2.0
           pip install numpy scipy pandas PyYAML   # build_jsmat.py 用 ellipsometry.core 算材料表
 
       - name: Build site
