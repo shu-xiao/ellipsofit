@@ -57,4 +57,5 @@ def test_generate_and_multi_fit(tmp_path):
     # 光學常數共用：第 2 個樣品的振盪器參數不是獨立擬合參數
     assert 'S1__L1__oscillators_0__en' not in r['vary']
     assert [s['name'] for s in r['samples']] == ['A', 'B']
+    assert set(r['stat90']) == set(r['fom90']) and set(r['samples'][0]['stat90'])   # 統計誤差欄
     webapi.remove_sample('B')

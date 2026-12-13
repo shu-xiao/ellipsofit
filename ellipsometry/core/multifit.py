@@ -43,6 +43,7 @@ class MultiFitResult:
     engine: str = 'lmfit'
     stop_reason: str = ''
     mse_start: float = float('nan')                # 起始參數的聯合 MSE（與 mse 同定義）
+    params_stat90: Optional[dict] = None           # 統計誤差（90%），見 fitter.statistical_errors
 
 
 def _prefix(k: int) -> str:
@@ -149,6 +150,19 @@ class MultiFitter(Fitter):
             n_E=nE,
         )
 
+    def _stat_parts_raw(self, params):
+        """統計誤差用：各樣品的 (u_E, a_E, u_T, a_T) 串接（聯合擬合的 dof 由 _combine_stat_parts 處理）"""
+        uE, aE, uT, aT = [], [], [], []
+        for k, f in enumerate(self.fitters):
+            e, ae, t, at = f._stat_parts_raw(self._sub_params(k, params))
+            uE.append(e)
+            aE.append(ae)
+            if t is not None and t.size > 0:
+                uT.append(t)
+                aT.append(at)
+        return (np.concatenate(uE), np.concatenate(aE),
+                np.concatenate(uT) if uT else None, np.concatenate(aT) if aT else None)
+
     def _wvase_stat_residual(self, params):
         rE, rT = [], []
         for k, f in enumerate(self.fitters):
@@ -196,7 +210,7 @@ class MultiFitter(Fitter):
         mse = self._joint_mse(params_fit, len(names))
         mse0 = self._joint_mse(params_fit, 0)
 
-        fom = corr = None
+        fom = corr = stat = None
         if names:
             x = np.array([params_fit[n].value for n in names])
             st = wvase_statistics(
@@ -205,6 +219,7 @@ class MultiFitter(Fitter):
                 mse, self.convergence['derivative_increment'])
             fom = dict(zip(names, st['fom90']))
             corr = st['correlation']
+            stat = dict(zip(names, self._statistical_errors(params_fit, names)['stat90']))
 
         samples = []
         for k, f in enumerate(self.fitters):
@@ -227,6 +242,8 @@ class MultiFitter(Fitter):
                 mse0=f._compute_wvase_mse(res.psi, res.delta, res.T, 0, res.depol),
                 params_fom90={n[len(_prefix(k)):]: v for n, v in (fom or {}).items()
                               if n.startswith(_prefix(k))} or None,
+                params_stat90={n[len(_prefix(k)):]: v for n, v in (stat or {}).items()
+                               if n.startswith(_prefix(k))} or None,
                 engine=self.engine, stop_reason=info['reason'],
                 depol_fit=(100.0 * res.depol) if res.depol is not None else None,
                 depol_meas=getattr(f.data, 'depol', None),
@@ -244,6 +261,6 @@ class MultiFitter(Fitter):
             mse_start=mse_start,
             n_param=len(names), n_iter=info['n_iter'],
             params={n: p.value for n, p in params_fit.items()},
-            params_fom90=fom, correlation=corr, corr_names=names if corr is not None else None,
+            params_fom90=fom, params_stat90=stat, correlation=corr, corr_names=names if corr is not None else None,
             samples=samples, sample_names=self.sample_names, couplings=self.couplings,
             global_results=global_results, engine=self.engine, stop_reason=info['reason'])

@@ -262,6 +262,7 @@ def fit(cfg_json: str, progress=None) -> str:
         'n_iter': r.n_iter,
         'n_param': r.n_param, 'elapsed': time.time() - t0,
         'params': r.params, 'fom90': r.params_fom90 or {},
+        'stat90': r.params_stat90 or {},
         'stderr': r.params_stderr, 'vary': f._vary_names(f.params),
         'bounds': {n: [f.params[n].min, f.params[n].max] for n in f._vary_names(f.params)},
         'correlation': corr, 'corr_names': r.corr_names,
@@ -415,6 +416,7 @@ def multi_fit(cfg_json: str, progress=None) -> str:
            'stop_reason': r.stop_reason, 'engine': r.engine, 'mse': r.mse, 'mse0': r.mse0,
            'mse_start': r.mse_start, 'n_iter': r.n_iter, 'n_param': r.n_param, 'elapsed': time.time() - t0,
            'params': r.params, 'fom90': r.params_fom90 or {},
+           'stat90': r.params_stat90 or {},
            'vary': mf._vary_names(mf.params), 'correlation': r.correlation,
            'corr_names': r.corr_names, 'global_results': [], 'shared': shared,
            'sample_names': r.sample_names, 'samples': []}
@@ -422,6 +424,7 @@ def multi_fit(cfg_json: str, progress=None) -> str:
         out['samples'].append({
             'name': r.sample_names[k], 'mse': sr.mse, 'params': sr.params,
             'fom90': sr.params_fom90 or {},
+            'stat90': sr.params_stat90 or {},
             'wavelength': sr.wavelength, 'angles': sr.angles,
             'psi_meas': sr.psi_meas, 'delta_meas': sr.delta_meas,
             'psi_fit': sr.psi_fit, 'delta_fit': sr.delta_fit,
