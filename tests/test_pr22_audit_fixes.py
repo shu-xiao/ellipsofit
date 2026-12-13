@@ -204,6 +204,16 @@ def test_read_transmission_without_pandas_pyodide_path(tmp_path, monkeypatch):
     np.testing.assert_allclose(t_pct.T, [0.008, 0.004])
 
 
+def test_hidden_attribute_beats_row_flex_so_t_unit_box_stays_hidden():
+    """S1.4 回歸：#tUnitBox 同時有 class="row"（display:flex）與 hidden；
+    必須有全域 [hidden]{display:none!important}，否則沒載入 T 時也佔一行，把「開始 Auto fit」推出第一屏"""
+    html = (WEB / 'index.html').read_text(encoding='utf-8')
+    css = re.sub(r'\s+', '', html.split('</style>', 1)[0])
+    assert '[hidden]{display:none!important}' in css
+    tag = re.search(r'<div[^>]*id="tUnitBox"[^>]*>', html).group(0)
+    assert re.search(r'\shidden[\s>]', tag) and 'class="row"' in tag
+
+
 # ---- #5: 上傳檔名含非 ASCII（Ψ/Δ、中文）不互相覆蓋 ----
 
 def test_worker_js_and_desktop_upload_prevent_non_ascii_collision():
