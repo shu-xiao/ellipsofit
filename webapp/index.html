@@ -345,6 +345,18 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
  <h3 style="margin:18px 0 8px;font-size:18px">擬合參數</h3>
  <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num">± 90%</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="4" class="note">尚未擬合</td></tr></tbody></table></div>
  <div class="row" style="margin-top:8px"><button class="sm" id="copyRes" disabled>複製結果（文字）</button><button class="sm" id="copyCurve" disabled>複製擬合曲線（CSV）</button></div>
+ <div class="panel" id="e12Box" style="margin-top:10px;padding:10px 12px">
+  <div style="font-weight:600;margin-bottom:6px">匯出薄膜 ε₁、ε₂</div>
+  <div class="row" style="gap:6px;align-items:center">
+   <label for="e12Layer" style="margin:0">膜層</label><select id="e12Layer" style="width:auto"></select>
+   <label for="e12W0" style="margin:0">波長</label><input type="number" id="e12W0" value="300" min="1" step="any" style="width:6em">
+   <span>–</span><input type="number" id="e12W1" value="2000" min="1" step="any" style="width:6em" aria-label="波長迄 nm">
+   <label for="e12DW" style="margin:0">nm，每</label><input type="number" id="e12DW" value="10" min="0.01" step="any" style="width:5em"><span>nm</span>
+  </div>
+  <div class="row" style="margin-top:6px"><button class="sm" id="btnE12" disabled>下載 ε₁ε₂ .txt</button><button class="sm" id="copyE12" disabled>複製 ε₁ε₂ 文字</button></div>
+  <p class="note" style="margin:6px 0 0">用目前模型（擬合完就是擬合結果）算這層膜的 ε₁、ε₂。檔案三欄、tab 分隔、沒有表頭：波長 nm、ε₁、ε₂（五位有效數字），和橢偏儀軟體匯出的 e1e2 .txt 同格式，Origin、Excel 可直接讀。</p>
+  <div id="e12Info" class="note" style="margin:4px 0 0"></div>
+ </div>
  <details style="margin-top:12px"><summary>相關係數矩陣</summary><div class="scroll"><table id="corr"></table></div></details>
  <details><summary>Global fit 前 10 名起點</summary><div class="scroll"><table id="gtab"></table></div></details>
  <p class="note" style="margin-top:18px">計算核心是 ellipsofit（Python），以 Pyodide 在瀏覽器裡執行。MSE、90% 信賴區間與相關係數採用橢偏分析常用的定義。</p>
@@ -1111,10 +1123,50 @@ for (const id of ['glob', 'guess', 'globOn']) $(id).addEventListener('change', k
 $('guess').addEventListener('input', keepGlob); $('globSugBtn').addEventListener('click', keepGlob);
 // ---------- 進階分析（Python：ellipsometry.core.advanced）----------
 let progLabel = 'Auto fit', progEl = null, plRes = {}, hpLast = null;   // progEl：進階分析進行中時，進度寫在它自己的面板
+// ---------- 匯出薄膜 ε1、ε2（e1e2 .txt）----------
+// 格式：沒有表頭，「波長 <tab> ε1 <tab> ε2」，CRLF，波長 %g、ε1/ε2 %.5g（和 ellipsometry.core.io.format_e1e2 逐位元組相同）
+function fmtG(v, p) {
+ if (v == null || !isFinite(v)) return v == null || isNaN(v) ? 'nan' : (v > 0 ? 'inf' : '-inf');
+ if (v === 0) return Object.is(v, -0) ? '-0' : '0';
+ const s = v.toExponential(p - 1), k = s.indexOf('e'), x = +s.slice(k + 1);
+ const strip = (t) => t.indexOf('.') < 0 ? t : t.replace(/0+$/, '').replace(/\.$/, '');
+ if (x < -4 || x >= p) return strip(s.slice(0, k)) + 'e' + (x < 0 ? '-' : '+') + String(Math.abs(x)).padStart(2, '0');
+ return strip(v.toFixed(p - 1 - x));
+}
+function e1e2Text(wl, e1, e2) { let t = ''; for (let i = 0; i < wl.length; i++) t += `${fmtG(wl[i], 6)}\t${fmtG(e1[i], 5)}\t${fmtG(e2[i], 5)}\r\n`; return t; }
+function e1e2Grid(a, b, s) {
+ if (!(s > 0 && b >= a && a > 0)) throw new Error('波長範圍不合理：起點要大於 0、迄點不小於起點、間隔大於 0');
+ const n = Math.round((b - a) / s); if (n > 200000) throw new Error('點數太多（超過 200000）');
+ const w = []; for (let i = 0; i <= n; i++) w.push(+(a + s * i).toFixed(10)); return w;
+}
+async function e1e2Export() {
+ const i = +$('e12Layer').value, L = model.layers[i];
+ if (!L || !(i > 0 && i < model.layers.length - 1)) throw new Error('沒有可匯出的膜層');
+ const wl = e1e2Grid(num($('e12W0').value, 300), num($('e12W1').value, 2000), num($('e12DW').value, 10));
+ const spec = buildConfig().job.model.layers[i].material;
+ const nk = await jsOrPy(() => { const z = EFCore.nComplex(spec, wl); return {n: z.map(c => c.re), k: z.map(c => c.im)}; }, 'material_nk', [JSON.stringify(spec), JSON.stringify(wl)]);
+ const e1 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : n * n - nk.k[j] * nk.k[j]), e2 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : 2 * n * nk.k[j]);
+ const name = (L.name || 'L' + i).replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || 'film';
+ const dw = (lastRes || dataInfo || {}).wavelength, lo = dw ? Math.min(...dw) : null, hi = dw ? Math.max(...dw) : null;
+ const outside = dw && (wl[0] < lo - 1e-9 || wl[wl.length - 1] > hi + 1e-9);
+ return {text: e1e2Text(wl, e1, e2), file: `e1e2_${name}.txt`, n: wl.length, layer: L.name || 'L' + i,
+  note: `${L.name || 'L' + i}：${fmtG(wl[0], 6)}–${fmtG(wl[wl.length - 1], 6)} nm，${wl.length} 點` + (outside ? `（量測只到 ${+lo.toFixed(1)}–${+hi.toFixed(1)} nm，範圍外是模型外插）` : '') + (lastRes ? '' : '（還沒擬合，是目前起始值的模型）')};
+}
+async function e1e2Go(copy) {
+ try {
+  const r = await e1e2Export();
+  if (!copy && downloads) { await download(r.file, r.text); $('e12Info').textContent = `已匯出 ${r.file}，` + r.note; }
+  else { await copyText(r.text, 'ε₁ε₂ 文字' + (copy ? '' : '（這個畫面不能下載，已改成複製）')); $('e12Info').textContent = '已複製，' + r.note; }
+ } catch (e) { $('e12Info').textContent = '匯出失敗：' + (e && (e.error || e.message) || e); }
+}
+$('btnE12').onclick = () => e1e2Go(false);
+$('copyE12').onclick = () => e1e2Go(true);
+for (const id of ['e12W0', 'e12W1', 'e12DW']) $(id).addEventListener('change', () => { $('e12Info').textContent = ''; });
+
 function filmList() { const n = model.layers.length; return model.layers.map((L, i) => [L, i]).filter(([L, i]) => i > 0 && i < n - 1); }
 function refreshAdv() {
  const films = filmList().map(([L, i]) => `<option value="${i}">${esc(L.name || 'L' + i)}</option>`).join('');
- for (const id of ['pbpLayer', 'tsLayer']) { const s = $(id), v = s.value; s.innerHTML = films; if (v && [...s.options].some(o => o.value === v)) s.value = v; }
+ for (const id of ['pbpLayer', 'tsLayer', 'e12Layer']) { const s = $(id), v = s.value; s.innerHTML = films; if (v && [...s.options].some(o => o.value === v)) s.value = v; }
  const r = lastRes && lastRes.kind === 'fit' ? lastRes : null, s = $('plParam'), v = s.value;
  s.innerHTML = r && r.vary.length ? r.vary.map(n => `<option value="${esc(n)}">${esc(pname(n))}</option>`).join('') : '<option value="">（先擬合）</option>';
  if (v && [...s.options].some(o => o.value === v)) s.value = v;
@@ -1122,6 +1174,7 @@ function refreshAdv() {
  $('btnPl').disabled = !(ok && r && r.vary.length); $('btnPbp').disabled = !(ok && films); $('btnTs').disabled = !(ok && films);
  $('btnHp').disabled = !ok; $('btnHpApply').disabled = !(ok && hpLast && (hpLast.n_bad || hpLast.n_bad_T));
  $('btnRepCsv').disabled = $('btnRepHtml').disabled = !(r);
+ $('btnE12').disabled = $('copyE12').disabled = !(ready && !busy && films);
 }
 function miniLayout(x, y, extra) { return layout(Object.assign({height: 260, margin: {l: 56, r: 12, t: 10, b: 40}, shapes: [], annotations: [], xaxis: {title: x, gridcolor: css('--line')}, yaxis: {title: y, gridcolor: css('--line')}}, extra || {})); }
 async function advRun(kind, opts, info) {

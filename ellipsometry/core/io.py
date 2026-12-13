@@ -688,6 +688,70 @@ def write_transmission(path: str | Path, T: TransmissionData,
 
 
 # =============================================================================
+# 光學常數匯出：ε1、ε2 文字檔
+# =============================================================================
+# 和橢偏儀軟體匯出的 e1e2 .txt 一樣：沒有表頭，每行「波長 nm <tab> ε1 <tab> ε2」，
+# CRLF 換行（最後一行也有），波長 %g、ε1/ε2 五位有效數字（%.5g），例如
+#   300\t-3.1416\t12.5\r\n
+# 預設 300–2000 nm、每 10 nm（171 行）。
+
+E1E2_DEFAULT = (300.0, 2000.0, 10.0)
+
+
+def e1e2_grid(wmin: float = 300.0, wmax: float = 2000.0, step: float = 10.0) -> np.ndarray:
+    """wmin 到 wmax（含）每 step 一點；用整數倍數算，避免累加誤差（300, 310, … 不會變成 309.9999）"""
+    if not (step > 0 and wmax >= wmin > 0):
+        raise ValueError(f'波長範圍不合理：{wmin}–{wmax} nm，間隔 {step}')
+    n = int(round((wmax - wmin) / step))
+    if n > 200000:
+        raise ValueError('點數太多（超過 200000）')
+    return np.round(wmin + step * np.arange(n + 1), 10)
+
+
+def e1e2_of_material(material, wavelength_nm) -> tuple:
+    """色散模型（DispersionModel，或 MaterialLibrary 名稱、create_dispersion 的 spec）→ (ε1, ε2)"""
+    if isinstance(material, str):
+        from .dispersion import MaterialLibrary
+        material = MaterialLibrary.get(material)
+    elif isinstance(material, dict):
+        from .dispersion import create_dispersion
+        material = create_dispersion(material)
+    eps = np.asarray(material.n_complex(np.asarray(wavelength_nm, dtype=float))) ** 2
+    return np.real(eps), np.imag(eps)
+
+
+def format_e1e2(wavelength_nm, e1, e2) -> str:
+    """三欄 e1e2 文字（CRLF 換行，沒有表頭）"""
+    return ''.join('%g\t%.5g\t%.5g\r\n' % (w, a, b) for w, a, b in zip(wavelength_nm, e1, e2))
+
+
+def write_e1e2(path: str | Path, material, wmin: float = 300.0, wmax: float = 2000.0,
+               step: float = 10.0) -> str:
+    """把一層膜的 ε1、ε2 寫成 e1e2 .txt（預設 300–2000 nm、每 10 nm），回傳寫出的文字"""
+    wl = e1e2_grid(wmin, wmax, step)
+    text = format_e1e2(wl, *e1e2_of_material(material, wl))
+    with open(path, 'w', encoding='ascii', newline='') as f:
+        f.write(text)
+    return text
+
+
+def read_e1e2(path: str | Path) -> tuple:
+    """讀 e1e2 .txt（有沒有表頭都可以）→ (波長 nm, ε1, ε2)"""
+    rows = []
+    for ln in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
+        try:
+            v = [float(x) for x in ln.replace(',', ' ').split()]
+        except ValueError:
+            continue
+        if len(v) >= 3:
+            rows.append(v[:3])
+    if not rows:
+        raise ValueError(f'{path}: 找不到三欄數字')
+    a = np.array(rows)
+    return a[:, 0], a[:, 1], a[:, 2]
+
+
+# =============================================================================
 # 內部：WVASE 寬格式（一 row 含所有 AOI）
 # =============================================================================
 
