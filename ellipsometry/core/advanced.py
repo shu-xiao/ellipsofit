@@ -215,10 +215,17 @@ def pbp_with_kk(config: dict, data: EllipsometryData, layer: int, progress=None)
 
 def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | None, layer: int,
                    lo: float, hi: float, n: int = 25, log: bool = False, max_iter: int = 20,
-                   progress=None, refine: int = 3) -> dict:
+                   progress=None, refine: int = 3, refine_iter: int | None = None,
+                   refine_from: str = 'minima') -> dict:
     """厚度固定在 lo..hi 的每個值，其他參數重新擬合；回傳 MSE(d) 與所有局部極小
 
     每點從前一點的結果接著擬合（continuation），比每點都從同一起點穩定。
+
+    refine：前幾個候選再把厚度放開擬一次（refine_iter 次迭代，預設 = max_iter），
+    best 取細修後 MSE 最低的。refine_from='minima' 的候選是 MSE(d) 的局部極小；
+    'grid' 則是 MSE 最低的幾個格點。厚度固定時其他參數（例如 Drude 項）常能部分補償，
+    格點 MSE 的排序不一定反映谷底的排序，且迭代數少時對 numpy/scipy 版本很敏感，
+    所以自動起始厚度用 'grid'、讓細修決定。
     """
     cfg = copy.deepcopy(config)
     cfg['layers'][layer]['fit_thickness'] = True
@@ -240,31 +247,47 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
     mins = [i for i in range(len(grid))
             if (i == 0 or mse[i] <= mse[i - 1]) and (i == len(grid) - 1 or mse[i] <= mse[i + 1])]
     mins.sort(key=lambda i: mse[i])
+    if refine_from == 'grid':
+        cand = [int(i) for i in np.argsort(mse, kind='stable')[:refine]]
+    elif refine_from == 'minima':
+        cand = mins[:refine]
+    else:
+        raise ValueError(f'refine_from 只能是 minima 或 grid：{refine_from!r}')
+    n_it = max_iter if refine_iter is None else refine_iter
+
+    def _refine(i, rank):
+        """從格點出發、厚度也放開再擬一次，得到谷底真正的位置"""
+        if progress:
+            progress(f'厚度掃描：細修第 {rank + 1} 個候選（{grid[i]:.1f} nm 附近）')
+        p0 = f.params.copy()
+        for k, v in params[i].items():
+            if k in p0:
+                p0[k].value = float(v)
+        p0[name].set(vary=True)
+        pf, _ = f._local_fit(f._residual_both, p0, n_it, None, False)
+        _, res = f._forward(pf)
+        return dict(refined_thickness=float(pf[name].value),
+                    refined_mse=f._compute_wvase_mse(res.psi, res.delta, res.T,
+                                                     len(f._vary_names(pf)), res.depol),
+                    params={k: pf[k].value for k in pf})
+
+    refined = {}
+    for rank, i in enumerate(cand):
+        try:
+            refined[i] = _refine(i, rank)
+        except Exception:
+            pass
     minima = []
-    for rank, i in enumerate(mins):
+    for i in mins:
         m = {'thickness': float(grid[i]), 'mse': float(mse[i]), 'params': params[i]}
-        if rank < refine:
-            # 從格點出發、厚度也放開再擬一次，得到谷底真正的位置
-            if progress:
-                progress(f'厚度掃描：細修第 {rank + 1} 個谷（{grid[i]:.1f} nm 附近）')
-            try:
-                p0 = f.params.copy()
-                for k, v in params[i].items():
-                    if k in p0:
-                        p0[k].value = float(v)
-                p0[name].set(vary=True)
-                pf, _ = f._local_fit(f._residual_both, p0, max_iter, None, False)
-                _, res = f._forward(pf)
-                m.update(refined_thickness=float(pf[name].value),
-                         refined_mse=f._compute_wvase_mse(res.psi, res.delta, res.T,
-                                                          len(f._vary_names(pf)), res.depol),
-                         params={k: pf[k].value for k in pf})
-            except Exception:
-                pass
+        m.update(refined.get(i, {}))
         minima.append(m)
-    best = min(minima, key=lambda m: m.get('refined_mse', m['mse']))
+    pool = minima + [dict(thickness=float(grid[i]), mse=float(mse[i]), **r)
+                     for i, r in refined.items() if i not in mins]
+    best = min(pool, key=lambda m: m.get('refined_mse', m['mse']))
     return {'thickness': grid.tolist(), 'mse': mse.tolist(), 'minima': minima,
-            'best': best.get('refined_thickness', best['thickness'])}
+            'best': best.get('refined_thickness', best['thickness']),
+            'best_mse': best.get('refined_mse', best['mse']), 'best_params': best['params']}
 
 
 # ---------------------------------------------------------------------------
