@@ -1,0 +1,8 @@
+# 網頁版（Pyodide）一起打包的純 Python 套件。Pyodide 沒內建這幾個，build_bundle.py 從
+# pip install --target 的 site-packages 複製原始碼進 pylib.json。
+# 版本固定在目前網頁實際在用、UX 測試通過的組合；升級時改這裡，pages.yml、
+# tests/ux/build_local_site.sh 和 CI 的 Pyodide 版本測試都讀這個檔。
+lmfit==1.3.4
+asteval==1.0.9
+dill==0.4.1
+tmm==0.2.0

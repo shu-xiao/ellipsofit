@@ -1,10 +1,19 @@
 name: Tests
 
+# 三種環境跑同一套測試（tests/ci/run_suite.sh）：
+# - test：一般 CPython 3.10–3.12 + requirements.txt（電腦版 / notebook）
+# - web-pyodide：網頁版實際用的版本（Pyodide 的 Python、numpy、scipy，加打包的 lmfit 等，沒有 pandas）
+#   版本從 webapp/build_bundle.py 和 tests/ci/pyodide-pure.txt 推出來，升級 Pyodide 時不用改這裡
+# - py38：Python 3.8 + numpy 1.24 / scipy 1.10（之後 Windows 7 離線版可能要用）
+# Pages 等這個 workflow 在 main 的 push 全部通過才部署（見 pages.yml）。
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -27,48 +36,57 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt pytest
 
-      - name: Verify imports
-        run: |
-          python -c "from ellipsometry.core.io import read_reflection"
-          python -c "from ellipsometry.core.dispersion import MaterialLibrary; print('Materials:', MaterialLibrary.list_available())"
-          python -c "from ellipsometry.core.tmm_calc import calculate, Layer"
-          python -c "from ellipsometry.core.fitter import Fitter"
+      - name: Run test suite
+        run: bash tests/ci/run_suite.sh
 
-      - name: Run module self-tests
-        run: |
-          python -m ellipsometry.core.dispersion
-          python -m ellipsometry.core.tmm_calc
+  web-pyodide:
+    name: test (web Pyodide versions)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Generate fake data (if missing)
+      - name: Read web versions
+        id: v
         run: |
-          python tests/make_fake_data.py
+          echo "python=$(python3 tests/ci/pyodide_requirements.py --python)" >> "$GITHUB_OUTPUT"
+          echo "pyodide=$(python3 tests/ci/pyodide_requirements.py --pyodide)" >> "$GITHUB_OUTPUT"
+          python3 tests/ci/pyodide_requirements.py > "$RUNNER_TEMP/pyodide-req.txt"
+          cat "$RUNNER_TEMP/pyodide-req.txt"
 
-      - name: Run end-to-end fit tests
-        run: |
-          python tests/test_fit_e2e.py
+      - name: Setup Python ${{ steps.v.outputs.python }} (Pyodide ${{ steps.v.outputs.pyodide }})
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.v.outputs.python }}
 
-      - name: Run fast advanced tests (sin_cos, wrap, huber)
+      - name: Install the web's package versions (no pandas)
         run: |
-          # Skip two-stage DE test (takes >5 min); run only fast checks
-          python -c "
-          import sys; sys.path.insert(0, '.')
-          from tests.test_fit_advanced import run_one, make_config
-          # A1: sin_cos delta residual
-          _, err = run_one('CI: sin_cos', make_config(200, delta_mode='sin_cos'), 285)
-          assert err < 1.0, f'sin_cos fail: {err} nm'
-          # A2: wrap delta residual (WVASE-style)
-          _, err = run_one('CI: wrap', make_config(200, delta_mode='wrap'), 285)
-          assert err < 1.0, f'wrap fail: {err} nm'
-          # C1: robust huber loss
-          _, err = run_one('CI: huber', make_config(200, loss='huber'), 285)
-          assert err < 1.0, f'huber fail: {err} nm'
-          print('All advanced fast tests passed')
-          "
+          python -m pip install --upgrade pip
+          pip install -r "$RUNNER_TEMP/pyodide-req.txt" pytest
+          pip list
 
-      - name: Run pytest suite
+      - name: Run test suite
+        env:
+          EF_PYODIDE_ENV: '1'   # tests/test_ci_pins.py 會確認裝的版本就是網頁用的、沒有 pandas
+        run: bash tests/ci/run_suite.sh
+
+  py38:
+    name: test (3.8, numpy 1.24, scipy 1.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ubuntu-latest 的 setup-python 沒有 3.8，改用 uv 裝 3.8
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install Python 3.8 and dependencies
         run: |
-          pip install pytest
-          # private/tests 只在私人 repo（WVASE 對照資料、.mat）
-          python -m pytest -q -p no:cacheprovider tests $( [ -d private/tests ] && echo private/tests )
+          uv venv -p 3.8 "$RUNNER_TEMP/venv38"
+          uv pip install --python "$RUNNER_TEMP/venv38" "numpy==1.24.*" "scipy==1.10.*" "pandas==2.0.*" \
+            PyYAML lmfit tmm uncertainties pytest
+          uv pip list --python "$RUNNER_TEMP/venv38"
+          echo "$RUNNER_TEMP/venv38/bin" >> "$GITHUB_PATH"
+
+      - name: Run test suite
+        run: bash tests/ci/run_suite.sh

@@ -5,7 +5,12 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SITE="${1:-$ROOT/tests/ux/.site}"
 SP="${SP:-/tmp/ef-ux-sp}"
 cd "$ROOT"
-[ -d "$SP/lmfit" ] || pip install -q --target "$SP" lmfit==1.3.4 asteval==1.0.9 dill==0.4.1 tmm==0.2.0
+# 純 Python 套件版本固定在 tests/ci/pyodide-pure.txt（和 pages.yml 共用）；$SP 裡版本不同就重裝
+PINS="$ROOT/tests/ci/pyodide-pure.txt"
+if ! cmp -s "$PINS" "$SP/.ef-pins" 2>/dev/null; then
+  pip install -q --upgrade --target "$SP" -r "$PINS"
+  cp "$PINS" "$SP/.ef-pins"
+fi
 python webapp/build_bundle.py --site-packages "$SP"
 mkdir -p "$SITE"
 python webapp/make_standalone.py webapp/dist/index.html "$SITE/index.html"
