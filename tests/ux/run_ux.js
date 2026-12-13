@@ -248,6 +248,17 @@ const scenarios = {
     await waitPy(p);
     await p.click('#demo'); await p.waitForTimeout(1000);
     await p.click('[data-mode=man]'); await p.click('#btnFit'); await waitFit(p);
+    // S8.20 參數表的「WVASE／報告」數值單位切換
+    const segOk = await p.evaluate(() => { const s = document.getElementById('pmodeSeg');
+      return !!s && !!s.querySelector('[data-pmode=wvase]') && !!s.querySelector('[data-pmode=report]'); });
+    await p.click('[data-pmode=wvase]').catch(() => {}); await p.waitForTimeout(300);
+    const tW = await txt(p, '#ptab');
+    await p.click('[data-pmode=report]').catch(() => {}); await p.waitForTimeout(300);
+    const tR = await txt(p, '#ptab'), keep = await p.evaluate(() => localStorage.getItem('ef_pmode'));
+    await p.click('[data-pmode=wvase]').catch(() => {}); await p.waitForTimeout(300);
+    const tW2 = await txt(p, '#ptab');
+    check('S8.20', '參數表有「WVASE／報告」切換，切換後表格改變、切回來相同，選擇會記住', segOk && tW.length > 0 && tR !== tW && tW2 === tW && keep === 'report',
+      JSON.stringify({segOk, keep, w: tW.slice(0, 80), r: tR.slice(0, 80)}));
     for (const id of ['advAll', 'plBox', 'tsBox', 'hpBox', 'pbpBox', 'repBox']) await p.evaluate(i => { const e = document.getElementById(i); if (e) e.open = true; }, id);
     for (const [btn, info, name] of [['#btnPl', '#plInfo', 'Profile likelihood'], ['#btnTs', '#tsInfo', '厚度掃描'], ['#btnPbp', '#pbpInfo', '逐點 + KK'], ['#btnHp', '#hpInfo', 'Hampel 尖刺']]) {
       if (!(await p.$(btn))) { check('S6', name + ' 按鈕存在', false); continue; }

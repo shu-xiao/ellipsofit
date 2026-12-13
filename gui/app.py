@@ -92,8 +92,8 @@ def default_film(name='thin_film', material='Au'):
         'gen_osc': {
             'e1_offset': 1.0,
             'egap': 0.0,
-            'uv_pole': {'position': 20.0, 'magnitude': 100.0, 'use': False},
-            'ir_pole': {'position': 0.001, 'magnitude': 0.0, 'use': False},
+            'uv_pole': {'position': 20.0, 'A': 40000.0, 'use': False},   # WVASE A (eV²)
+            'ir_pole': {'position': 0.001, 'A': 0.0, 'use': False},
             'oscillators': [
                 {'type': 'lorentz', 'amp': 2.5, 'en': 2.7, 'br': 0.3,
                  'active': True, 'fit': True,
@@ -409,16 +409,16 @@ with st.sidebar:
                                 go_cfg['uv_pole']['position'] = st.number_input(
                                     'UV pos (eV)', value=go_cfg['uv_pole']['position'],
                                     min_value=5.0, max_value=50.0, key=kp+'uvp')
-                                go_cfg['uv_pole']['magnitude'] = st.number_input(
-                                    'UV mag', value=go_cfg['uv_pole']['magnitude'], key=kp+'uvm')
+                                go_cfg['uv_pole']['A'] = st.number_input(
+                                    'UV A (eV²)', value=float(go_cfg['uv_pole'].get('A', 0.0)), key=kp+'uvm')
                         with c2:
                             go_cfg['ir_pole']['use'] = st.checkbox(
                                 '啟用 IR pole', value=go_cfg['ir_pole']['use'], key=kp+'iru')
                             if go_cfg['ir_pole']['use']:
                                 go_cfg['ir_pole']['position'] = st.number_input(
                                     'IR pos (eV)', value=go_cfg['ir_pole']['position'], key=kp+'irp')
-                                go_cfg['ir_pole']['magnitude'] = st.number_input(
-                                    'IR mag', value=go_cfg['ir_pole']['magnitude'], key=kp+'irm')
+                                go_cfg['ir_pole']['A'] = st.number_input(
+                                    'IR A (eV²)', value=float(go_cfg['ir_pole'].get('A', 0.0)), key=kp+'irm')
 
                     # 振盪器數量
                     cc1, cc2, cc3 = st.columns([1, 1, 2])
@@ -731,12 +731,12 @@ def build_config():
             if go_cfg['uv_pole']['use']:
                 mat['layer']['poles']['uv'] = {
                     'position': go_cfg['uv_pole']['position'],
-                    'magnitude': go_cfg['uv_pole']['magnitude'],
+                    'A': go_cfg['uv_pole'].get('A', 0.0),
                 }
             if go_cfg['ir_pole']['use']:
                 mat['layer']['poles']['ir'] = {
                     'position': go_cfg['ir_pole']['position'],
-                    'magnitude': go_cfg['ir_pole']['magnitude'],
+                    'A': go_cfg['ir_pole'].get('A', 0.0),
                 }
 
         layer_dict = {
@@ -932,12 +932,12 @@ def _render_live_preview():
             if go_cfg['uv_pole']['use']:
                 mat_spec['layer']['poles']['uv'] = {
                     'position': go_cfg['uv_pole']['position'],
-                    'magnitude': go_cfg['uv_pole']['magnitude'],
+                    'A': go_cfg['uv_pole'].get('A', 0.0),
                 }
             if go_cfg['ir_pole']['use']:
                 mat_spec['layer']['poles']['ir'] = {
                     'position': go_cfg['ir_pole']['position'],
-                    'magnitude': go_cfg['ir_pole']['magnitude'],
+                    'A': go_cfg['ir_pole'].get('A', 0.0),
                 }
             try:
                 current_model = create_dispersion(mat_spec)
@@ -1233,9 +1233,9 @@ else:
             if mat.Egap:
                 lines.append(f'  - Egap = {mat.Egap} eV')
             if mat.uv_pole:
-                lines.append(f'  - UV pole: pos={mat.uv_pole.position} eV, mag={mat.uv_pole.magnitude}')
+                lines.append(f'  - UV pole: pos={mat.uv_pole.position} eV, A={mat.uv_pole.A} eV²')
             if mat.ir_pole:
-                lines.append(f'  - IR pole: pos={mat.ir_pole.position} eV, mag={mat.ir_pole.magnitude}')
+                lines.append(f'  - IR pole: pos={mat.ir_pole.position} eV, A={mat.ir_pole.A} eV²')
             for i, osc in enumerate(mat.oscillators):
                 if not osc.active:
                     continue

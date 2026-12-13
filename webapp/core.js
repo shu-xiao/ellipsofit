@@ -155,6 +155,28 @@ function styleFactor(style, amp, en, br) {
   return [base === 0 ? a : base === 1 ? a / b : a * e / b, e, b, k];
 }
 
+// Drude（WVASE Drd style，手冊 Vol.2 8-20）→ [ωp² (eV²), Γ (eV)]；style null = Drd.1
+function drudeParams(o) {
+  const style = o.style == null ? 1 : +o.style;
+  if (![0, 1, 5, 6].includes(style)) throw new Error('不支援的 Drude style: ' + style);
+  const k = style >= 5 ? CM1_TO_EV : 1, amp = +(o.amp || 0), br = +(o.br || 0), g = br * k;
+  const wp2 = style === 0 || style === 5 ? amp * br * k * k : amp * k * k;
+  return [Math.max(wp2, 0), g];
+}
+// pole spec → WVASE 強度 A（eV²）。新存檔用 A；舊存檔用 magnitude（= A/En²；En = 0 時 = A）
+function poleA(P) {
+  if (P == null) return 0;
+  if (P.A != null) return +P.A;
+  const pos = +P.position || 0, mag = +(P.magnitude || 0);
+  return pos === 0 ? mag : mag * pos * pos;
+}
+function poleMerge(base, ov) {
+  const out = Object.assign({}, base || {});
+  if (ov && 'A' in ov) delete out.magnitude;
+  if (ov && 'magnitude' in ov) delete out.A;
+  return Object.assign(out, ov || {});
+}
+
 function taucLorentz(E, A, E0, Cc, Eg) {
   Cc = Math.min(Math.abs(Cc), 2 * E0 * (1 - 1e-9));
   Eg = Math.max(Math.min(Eg, E0 * (1 - 1e-9)), 0);
@@ -213,7 +235,7 @@ function genoscTerm(o, E, egapDefault) {
       a * (Math.exp(-(((e - en) / s) ** 2)) - Math.exp(-(((e + en) / s) ** 2)))));
   }
   if (t === 'drude') {
-    const wp2 = Math.sqrt(Math.max(v('amp'), 0)) ** 2, g = v('br');
+    const [wp2, g] = drudeParams(o);
     return E.map((e) => div(C(-wp2), C(e * e, g * e)));
   }
   if (t === 'tauc_lorentz') return taucLorentz(E, v('amp'), v('en'), v('br'), v('Eg') > 0 ? v('Eg') : egapDefault);
@@ -320,15 +342,16 @@ function epsilonOf(spec, wl) {
     (p.oscillators || []).forEach((po, i) => { if (i < oscs.length && po && typeof po === 'object') Object.assign(oscs[i], po); });
     const poles = {};
     for (const [k, v] of Object.entries(layer.poles || {})) poles[k] = Object.assign({}, v);
-    for (const [k, v] of Object.entries(p.poles || {})) poles[k] = Object.assign({}, poles[k] || {}, v);
+    for (const [k, v] of Object.entries(p.poles || {})) poles[k] = poleMerge(poles[k], v);
     const E = wl.map((w) => HC / w);
     const eps = E.map(() => C(layer.e1_offset ?? 1, 0));
     for (const key of ['uv', 'ir']) {
       const P = poles[key]; if (!P) continue;
-      const pos = +P.position, mag = +P.magnitude;
-      if (!mag) continue;
+      // WVASE：ε1 = A/(En² − E²)，En = 0 時 −A/E²
+      const pos = +P.position || 0, A = poleA(P);
+      if (!A) continue;
       E.forEach((e, i) => {
-        const d = pos === 0 ? -mag / (e * e) : mag * pos * pos / (pos * pos - e * e);
+        const d = pos === 0 ? -A / (e * e) : A / (pos * pos - e * e);
         eps[i] = add(eps[i], C(d, 0));
       });
     }
@@ -823,6 +846,182 @@ function simulate(job, R, Tdat) {
   };
 }
 
+// ---------- 參數顯示：「WVASE」與「報告」兩種模式（同 ellipsometry/core/param_display.py）----------
+const PD = (() => {
+  const HBAR = 6.582119569e-16, EPS0 = 8.854187817e-12;
+  const KEY = /^L(\d+)__(.+)$/, OSCK = /^oscillators_(\d+)__(\w+)$/, POLEK = /^poles__(uv|ir)__(\w+)$/;
+  const ABBR = {lorentz: 'Lor', gaussian: 'Gau', harmonic: 'Har', drude: 'Drd', drude_rt: 'Drude(ρ,τ)', tauc_lorentz: 'Tauc-Lor', cody_lorentz: 'Cody-Lor',
+    tolo: 'TOLO', cppb: 'CPPB', cpm0: 'CPM0', cpm1: 'CPM1', cpm2: 'CPM2', cpm3: 'CPM3', tanguy: 'Tanguy'};
+  const STYLED = ['lorentz', 'gaussian', 'harmonic', 'drude', 'tolo', 'cppb'];
+  const PNAME = {amp: 'Amp', en: 'En', br: 'Br', Eg: 'Eg', Ep: 'Ep', Et: 'Et', Eu: 'Eu', elo: 'ELO', blo: 'BLO', mu: 'mu', phase: 'Phase', R: 'R', lng: 'ln g', rho: 'ρ', tau: 'τ'};
+  const f0 = (x) => +(x || 0);
+  const defStyle = (t) => (t === 'lorentz' || t === 'harmonic') ? 2 : t === 'drude' ? 1 : ['gaussian', 'tolo', 'cppb'].includes(t) ? 0 : null;
+  const oscStyle = (o) => (o.style == null || o.style === '') ? defStyle(String(o.type || '').toLowerCase()) : +o.style;
+  const pname = (t, k) => (k === 'br' && (t === 'tauc_lorentz' || t === 'cody_lorentz')) ? 'C' : (PNAME[k] || k);
+  function wvaseUnit(o, k) {
+    const t = String(o.type || '').toLowerCase(), st = oscStyle(o), cm = st != null && st >= 5;
+    if (k === 'rho') return 'Ω·cm';
+    if (k === 'tau') return 'fs';
+    if (k === 'mu' || k === 'lng') return '';
+    if (k === 'phase') return 'rad';
+    if (k === 'amp') {
+      if (t === 'drude') return {0: 'eV', 1: 'eV²', 5: 'cm⁻¹', 6: 'cm⁻²'}[st];
+      if (['lorentz', 'gaussian', 'harmonic'].includes(t)) return {1: 'eV', 6: 'cm⁻¹'}[st] || '';
+      if (t === 'tauc_lorentz' || t === 'cody_lorentz') return 'eV';
+      return '';
+    }
+    if (STYLED.includes(t) && cm && ['en', 'br', 'elo', 'blo'].includes(k)) return 'cm⁻¹';
+    return 'eV';
+  }
+  function oscTag(o) { const t = String(o.type || '').toLowerCase(), ab = ABBR[t] || t; return STYLED.includes(t) ? `${ab}.${oscStyle(o)}` : ab; }
+  function mergePole(base, ov) { return poleMerge(base, ov); }
+  function resolveLayer(layer, i, vals) {
+    const mat = layer.material, thk = layer.thickness;
+    const out = {thickness: (`L${i}__thickness` in vals) ? vals[`L${i}__thickness`] : (typeof thk === 'number' ? thk : null), e1: null, poles: {}, oscs: [], other: {}};
+    if (!mat || typeof mat !== 'object') return out;
+    const p = mat.params || {};
+    if (mat.model === 'gen_osc') {
+      const lay = mat.layer || {};
+      out.e1 = 'e1_offset' in p ? p.e1_offset : (lay.e1_offset ?? 1);
+      const poles = {};
+      for (const [k, v] of Object.entries(lay.poles || {})) poles[k] = Object.assign({}, v);
+      for (const [k, v] of Object.entries(p.poles || {})) poles[k] = mergePole(poles[k], v);
+      const oscs = (mat.oscillators || []).map((o) => Object.assign({}, o));
+      (p.oscillators || []).forEach((po, j) => { if (j < oscs.length && po && typeof po === 'object') Object.assign(oscs[j], po); });
+      out.poles = poles; out.oscs = oscs;
+    } else out.other = Object.assign({}, p);
+    const pre = `L${i}__`;
+    for (const [key, v] of Object.entries(vals)) {
+      if (!key.startsWith(pre)) continue;
+      const rest = key.slice(pre.length);
+      if (rest === 'e1_offset') { out.e1 = v; continue; }
+      let m = rest.match(OSCK);
+      if (m && +m[1] < out.oscs.length) { out.oscs[+m[1]][m[2]] = v; continue; }
+      m = rest.match(POLEK);
+      if (m) { const d = out.poles[m[1]] = out.poles[m[1]] || {position: 0}; if (m[2] === 'A') delete d.magnitude; else if (m[2] === 'magnitude') delete d.A; d[m[2]] = v; continue; }
+      if (rest !== 'thickness') out.other[rest] = v;
+    }
+    return out;
+  }
+  function drudeWG(o) { return drudeParams(Object.assign({}, o, {style: oscStyle(o)})); }
+  function rhoTau(wp, g) { return [wp > 0 ? HBAR * g / (EPS0 * wp * wp) * 1e8 : Infinity, g > 0 ? HBAR / g * 1e15 : Infinity]; }
+  function wgFromRT(rhoOhmCm, tauFs) { const rho = rhoOhmCm * 0.01, tau = tauFs * 1e-15; return [HBAR * Math.sqrt(1 / (EPS0 * rho * tau)), HBAR / tau]; }
+  const pk = (o) => peakParams(Object.assign({}, o, {style: oscStyle(o)}));
+  const sf = (o) => styleFactor(oscStyle(o), f0(o.amp), f0(o.en), f0(o.br));
+  function reportQ(o) {
+    const t = String(o.type || '').toLowerCase();
+    if (t === 'drude') {
+      const wp = (x) => Math.sqrt(drudeWG(x)[0]), g = (x) => drudeWG(x)[1];
+      return [['ωp', 'eV', wp], ['Γ', 'eV', g], ['ρ', 'μΩ·cm', (x) => rhoTau(wp(x), g(x))[0]], ['τ', 'fs', (x) => rhoTau(wp(x), g(x))[1]]];
+    }
+    if (t === 'drude_rt') {
+      const wg = (x) => wgFromRT(+x.rho, +x.tau);
+      return [['ωp', 'eV', (x) => wg(x)[0]], ['Γ', 'eV', (x) => wg(x)[1]], ['ρ', 'μΩ·cm', (x) => +x.rho * 1e6], ['τ', 'fs', (x) => +x.tau]];
+    }
+    if (t === 'lorentz') return [['E0', 'eV', (x) => pk(x)[1]], ['γ', 'eV', (x) => pk(x)[2]], ['Δε', '', (x) => { const [a, en, br] = pk(x); return a * br / en; }]];
+    if (t === 'harmonic') return [['E0', 'eV', (x) => pk(x)[1]], ['γ', 'eV', (x) => pk(x)[2]], ['Δε', '', (x) => { const [a, en, br] = pk(x); return a * br * en / (en * en + br * br / 4); }]];
+    if (t === 'gaussian') return [['中心', 'eV', (x) => pk(x)[1]], ['FWHM', 'eV', (x) => pk(x)[2]], ['ε2 峰值', '', (x) => pk(x)[0]]];
+    if (t === 'tolo') return [['A', '', (x) => sf(x)[0]], ['E_LO', 'eV', (x) => f0(x.elo) * sf(x)[3]], ['Γ_LO', 'eV', (x) => f0(x.blo) * sf(x)[3]], ['E_TO', 'eV', (x) => sf(x)[1]], ['Γ_TO', 'eV', (x) => sf(x)[2]]];
+    if (t === 'cppb') return [['A', '', (x) => sf(x)[0]], ['Eg', 'eV', (x) => sf(x)[1]], ['Γ', 'eV', (x) => sf(x)[2]], ['mu', '', (x) => x.mu == null ? -0.5 : +x.mu], ['Phase', 'rad', (x) => f0(x.phase)]];
+    const keys = {tauc_lorentz: ['amp', 'en', 'br', 'Eg'], cody_lorentz: ['amp', 'en', 'br', 'Eg', 'Ep', 'Et', 'Eu'], tanguy: ['amp', 'Eg', 'br', 'R', 'lng']}[t] || ['amp', 'en', 'br'];
+    const lab = {amp: 'A', en: 'E0'};
+    return keys.map((k) => [lab[k] || pname(t, k), wvaseUnit(o, k), (x) => f0(x[k])]);
+  }
+  function buildRows(layers, vary, mode) {
+    const rows = [], byLayer = new Map();
+    for (const n of vary) {
+      const m = n.match(KEY);
+      if (!m || +m[1] >= layers.length) { rows.push({key: n, layer: null, label: null, unit: null, deps: [n], param: n}); continue; }
+      if (!byLayer.has(+m[1])) byLayer.set(+m[1], []);
+      byLayer.get(+m[1]).push(n);
+    }
+    for (const i of [...byLayer.keys()].sort((a, b) => a - b)) {
+      const names = byLayer.get(i), L = resolveLayer(layers[i], i, {}), deps = names.slice(), done = new Set();
+      for (const n of names) {
+        const rest = n.match(KEY)[2];
+        let m;
+        if (rest === 'thickness') rows.push({key: n, layer: i, label: 'Thickness', unit: 'nm', fn: (R) => R.thickness, deps: [n], param: n});
+        else if (rest === 'e1_offset') rows.push({key: n, layer: i, label: mode === 'wvase' ? 'e1 Offset' : 'ε1 offset', unit: '', fn: (R) => R.e1, deps: [n], param: n});
+        else if ((m = rest.match(POLEK))) {
+          const side = m[1], k = m[2], num = side === 'uv' ? '#1' : '#2';
+          if (mode === 'wvase') {
+            if (k === 'position') rows.push({key: n, layer: i, label: `Pole ${num} Pos`, unit: 'eV', fn: (R) => f0(R.poles[side].position), deps: [n], param: n});
+            else rows.push({key: n, layer: i, label: `Pole ${num} Mag`, unit: 'eV²', fn: (R) => poleA(R.poles[side]), deps, param: k === 'A' ? n : null});
+          } else if (!done.has('pole' + side)) {
+            done.add('pole' + side);
+            const pos0 = f0((L.poles[side] || {}).position);
+            if (pos0 === 0) rows.push({key: n, layer: i, label: `Pole ${num}（0 eV）ωp`, unit: 'eV', fn: (R) => Math.sqrt(Math.max(poleA(R.poles[side]), 0)), deps});
+            else {
+              rows.push({key: n, layer: i, label: `Pole ${num} 位置`, unit: 'eV', fn: (R) => f0(R.poles[side].position), deps});
+              rows.push({key: n + '#de', layer: i, label: `Pole ${num} Δε1(0)`, unit: '', fn: (R) => poleA(R.poles[side]) / (+R.poles[side].position) ** 2, deps});
+            }
+          }
+        } else {
+          const om = rest.match(OSCK);
+          if (!om || +om[1] >= L.oscs.length) { rows.push({key: n, layer: i, label: rest, unit: '', fn: (R) => R.other[rest], deps: [n], param: n}); continue; }
+          const j = +om[1], k = om[2], o = L.oscs[j], t = String(o.type || '').toLowerCase();
+          if (mode === 'wvase') rows.push({key: n, layer: i, label: `osc${j + 1} ${oscTag(o)} ${pname(t, k)}`, unit: wvaseUnit(o, k), fn: (R) => f0(R.oscs[j][k]), deps: [n], param: n});
+          else if (!done.has('osc' + j)) {
+            done.add('osc' + j);
+            const tag = ABBR[t] || t;
+            reportQ(o).forEach(([lab, unit, f], q) => rows.push({key: `L${i}__oscillators_${j}#${q}`, layer: i, label: `osc${j + 1} ${tag} ${lab}`, unit, fn: (R) => f(R.oscs[j]), deps}));
+          }
+        }
+      }
+    }
+    return rows;
+  }
+  function evalRow(row, layers, vals) {
+    if (row.layer == null) return vals[row.param] ?? null;
+    const R = resolveLayer(layers[row.layer], row.layer, vals);
+    try { const v = row.fn(R); return v == null ? null : +v; } catch (e) { return null; }
+  }
+  function jac(row, layers, vals, names) {
+    const J = {};
+    for (const n of names) {
+      const p = +vals[n], h = 1e-6 * Math.max(Math.abs(p), 1e-3);
+      const up = Object.assign({}, vals, {[n]: p + h}), dn = Object.assign({}, vals, {[n]: p - h});
+      const a = evalRow(row, layers, up), b = evalRow(row, layers, dn);
+      J[n] = (a == null || b == null || !isFinite(a) || !isFinite(b)) ? NaN : (a - b) / (2 * h);
+    }
+    return J;
+  }
+  function propagate(J, err, corr, corrNames) {
+    const names = Object.keys(J).filter((n) => J[n] !== 0);
+    if (!names.length) return null;
+    const idx = {}; (corrNames || []).forEach((n, k) => { idx[n] = k; });
+    let s = 0;
+    for (const a of names) for (const b of names) {
+      const ea = (err || {})[a], eb = (err || {})[b];
+      if (ea == null || eb == null || !isFinite(J[a]) || !isFinite(J[b])) return null;
+      let r;
+      if (a === b) r = 1;
+      else if (corr && a in idx && b in idx) { r = corr[idx[a]][idx[b]]; if (r == null) return null; }
+      else r = 0;
+      s += J[a] * J[b] * ea * eb * r;
+    }
+    return Math.sqrt(Math.max(s, 0));
+  }
+  // layers：config.layers；res：{params, vary, correlation, corr_names, start}；errors：{fom90: {...}, stat: {...}}
+  function paramRows(layers, res, mode, errors) {
+    if (mode !== 'wvase' && mode !== 'report') throw new Error('未知顯示模式 ' + mode);
+    errors = errors || {};
+    const params = res.params || {}, start = res.start || null;
+    return buildRows(layers, res.vary || [], mode).map((row) => {
+      const value = evalRow(row, layers, params);
+      const st = start ? evalRow(row, layers, Object.assign({}, params, start)) : null;
+      const err = {};
+      if (row.param != null) for (const [k, e] of Object.entries(errors)) err[k] = (e || {})[row.param] ?? null;
+      else {
+        const J = jac(row, layers, params, row.deps.filter((n) => n in params));
+        for (const [k, e] of Object.entries(errors)) err[k] = propagate(J, e, res.correlation, res.corr_names);
+      }
+      return {key: row.key, layer: row.layer, label: row.label, unit: row.unit, direct: row.param != null, value, start: st, err};
+    });
+  }
+  return {paramRows, wvaseUnit, oscTag, resolveLayer};
+})();
+
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps,
-  calculate, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, SPLIT_HEADER_HINT, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, SPLIT_HEADER_HINT, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);
