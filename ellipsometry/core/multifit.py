@@ -209,7 +209,7 @@ class MultiFitter(Fitter):
         samples = []
         for k, f in enumerate(self.fitters):
             sub = self._sub_params(k, params_fit)
-            layers, res = f._forward(sub)
+            layers, res = f._forward(sub, fresh_layers=True)
             nv_k = sum(1 for n in names if n.startswith(_prefix(k)))
             n_t = int(np.sum(np.isfinite(f.T_data.T))) if f.T_data is not None else 0
             samples.append(FitResult(

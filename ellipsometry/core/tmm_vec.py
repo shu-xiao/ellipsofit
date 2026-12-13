@@ -172,15 +172,18 @@ def _iface(pol, n_i, c_i, n_f, c_f):
     return (n_f * c_i - n_i * c_f) / den, 2 * n_i * c_i / den
 
 
-def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr):
+def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr,
+               cos_list: list | None = None):
     """相干堆疊的振幅 r, t，整批波長向量化（tmm.coh_tmm 的 transfer matrix 寫法）
 
     n_list : list of (Nw,) complex，第一、最後一層為半無限
     d_list : list of float (nm)，首尾為 inf（不使用）
     nsin   : (Nw,) 或 scalar，Snell 不變量 n0·sinθ0
+    cos_list : 選用，預先算好的每層 forward_cos（s/p 偏振與正反向可共用）
     回傳 (r, t, cos_list)
     """
-    cos_list = [forward_cos(n, nsin) for n in n_list]
+    if cos_list is None:
+        cos_list = [forward_cos(n, nsin) for n in n_list]
     N = len(n_list)
     wl_arr = np.asarray(wl_arr, dtype=float)
 
@@ -235,7 +238,8 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
                              theta0: float, wl_arr,
                              n_back: float = np.inf,
                              first_frac: float = 1.0,
-                             want_T: bool = False) -> dict:
+                             want_T: bool = False,
+                             want_R: bool = True) -> dict:
     """ambient | 相干膜堆疊 | 非相干有限厚基板 | exit 的反射（與穿透）
 
     依 WVASE Gen_Data 章節 (Vol4 9-3/9-4, eq. 9.3/9.4)：各出射光束彼此非相干、
@@ -256,38 +260,63 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
 
     fwd_n = [n_ambient] + list(films_n) + [n_sub]
     fwd_d = [np.inf] + list(films_d) + [np.inf]
-    rev_n = [n_sub] + list(films_n)[::-1] + [n_ambient]
-    rev_d = [np.inf] + list(films_d)[::-1] + [np.inf]
+    cos_fwd = [forward_cos(n, nsin) for n in fwd_n]
+    c_sub = cos_fwd[-1]
 
-    c_sub = forward_cos(n_sub, nsin)
+    # 快速路徑 1：只要反射且無背面光束（WVASE 預設 'E' 型）→ 不需算反向堆疊、exit 介面與基板衰減
+    if want_R and (not want_T) and n_back <= 0:
+        rf_s, _, _ = coh_rt_vec('s', fwd_n, fwd_d, nsin, wl_arr, cos_list=cos_fwd)
+        rf_p, _, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, wl_arr, cos_list=cos_fwd)
+        Spp = first_frac * (rf_p.real * rf_p.real + rf_p.imag * rf_p.imag)
+        Sss = first_frac * (rf_s.real * rf_s.real + rf_s.imag * rf_s.imag)
+        Sps = first_frac * (rf_p * np.conj(rf_s))
+        psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
+        return dict(psi=psi, delta=delta, Spp=Spp, Sss=Sss, Sps=Sps, depol=depol)
+
+    rev_n = fwd_n[::-1]
+    rev_d = fwd_d[::-1]
+    cos_rev = cos_fwd[::-1]
+
     c_exit = forward_cos(n_exit, nsin)
     # 基板單程強度衰減
     kz_sub = 2 * np.pi * n_sub * c_sub / wl_arr
     single_pass = np.exp(-2 * (kz_sub * d_sub).imag)
     A = single_pass ** 2          # 來回
 
+    # 快速路徑 2：只要正向入射穿透率（theta0 == 0 時 Ts == Tp）
+    if (not want_R) and want_T and theta0 == 0.0:
+        _, tf, cf = coh_rt_vec('s', fwd_n, fwd_d, nsin, wl_arr, cos_list=cos_fwd)
+        rfr, _, _ = coh_rt_vec('s', rev_n, rev_d, nsin, wl_arr, cos_list=cos_rev)
+        rb, tb = _iface('s', n_sub, c_sub, n_exit, c_exit)
+        Tf = power_T('s', tf, n_ambient, cf[0], n_sub, c_sub)
+        Tb = power_T('s', tb, n_sub, c_sub, n_exit, c_exit)
+        Rfr = rfr.real * rfr.real + rfr.imag * rfr.imag
+        Rb = rb.real * rb.real + rb.imag * rb.imag
+        return {'T': Tf * single_pass * Tb / (1.0 - Rfr * Rb * A)}
+
     out = {}
     coef = {}
     for pol in ('s', 'p'):
-        rf, tf, cf = coh_rt_vec(pol, fwd_n, fwd_d, nsin, wl_arr)
-        rfr, tfr, _ = coh_rt_vec(pol, rev_n, rev_d, nsin, wl_arr)
+        rf, tf, cf = coh_rt_vec(pol, fwd_n, fwd_d, nsin, wl_arr, cos_list=cos_fwd)
+        rfr, tfr, _ = coh_rt_vec(pol, rev_n, rev_d, nsin, wl_arr, cos_list=cos_rev)
         rb, tb = _iface(pol, n_sub, c_sub, n_exit, c_exit)
         coef[pol] = dict(rf=rf, tf=tf, rfr=rfr, tfr=tfr, rb=rb, tb=tb, c0=cf[0])
 
-    def pair_sum(P, S):
-        """Σ_beams X_P · X_S*"""
-        c = (P['tf'] * P['rb'] * P['tfr']) * np.conj(S['tf'] * S['rb'] * S['tfr']) * A
-        z = (P['rfr'] * P['rb']) * np.conj(S['rfr'] * S['rb']) * A
-        back = _beam_weight_sum(c, z, n_back) if n_back > 0 else np.zeros_like(c)
-        return first_frac * P['rf'] * np.conj(S['rf']) + back
+    if want_R:
+        def pair_sum(P, S):
+            """Σ_beams X_P · X_S*"""
+            c = (P['tf'] * P['rb'] * P['tfr']) * np.conj(S['tf'] * S['rb'] * S['tfr']) * A
+            z = (P['rfr'] * P['rb']) * np.conj(S['rfr'] * S['rb']) * A
+            back = _beam_weight_sum(c, z, n_back) if n_back > 0 else np.zeros_like(c)
+            return first_frac * P['rf'] * np.conj(S['rf']) + back
 
-    p, s = coef['p'], coef['s']
-    Spp = pair_sum(p, p).real
-    Sss = pair_sum(s, s).real
-    Sps = pair_sum(p, s)
+        p, s = coef['p'], coef['s']
+        Spp = pair_sum(p, p).real
+        Sss = pair_sum(s, s).real
+        Sps = pair_sum(p, s)
 
-    psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
-    out.update(psi=psi, delta=delta, Spp=Spp, Sss=Sss, Sps=Sps, depol=depol)
+        psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
+        out.update(psi=psi, delta=delta, Spp=Spp, Sss=Sss, Sps=Sps, depol=depol)
 
     if want_T:
         T_pol = []
@@ -328,9 +357,10 @@ def coherent_full_vec(n_list: list, d_list: list, theta0: float, wl_arr,
     """全相干堆疊（含有限厚 coherent 基板 + exit）的 Ψ, Δ, R（, T）"""
     wl_arr = np.asarray(wl_arr, dtype=float)
     nsin = np.asarray(n_list[0], dtype=complex) * np.sin(theta0)
+    cos_list = [forward_cos(n, nsin) for n in n_list]
     res = {}
     for pol in ('s', 'p'):
-        r, t, cl = coh_rt_vec(pol, n_list, d_list, nsin, wl_arr)
+        r, t, cl = coh_rt_vec(pol, n_list, d_list, nsin, wl_arr, cos_list=cos_list)
         res[pol] = (r, t, cl)
     rs, rp = res['s'][0], res['p'][0]
     rho = -rp / rs
