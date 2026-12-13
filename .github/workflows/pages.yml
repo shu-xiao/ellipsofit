@@ -1,9 +1,12 @@
 name: Pages
 
-# 公開 repo：main 有新提交就重新打包網頁版並部署到 GitHub Pages。
+# 公開 repo：main 有新提交、而且 Tests 全部通過，才重新打包網頁版並部署到 GitHub Pages。
+# 手動部署（Actions → Pages → Run workflow）不等測試，直接部署 main 目前的版本。
 # 私人 repo 不跑（private/ 與 .mat 不會進網頁）。
 on:
-  push:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -17,11 +20,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate:
+    # workflow_run：只接本 repo main 的 push、而且 Tests 成功的那一次（不接 PR、不接 fork 同名分支）
+    if: >-
+      !github.event.repository.private && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.check.outputs.deploy }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TESTED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Tests 比後來的提交晚跑完時，不要用舊版蓋掉；main 的新提交通過 Tests 後會自己部署
+          HEAD=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          echo "tested=$TESTED main=$HEAD"
+          if [ "$HEAD" = "$TESTED" ]; then echo "deploy=true"; else echo "deploy=false"; fi >> "$GITHUB_OUTPUT"
+
   build:
-    if: ${{ !github.event.repository.private }}
+    needs: gate
+    if: needs.gate.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # workflow_run 時部署 Tests 測過的那個提交；手動部署用 main 目前的版本
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: actions/setup-python@v5
         with:
@@ -29,7 +60,8 @@ jobs:
 
       - name: Pure-Python packages bundled for Pyodide
         run: |
-          pip install --target /tmp/sp lmfit==1.3.4 asteval==1.0.9 dill==0.4.1 tmm==0.2.0
+          # 版本固定在 tests/ci/pyodide-pure.txt（和 UX 測試、CI 的網頁版本測試共用）
+          pip install --target /tmp/sp -r tests/ci/pyodide-pure.txt
           pip install numpy scipy pandas PyYAML   # build_jsmat.py 用 ellipsometry.core 算材料表
 
       - name: Build site

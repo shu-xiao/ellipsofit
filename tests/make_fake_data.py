@@ -13,6 +13,8 @@
 
 truth.txt 記錄產生用的參數（厚度、材料、AOI），之後給 fitter 對答案
 """
+from __future__ import annotations  # Python 3.8：list[dict] 型別註記
+
 import os
 import sys
 import numpy as np

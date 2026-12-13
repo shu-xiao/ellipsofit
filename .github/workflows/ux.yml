@@ -5,7 +5,7 @@ name: UX tests
 on:
   pull_request:
     branches: [main]
-    paths: ['webapp/**', 'ellipsometry/**', 'tests/ux/**', '.github/workflows/ux.yml']
+    paths: ['webapp/**', 'ellipsometry/**', 'tests/ux/**', 'tests/ci/pyodide-pure.txt', '.github/workflows/ux.yml']
   workflow_dispatch:
 
 permissions:
