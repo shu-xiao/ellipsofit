@@ -29,7 +29,7 @@ from .io import (EllipsometryData, TransmissionData, align_transmission,
                  read_reflection, read_transmission)
 from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
-                        wvase_statistics)
+                        numerical_jacobian, wvase_statistics)
 from .dispersion import (
     DispersionModel, MaterialLibrary, create_dispersion,
     GenOsc, DrudeLorentz, Lorentz, Cauchy, Sellmeier, Drude,
@@ -75,7 +75,8 @@ class FitResult:
     # ---- WVASE Fit|Stats（Vol2 11-14/11-15）----
     mse0: float = float('nan')               # 擬合結果在 M = 0 時的 MSE（不是起點 MSE）
     mse_start: float = float('nan')          # 起始參數的 MSE（與 mse 同定義，可直接比較）
-    params_fom90: Optional[dict] = None      # 90% confidence FOM = 1.65·MSE·√C_ii
+    params_fom90: Optional[dict] = None      # 90% confidence FOM = 1.65·MSE·√C_ii（WVASE 定義）
+    params_stat90: Optional[dict] = None     # 統計誤差（90%）= 1.65·σ，σ 由只除以 σ 的殘差與擬合權重推算
     correlation: Optional[np.ndarray] = None # 兩參數相關係數矩陣 S_jk
     corr_names: Optional[list] = None        # correlation 的參數順序
     # ---- Global fit / 引擎資訊 ----
@@ -534,6 +535,61 @@ def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
     ])
 
 
+def _combine_stat_parts(u_E, a_E, u_T, a_T, nvarys: int):
+    """把統計誤差用的殘差／權重合併成 (u, a, group)。
+
+    u：只除以 σ 的殘差（Ψ、Δ wrap、%Depol、T），不含任何權重；
+    a：最佳化器實際用在每一點的振幅權重（角度／波長權重、T_weight，以及有 T 時
+       _combine_rt_residuals 的 √(dof_tot/dof_E)、√(dof_tot/dof_T)）；
+    group：0 = 橢偏、1 = T，用來各自估計雜訊變異數。
+    """
+    if u_T is None or u_T.size == 0:
+        return u_E, a_E, np.zeros(u_E.size, dtype=int)
+    dof_E = max(u_E.size - nvarys, 1)
+    dof_T = max(u_T.size - nvarys, 1)
+    dof_tot = max(u_E.size + u_T.size - nvarys, 1)
+    return (np.concatenate([u_E, u_T]),
+            np.concatenate([a_E * np.sqrt(dof_tot / dof_E), a_T * np.sqrt(dof_tot / dof_T)]),
+            np.concatenate([np.zeros(u_E.size, dtype=int), np.ones(u_T.size, dtype=int)]))
+
+
+def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
+                       deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment']) -> dict:
+    """參數的統計誤差（sandwich 共變異數），回傳 {'stat90', 'stderr', 'covariance'}
+
+    fun_u : x → 只除以 σ 的殘差 u（不乘任何權重）
+    a     : 最佳化器在每一點用的振幅權重（目標函數 = Σ a_i² u_i²）
+    group : 每一點屬於哪一組（橢偏 / T）；各組雜訊變異數 v_g = Σ_g u² / (N_g − M)
+
+    J = ∂u/∂x，W = diag(a²)，V = diag(v)：
+        H = Jᵀ W J，B = Jᵀ W V W J，Cov = H⁻¹ B H⁻¹
+    權重 a 若剛好是最佳權重（W ∝ V⁻¹，例如沒有 T 時），Cov 化簡成 MSE²·(JᵀJ)⁻¹，
+    和 WVASE FOM 相同；有 T 時 WVASE 的 √(dof_tot/dof_T) 係數讓 T 權重偏高，
+    FOM 用的 (JᵀWJ)⁻¹ 會低估實際散布，這裡依實際權重傳遞雜訊，不會低估。
+    stat90 = 1.65·√Cov_ii（與 FOM90 同一個信賴水準，可並排比較）。
+    """
+    x = np.asarray(x, dtype=float)
+    u0 = np.asarray(fun_u(x), dtype=float)
+    J, _ = numerical_jacobian(fun_u, x, u0, np.asarray(lo, float), np.asarray(hi, float),
+                              deriv_inc)
+    a = np.asarray(a, dtype=float)
+    group = np.asarray(group)
+    v = np.empty_like(u0)
+    for g in np.unique(group):
+        m = group == g
+        v[m] = np.sum(u0[m] ** 2) / max(int(m.sum()) - nvarys, 1)
+    w = a ** 2
+    H = J.T @ (w[:, None] * J)
+    B = J.T @ ((w * w * v)[:, None] * J)
+    try:
+        Hi = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        Hi = np.linalg.pinv(H)
+    cov = Hi @ B @ Hi
+    sd = np.sqrt(np.clip(np.diag(cov), 0, None))
+    return {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov}
+
+
 # =============================================================================
 # 主擬合類別
 # =============================================================================
@@ -916,6 +972,38 @@ class Fitter:
             mse2 += np.sum(r_T**2) / max(r_T.size - nvarys, 1)
         return float(np.sqrt(mse2))
 
+    def _stat_parts_raw(self, params):
+        """統計誤差用：(u_E, a_E, u_T, a_T)。u 只除以 σ（Δ 用 wrap），a 為最佳化器的振幅權重
+        （角度／波長權重；T 另含 T_weight），尚未乘 √(dof_tot/dof) 係數。"""
+        _, res = self._forward(params)
+        ew = np.broadcast_to(self._ew_factor, self.data.psi.shape)
+        u = [((res.psi - self.data.psi) / self._sigma_psi_eff).ravel(),
+             (_delta_residual(res.delta, self.data.delta, True) / self._sigma_del_eff).ravel()]
+        a = [ew.ravel(), ew.ravel()]
+        if self.use_depol and res.depol is not None:
+            ok = np.isfinite(self.data.depol).ravel()
+            u.append(self._depol_residual(res.depol).ravel()[ok])
+            a.append(ew.ravel()[ok])
+        u_T = a_T = None
+        if res.T is not None and self._T_has_ok:
+            sT = self._sigma_T_eff(self._T_ok)
+            u_T = (res.T[self._T_ok] - self._T_meas_ok) / sT
+            a_T = self._T_scale * sT
+        return np.concatenate(u), np.concatenate(a), u_T, a_T
+
+    def _statistical_errors(self, params_fit, names) -> dict:
+        """統計誤差（見 statistical_errors）；u 用 _stat_parts_raw，權重與最佳化器一致"""
+        nv = len(names)
+        _, a, group = _combine_stat_parts(*self._stat_parts_raw(params_fit), nv)
+
+        def u_of(p):
+            return _combine_stat_parts(*self._stat_parts_raw(p), nv)[0]
+        x = np.array([params_fit[n].value for n in names])
+        return statistical_errors(
+            self._params_fun(params_fit, names, u_of), x,
+            [params_fit[n].min for n in names], [params_fit[n].max for n in names],
+            a, group, nv, self.convergence['derivative_increment'])
+
     def _wvase_stat_residual(self, params):
         """Fit|Stats 與 profile_likelihood 用的殘差向量（與 _compute_wvase_mse 同一目標函數）"""
         _, res = self._forward(params)
@@ -1153,7 +1241,7 @@ class Fitter:
                                        final_calc.depol)
 
         # WVASE Fit|Stats：90% FOM、相關係數矩陣
-        fom90 = stderr = corr = None
+        fom90 = stderr = corr = stat90 = None
         if nvarys > 0 and self.target == 'both':
             lo = [params_fit[n].min for n in names]
             hi = [params_fit[n].max for n in names]
@@ -1164,6 +1252,7 @@ class Fitter:
             fom90 = dict(zip(names, stats['fom90']))
             stderr = dict(zip(names, stats['stderr']))
             corr = stats['correlation']
+            stat90 = dict(zip(names, self._statistical_errors(params_fit, names)['stat90']))
 
         params_stderr = {k: v.stderr for k, v in params_fit.items()}
         # 兩個引擎統一以 wvase_statistics 作為標準誤差來源，與 params_fom90 (= 1.65·stderr) 一致
@@ -1176,10 +1265,11 @@ class Fitter:
             print(f'  Message: {info["message"]}')
             print(f'  Function evals: {info["nfev"]}')
             print(f'  MSE (WVASE-comparable): {mse_start:.4e} → {mse_wvase:.4e}   MSE0: {mse0:.4e}')
-            print(f'\n  最佳化參數（± 90% confidence FOM）：')
+            print(f'\n  最佳化參數（± 90% FOM［WVASE］／統計誤差 90%）：')
             for pname in names:
                 f9 = f'± {fom90[pname]:.4g}' if fom90 else ''
-                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}')
+                s9 = f' ／ ± {stat90[pname]:.4g}' if stat90 else ''
+                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}')
 
         return FitResult(
             success=bool(info['success']),
@@ -1203,6 +1293,7 @@ class Fitter:
             mse0=mse0,
             mse_start=mse_start,
             params_fom90=fom90,
+            params_stat90=stat90,
             correlation=corr,
             corr_names=names if corr is not None else None,
             global_results=global_results,

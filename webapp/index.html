@@ -345,7 +345,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div id="epsEdit"></div>
  </div></div>
  <h3 style="margin:18px 0 8px;font-size:18px">擬合參數</h3>
- <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num">± 90%</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="4" class="note">尚未擬合</td></tr></tbody></table></div>
+ <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num" title="90% FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同，可直接對照）。有穿透 T 時常偏小，因為 T 的權重係數也算進了 C">± 90% FOM</th><th class="num" title="90% 統計誤差 = 1.65·σ：σ 由只除以量測 σ 的殘差，依擬合實際用的權重推算（sandwich 共變異數）。沒有 T 時和 FOM 幾乎相同；有 T 時比 FOM 準">± 90% 統計誤差</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="5" class="note">尚未擬合</td></tr></tbody></table></div>
  <div class="row" style="margin-top:8px"><button class="sm" id="copyRes" disabled>複製結果（文字）</button><button class="sm" id="copyCurve" disabled>複製擬合曲線（CSV）</button></div>
  <div class="panel" id="e12Box" style="margin-top:10px;padding:10px 12px">
   <div style="font-weight:600;margin-bottom:6px">匯出薄膜 ε₁、ε₂</div>
@@ -1062,10 +1062,11 @@ function showResult() {
    const v = r.params[n], b = (r.bounds || {})[n] || [], tol = (lo, hi) => 1e-6 * Math.max(1, Math.abs(v), isFinite(hi - lo) ? Math.abs(hi - lo) : 0);
    if (b[0] != null && isFinite(b[0]) && Math.abs(v - b[0]) <= tol(b[0], b[1])) return '⚠ 停在下限';
    if (b[1] != null && isFinite(b[1]) && Math.abs(v - b[1]) <= tol(b[0], b[1])) return '⚠ 停在上限';
-   const f = r.fom90[n]; if (f != null && Math.abs(f) > 10 * Math.max(Math.abs(v), 1e-9)) return '⚠ 幾乎無約束';
+   const big = (f) => f != null && Math.abs(f) > 10 * Math.max(Math.abs(v), 1e-9);
+   if (big(r.fom90[n]) || big((r.stat90 || {})[n])) return '⚠ 幾乎無約束';
    return '';
   };
-  $('ptab').tBodies[0].innerHTML = r.vary.map(n => { const w = warn(n); return `<tr${w ? ' class="pwarn"' : ''}><td>${esc(pname(n))}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(r.params[n])}</td><td class="num">${r.fom90[n]!=null?'± '+fmt(r.fom90[n]):'—'}</td><td class="num">${fmt(r.start[n])}</td></tr>`; }).join('') || '<tr><td colspan="4" class="note">沒有勾選要擬合的參數</td></tr>';
+  $('ptab').tBodies[0].innerHTML = r.vary.map(n => { const w = warn(n); return `<tr${w ? ' class="pwarn"' : ''}><td>${esc(pname(n))}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(r.params[n])}</td><td class="num">${r.fom90[n]!=null?'± '+fmt(r.fom90[n]):'—'}</td><td class="num">${(r.stat90||{})[n]!=null?'± '+fmt(r.stat90[n]):'—'}</td><td class="num">${fmt(r.start[n])}</td></tr>`; }).join('') || '<tr><td colspan="5" class="note">沒有勾選要擬合的參數</td></tr>';
   const cn = r.corr_names || [];
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
   const g = r.global_results || [];
@@ -1077,8 +1078,8 @@ function showResult() {
 }
 $('copyRes').onclick = async () => {
  const r = lastRes; if (!r) return;
- const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, ``, `參數\t值\t±90%`];
- r.vary.forEach(n => lines.push(`${pname(n)}\t${r.params[n]}\t${r.fom90[n] ?? ''}`));
+ const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差`];
+ r.vary.forEach(n => lines.push(`${pname(n)}\t${r.params[n]}\t${r.fom90[n] ?? ''}\t${(r.stat90 || {})[n] ?? ''}`));
  copyText(lines.join('\n'), '結果');
 };
 $('copyCurve').onclick = () => {
@@ -1292,8 +1293,8 @@ function csvCell(v) { const s = v == null ? '' : String(v); return /[",\n]/.test
 function reportCsv() {
  const r = lastRes, L = [];
  L.push('# ellipsofit 擬合報告', `# 時間,${new Date().toISOString()}`, `# 起始 MSE,${r.mse_start ?? ''}`, `# MSE,${r.mse}`, `# MSE0 (M=0),${r.mse0 ?? ''}`, `# 引擎,${r.engine || ''}`, `# 迭代,${r.n_iter ?? ''}`, '');
- L.push('參數,代號,值,±90%,Profile 90% 下限,Profile 90% 上限');
- r.vary.forEach(n => { const p = plRes[n]; L.push([pname(n), n, r.params[n], r.fom90[n], p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
+ L.push('參數,代號,值,±90% FOM（1.65·MSE·√C_ii）,±90% 統計誤差（1.65·σ，sandwich）,Profile 90% 下限,Profile 90% 上限');
+ r.vary.forEach(n => { const p = plRes[n]; L.push([pname(n), n, r.params[n], r.fom90[n], (r.stat90 || {})[n], p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
  const cn = r.corr_names || [];
  if (cn.length) { L.push('', '相關矩陣', ['', ...cn.map(pname)].map(csvCell).join(',')); r.correlation.forEach((row, i) => L.push([pname(cn[i]), ...row].map(csvCell).join(','))); }
  if (r.psi_fit) { L.push('', '擬合曲線'); const h = ['wavelength_nm']; r.angles.forEach(a => h.push(`psi_meas_${a}`, `psi_fit_${a}`, `delta_meas_${a}`, `delta_fit_${a}`)); if (r.T_fit) h.push('T_meas', 'T_fit'); L.push(h.join(','));
@@ -1310,7 +1311,7 @@ async function reportHtml() {
  const imgs = [];
  for (const [t, title] of [['psi', 'Ψ'], ['del', 'Δ'], ['res', '殘差'], ['T', 'T'], ['nk', 'n, k'], ['e12', 'ε₁, ε₂']]) { if (t === 'T' && !r.T_fit) continue; const src = await plotImage(t); if (src) imgs.push(`<h3>${title}</h3><img src="${src}" alt="${title}">`); }
  const layers = model.layers.map((L, i) => `<tr><td>${i === 0 ? '環境' : i === model.layers.length - 1 ? '基板' : '膜'}</td><td>${e(L.name || L.material || L.kind)}</td><td>${L.thk ? e(L.thk.v) + ' nm' : ''}</td></tr>`).join('');
- const params = r.vary.map(n => { const p = plRes[n]; return `<tr><td>${e(pname(n))}</td><td class="n">${e(fmt(r.params[n]))}</td><td class="n">${r.fom90[n] != null ? '± ' + e(fmt(r.fom90[n])) : '—'}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
+ const params = r.vary.map(n => { const p = plRes[n]; return `<tr><td>${e(pname(n))}</td><td class="n">${e(fmt(r.params[n]))}</td><td class="n">${r.fom90[n] != null ? '± ' + e(fmt(r.fom90[n])) : '—'}</td><td class="n">${(r.stat90 || {})[n] != null ? '± ' + e(fmt(r.stat90[n])) : '—'}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
  const cn = r.corr_names || [];
  const corr = cn.length ? `<table><tr><th></th>${cn.map(n => `<th>${e(pname(n))}</th>`).join('')}</tr>${r.correlation.map((row, i) => `<tr><th>${e(pname(cn[i]))}</th>${row.map((v, j) => `<td class="n"${i !== j && Math.abs(v || 0) > 0.9 ? ' style="background:#fcc"' : ''}>${v == null ? '—' : v.toFixed(3)}</td>`).join('')}</tr>`).join('')}</table>` : '<p>無</p>';
  return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>ellipsofit 擬合報告</title><style>body{font-family:system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#111}table{border-collapse:collapse;margin:8px 0;font-size:13px}td,th{border:1px solid #ccc;padding:3px 7px}.n{text-align:right;font-variant-numeric:tabular-nums}img{max-width:100%}h2{margin-top:28px}@media print{.hint{display:none}h2,h3{break-after:avoid}img{break-inside:avoid}}</style></head><body>
@@ -1318,7 +1319,8 @@ async function reportHtml() {
 <h1>ellipsofit 擬合報告</h1><p>${e(new Date().toLocaleString())}　資料：${e(uploaded.R ? uploaded.R.name : '')}${uploaded.T ? '、' + e(uploaded.T.name) : ''}</p>
 <p>${r.mse_start != null ? '起始 MSE ' + e(fmt(r.mse_start)) + '　' : ''}MSE <b>${e(fmt(r.mse))}</b>　MSE0（M=0）${e(fmt(r.mse0))}　引擎 ${e(r.engine)}　${e(r.n_iter)} 次迭代　入射角 ${e(r.angles.join('°, '))}°</p>
 <h2>模型</h2><table><tr><th></th><th>名稱</th><th>厚度</th></tr>${layers}</table>
-<h2>擬合參數</h2><table><tr><th>參數</th><th>值</th><th>±90%</th><th>Profile 90% 區間</th></tr>${params}</table>
+<h2>擬合參數</h2><table><tr><th>參數</th><th>值</th><th>±90% FOM</th><th>±90% 統計誤差</th><th>Profile 90% 區間</th></tr>${params}</table>
+<p style="font-size:12px;color:#555">FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同），有穿透 T 時常偏小。統計誤差 = 1.65·σ，σ 由只除以量測 σ 的殘差依擬合實際權重推算（sandwich 共變異數），有 T 時比 FOM 準。</p>
 <h2>相關係數矩陣</h2>${corr}<h2>圖</h2>${imgs.join('')}
 <h2>模型 JSON</h2><pre style="font-size:11px;white-space:pre-wrap">${e(JSON.stringify(model))}</pre></body></html>`;
 }

@@ -1353,6 +1353,7 @@ else:
             '± Uncertainty': fmt(se),
             'Rel %': f'{rel_unc:.2f}%' if rel_unc is not None else '—',
             '± 90% (WVASE)': fmt((result.params_fom90 or {}).get(pname)),
+            '± 90% 統計誤差': fmt((result.params_stat90 or {}).get(pname)),
             'Bound Lo': fmt(lo) if np.isfinite(lo) else '−∞',
             'Bound Hi': fmt(hi) if np.isfinite(hi) else '+∞',
             'Fit?': '✓' if vary else 'fixed',
