@@ -166,3 +166,46 @@ def test_genosc_fit_params_reach_model():
     data = EllipsometryData(wavelength=wl, angles=[70.0], psi=r.psi, delta=r.delta)
     res = Fitter(cfg(2.0), data).fit(verbose=False)
     assert res.params['L1__oscillators_0__amp'] == pytest.approx(5.0, abs=1e-3)
+
+
+def test_ir_pole_zero_position():
+    """WVASE 0 eV IR pole：position=0 時貢獻 -A/E²（不再回傳 0）"""
+    from ellipsometry.core.dispersion import GenOsc, Pole
+    from ellipsometry.core.units import HC_eVnm
+
+    wl = np.linspace(300.0, 2000.0, 50)
+    E = HC_eVnm / wl
+    ir = Pole(position=0.0, magnitude=0.75)
+    np.testing.assert_allclose(ir.eps1_contrib(E), -0.75 / (E ** 2), rtol=1e-12)
+    np.testing.assert_allclose(Pole(position=0.0, magnitude=0.0).eps1_contrib(E), 0.0)
+
+    m = GenOsc(e1_offset=2.5, ir_pole=ir)
+    eps = m.epsilon(wl)
+    np.testing.assert_allclose(eps.real, 2.5 - 0.75 / (E ** 2), rtol=1e-12)
+    np.testing.assert_allclose(eps.imag, 0.0, atol=1e-15)
+
+
+def test_wvase_mat_ir_pole_zero_position(tmp_path):
+    """WVASE .mat 檔含 ir_pos = 0、ir_mag != 0 時不再被跳過"""
+    from ellipsometry.core.dispersion import Pole
+    from ellipsometry.core.units import HC_eVnm
+    from ellipsometry.core.wvase_mat import read_wvase_mat
+
+    mat = tmp_path / 'ir_zero_pole.mat'
+    mat.write_text(
+        'Test IR zero pole\n'
+        'GENOSC\n'
+        '0 0 0 0 0 0 0 0 0 0 0 0 0 0\n'
+        '11.0 121.0 0.0 0.5 1.5 0.0\n'
+        '0.5 5.0 0.01\n',
+        encoding='utf-8',
+    )
+    m = read_wvase_mat(mat)
+    assert m.ir_pole == Pole(position=0.0, magnitude=0.5)
+    assert m.uv_pole == Pole(position=11.0, magnitude=1.0)
+    wl = np.array([400.0, 800.0, 1600.0])
+    E = HC_eVnm / wl
+    expect = 1.5 + 121.0 / (11.0 ** 2 - E ** 2) - 0.5 / (E ** 2)
+    eps = m.epsilon(wl)
+    np.testing.assert_allclose(eps.real, expect, rtol=1e-12)
+    np.testing.assert_allclose(eps.imag, 0.0, atol=1e-15)

@@ -128,8 +128,37 @@ class TransmissionData:
         )
 
     def __repr__(self):
+        rng = (f'[{self.wavelength.min():.0f}, {self.wavelength.max():.0f}] nm'
+               if len(self.wavelength) else 'empty')
         return (f'TransmissionData({len(self.wavelength)} λ, AOI={self.angle}°, '
-                f'range=[{self.wavelength.min():.0f}, {self.wavelength.max():.0f}] nm)')
+                f'range={rng})')
+
+
+def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> TransmissionData:
+    """把穿透資料對齊到反射波長網格；超出 T 實測波長範圍的點設為 NaN（不外插）。"""
+    wl = np.asarray(wavelength, dtype=float)
+    tw = np.asarray(T.wavelength, dtype=float)
+    tv = np.asarray(T.T, dtype=float)
+    ts = np.asarray(T.sigma_T, dtype=float) if T.sigma_T is not None else None
+    if tw.size == wl.size and np.allclose(tw, wl):
+        return T
+    if tw.size == 0:
+        nan = np.full(wl.shape, np.nan, dtype=float)
+        return TransmissionData(
+            wavelength=wl, T=nan,
+            sigma_T=(np.full(wl.shape, np.nan, dtype=float) if ts is not None else None),
+            angle=T.angle, source=T.source,
+        )
+    if tw.size > 1 and np.any(np.diff(tw) < 0):
+        order = np.argsort(tw)
+        tw, tv = tw[order], tv[order]
+        if ts is not None:
+            ts = ts[order]
+    T_al = np.interp(wl, tw, tv, left=np.nan, right=np.nan)
+    sig_al = np.interp(wl, tw, ts, left=np.nan, right=np.nan) if ts is not None else None
+    return TransmissionData(
+        wavelength=wl, T=T_al, sigma_T=sig_al, angle=T.angle, source=T.source,
+    )
 
 
 # =============================================================================

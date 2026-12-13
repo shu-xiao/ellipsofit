@@ -326,7 +326,11 @@ function epsilonOf(spec, wl) {
     for (const key of ['uv', 'ir']) {
       const P = poles[key]; if (!P) continue;
       const pos = +P.position, mag = +P.magnitude;
-      E.forEach((e, i) => { eps[i] = add(eps[i], C(mag * pos * pos / (pos * pos - e * e), 0)); });
+      if (!mag) continue;
+      E.forEach((e, i) => {
+        const d = pos === 0 ? -mag / (e * e) : mag * pos * pos / (pos * pos - e * e);
+        eps[i] = add(eps[i], C(d, 0));
+      });
     }
     for (const o of oscs) {
       if (o.active === false) continue;
@@ -737,11 +741,19 @@ function prepare(R, Tdat, job) {
   let T = null, sigT = null;
   if (Tdat && job.use_T) {
     let tw = Tdat.wavelength, tv = Tdat.T, ts = Tdat.sigma_T || null;
-    if (rng) { const k = tw.map((_, i) => i).filter((i) => tw[i] >= rng[0] && tw[i] <= rng[1]); tw = k.map((i) => tw[i]); tv = k.map((i) => tv[i]); if (ts) ts = k.map((i) => ts[i]); }
+    if (tw.length > 1 && tw.some((w, i) => i > 0 && w < tw[i - 1])) {
+      const ord = argsort(tw);
+      tw = ord.map((i) => tw[i]); tv = ord.map((i) => tv[i]); if (ts) ts = ord.map((i) => ts[i]);
+    }
     const same = tw.length === d.wavelength.length && tw.every((w, i) => Math.abs(w - d.wavelength[i]) <= 1e-8 + 1e-5 * Math.abs(d.wavelength[i]));
-    // 波長不同時 Python 內插 T 但不帶 σ（webapi._prepare_pair），這裡一樣
-    T = same ? tv : d.wavelength.map((w) => interp(w, tw, tv));
-    sigT = same ? ts : null;
+    if (same) {
+      T = tv; sigT = ts;
+    } else {
+      // 超出 T 實測波長範圍的點設為 null（不外插），與 Python align_transmission 一致；sigma_T 一併內插
+      const inRng = (w) => tw.length > 0 && w >= tw[0] && w <= tw[tw.length - 1];
+      T = d.wavelength.map((w) => inRng(w) ? interp(w, tw, tv) : null);
+      sigT = ts ? d.wavelength.map((w) => inRng(w) ? interp(w, tw, ts) : null) : null;
+    }
   }
   return {d, T, sigT};
 }
@@ -773,11 +785,16 @@ function simulate(job, R, Tdat) {
   }));
   let mse2 = s2 / Math.max(nE - M, 1);
   if (T && res.T) {
-    // fitter._sigma_T_eff：資料有逐點 σ（全為有限正值）就用它，否則用 weighting.sigma_T
-    const perPoint = sigT && sigT.length === T.length && sigT.every((x) => isFinite(x) && x > 0);
-    const sT = (i) => perPoint ? sigT[i] : (w.sigma_T ?? 1), wT = (w.T_weight_percent ?? 100) / 100;
-    const t2 = T.reduce((a, t, i) => a + ((res.T[i] - t) / sT(i) * wT) ** 2, 0);
-    mse2 += t2 / Math.max(T.length - M, 1);
+    const validIdx = [];
+    for (let i = 0; i < T.length; i++) if (T[i] != null && isFinite(T[i])) validIdx.push(i);
+    if (validIdx.length > 0) {
+      // fitter._sigma_T_eff：有效 T 點的逐點 σ 全為有限正值就用它，否則用 weighting.sigma_T
+      const perPoint = sigT && sigT.length === T.length && validIdx.every((i) => sigT[i] != null && isFinite(sigT[i]) && sigT[i] > 0);
+      const sT = (i) => perPoint ? sigT[i] : (w.sigma_T ?? 1), wT = (w.T_weight_percent ?? 100) / 100;
+      let t2 = 0;
+      for (const i of validIdx) t2 += ((res.T[i] - T[i]) / sT(i) * wT) ** 2;
+      mse2 += t2 / Math.max(validIdx.length - M, 1);
+    }
   }
   const fin = (x) => (x == null || !isFinite(x)) ? null : x;
   return {

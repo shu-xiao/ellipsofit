@@ -529,13 +529,19 @@ class Gaussian(DispersionModel):
 class Pole:
     """UV / IR pole — 只對 ε1 有貢獻（無吸收）
 
-    ε1_pole(E) = Mag·E_pole² / (E_pole² - E²)
+    - position > 0：ε1_pole(E) = Mag·E_pole² / (E_pole² − E²)
+    - position == 0（WVASE 0 eV IR pole，A/(En²−E²) 在 En=0）：ε1_pole(E) = −Mag / E²
     """
     position: float       # eV
     magnitude: float
 
     def eps1_contrib(self, E_eV: np.ndarray) -> np.ndarray:
-        return self.magnitude * self.position**2 / (self.position**2 - E_eV**2)
+        E = np.asarray(E_eV, dtype=float)
+        if self.magnitude == 0:
+            return np.zeros_like(E)
+        if self.position == 0:
+            return -self.magnitude / (E ** 2)
+        return self.magnitude * self.position**2 / (self.position**2 - E**2)
 
 
 @dataclass
