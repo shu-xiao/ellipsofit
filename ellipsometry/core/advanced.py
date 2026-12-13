@@ -16,8 +16,9 @@ import numpy as np
 from .fitter import Fitter
 from .io import EllipsometryData, TransmissionData
 from .oscillators import kk_eps1_uniform
+from .units import HC_eVnm
 
-HC = 1239.84198
+HC = HC_eVnm
 DCHI2_90 = 2.706  # χ²(1 自由度) 的 90% 分位數
 
 
@@ -216,10 +217,12 @@ def pbp_with_kk(config: dict, data: EllipsometryData, layer: int, progress=None)
 def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | None, layer: int,
                    lo: float, hi: float, n: int = 25, log: bool = False, max_iter: int = 20,
                    progress=None, refine: int = 3, refine_iter: int | None = None,
-                   refine_from: str = 'minima') -> dict:
+                   refine_from: str = 'minima', continuation: bool = True) -> dict:
     """厚度固定在 lo..hi 的每個值，其他參數重新擬合；回傳 MSE(d) 與所有局部極小
 
-    每點從前一點的結果接著擬合（continuation），比每點都從同一起點穩定。
+    continuation=True（預設，適合線性細掃描）：每點從前一點的結果接著擬合。
+    continuation=False（適合對數粗掃描）：每點從原始初始參數出發，避免極薄格點（如 1 nm）
+    為了補償厚度把 Drude/Lorentz 振幅拉爆後污染後面的正常厚度格點。
 
     refine：前幾個候選再把厚度放開擬一次（refine_iter 次迭代，預設 = max_iter），
     best 取細修後 MSE 最低的。refine_from='minima' 的候選是 MSE(d) 的局部極小；
@@ -240,7 +243,8 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
         if progress:
             progress(f'厚度掃描：{i + 1}/{len(grid)}（{d:.1f} nm）')
         r = f.uniqueness_fit(name, [d], max_iter=max_iter, base_params=base)[0]
-        base = r['params']
+        if continuation:
+            base = r['params']
         mse.append(r['mse'])
         params.append(r['params'])
     mse = np.array(mse)

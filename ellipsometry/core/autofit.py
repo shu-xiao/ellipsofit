@@ -34,8 +34,9 @@ from .fitter import (Fitter, _delta_residual, _sincos_magnitude,
 from .io import EllipsometryData, TransmissionData
 from .tmm_vec import (_beam_weight_sum, _iface, coh_rt_vec, forward_cos,
                       stokes_to_ellips)
+from .units import HC_eVnm
 
-HC = 1239.84193
+HC = HC_eVnm
 
 
 # ---------------------------------------------------------------------------
@@ -689,9 +690,12 @@ def _residual_lorentz(E, eps_pbp, e1, oscs):
     j = int(np.argmax(diff))
     top = float(diff[j])
     dE = float(np.mean(np.diff(Es))) if Es.size > 1 else 0.1
-    try:
-        w = float(peak_widths(diff, [j], rel_height=0.5)[0][0]) * dE
-    except Exception:
+    if 0 < j < diff.size - 1 and diff[j] > diff[j - 1] and diff[j] > diff[j + 1]:
+        try:
+            w = float(peak_widths(diff, [j], rel_height=0.5)[0][0]) * dE
+        except Exception:
+            w = 1.0
+    else:
         w = 1.0
     if j >= int(0.95 * (Es.size - 1)):
         # 殘差一路升到高能端：吸收峰在量測範圍外
@@ -1109,9 +1113,13 @@ def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict],
         red.append('參數停在邊界：' + '、'.join(c['at_bounds']))
     mc = c['max_corr']
     if mc > 0.995:
-        red.append(f'參數相關 {mc:.3f}，這組數據分不開它們')
+        # 超薄金屬等樣品的厚度與 ε 本來就高度相關，標黃燈提醒而非紅燈排到最後
+        yellow.append(f'參數相關極高（{mc:.3f}），這組數據可能分不開它們')
     elif mc > 0.98:
         yellow.append(f'參數相關偏高（{mc:.3f}）')
+    mse = c.get('mse')
+    if mse is not None and np.isfinite(mse) and float(mse) > 5.0:
+        yellow.append(f'擬合殘差偏大（MSE = {float(mse):.3g}），可能停在局部極小或模型不夠完整')
     if thickness_guess and c['thickness'] is not None:
         ratio = c['thickness'] / thickness_guess
         if ratio > 3 or ratio < 1 / 3:
@@ -1231,18 +1239,9 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     start_table = [(th, mse) for mse, th, _ in trials]
 
     # ---- 2. 完整擬合 ----
-    # 起點掃描只用抽樣波長，排名可能和全數據不同 → 前 2 名都用全部數據完整擬合，取 AIC 較低者
-    def full_from(r0):
-        thk, rep = _quick_read_back(r0, idx, rep0)
-        if not direct:
-            say(f'{name}：固定厚度擬合色散')
-            r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30)
-            _, rep = _quick_read_back(r1, idx, rep)
-        say(f'{name}：整個模型（厚度 + 全部振盪器）直接一起擬合')
-        rbest = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, True, thk_bounds), data, T, 60)
-        thk_b, rep_b = _quick_read_back(rbest, idx, rep)
-
-        # 振幅被壓到 0 的振盪器拿掉再擬一次（模型比數據需要的多，留著只會讓相關 = 1）
+    # 起點掃描只用抽樣波長與 10 次迭代，排名可能和全數據不同：
+    # 挑前 3 個起點（含不同厚度分支）用全部數據完整擬合，並視需要加「先固定厚度擬色散再放開」起點避免卡局部極小。
+    def _prune_dead(rbest, thk_b, rep_b):
         for _ in range(len(rep_b['oscs'])):
             dead = [j for j, o in enumerate(rep_b['oscs'])
                     if o['type'] != 'drude' and o.get('amp', 1.0) <= QUICK_BOUNDS['amp'][0] + 1e-5 * (QUICK_BOUNDS['amp'][1] - QUICK_BOUNDS['amp'][0])]
@@ -1260,8 +1259,40 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
             thk_b, rep_b = _quick_read_back(rp, idx, rep_p)
         return rbest, thk_b, rep_b
 
+    def full_from(r0, fix_first: bool = False):
+        thk, rep = _quick_read_back(r0, idx, rep0)
+        if fix_first or not direct:
+            say(f'{name}：固定厚度擬合色散')
+            r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30)
+            _, rep = _quick_read_back(r1, idx, rep)
+        say(f'{name}：整個模型（厚度 + 全部振盪器）直接一起擬合')
+        rbest = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, True, thk_bounds), data, T, 60)
+        thk_b, rep_b = _quick_read_back(rbest, idx, rep)
+        return _prune_dead(rbest, thk_b, rep_b)
+
+    def full_from_thk(th_init: float):
+        """從原始起始色散 + 指定厚度出發：先固定厚度擬色散，再全部放開（避開同時動厚度掉進局部極小）"""
+        say(f'{name}：厚度固定 {th_init:g} nm 先擬色散')
+        r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th_init, False, thk_bounds), data, T, 30)
+        _, rep1 = _quick_read_back(r1, idx, rep0)
+        say(f'{name}：厚度 {th_init:g} nm 起點全部參數放開精修')
+        r2 = _fit(_with_film(base_cfg, idx, quick_spec(rep1), th_init, True, thk_bounds), data, T, 60)
+        thk_b, rep_b = _quick_read_back(r2, idx, rep1)
+        return _prune_dead(r2, thk_b, rep_b)
+
+    # 挑前 3 個起點用全部數據完整擬合；若有不同厚度的後續起點優先補進第 3 席
+    picked = list(trials[:2])
+    for cand_t in trials[2:]:
+        if len(picked) >= 3:
+            break
+        t_cur = cand_t[2].params.get(f'L{idx}__thickness', cand_t[1])
+        if all(abs(t_cur - p[2].params.get(f'L{idx}__thickness', p[1])) > 0.2 * max(t_cur, 1.0) for p in picked):
+            picked.append(cand_t)
+    if len(picked) < 3 and len(trials) >= 3:
+        picked.append(trials[2])
+
     best_path = None
-    for rank, (_, th0, r0) in enumerate(trials[:2]):
+    for rank, (_, th0, r0) in enumerate(picked):
         try:
             path = full_from(r0)
         except Exception:
@@ -1270,6 +1301,27 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
             continue
         if best_path is None or _aic(path[0]) < _aic(best_path[0]):
             best_path = path
+
+    # 若直接聯擬殘差仍偏高（或猜了厚度），額外跑「先固定厚度擬色散再放開」起點，避免卡在局部極小
+    if best_path is None or best_path[0].mse > 2.5:
+        extra_thks = []
+        if thickness_guess:
+            extra_thks.append(float(thickness_guess))
+        for _, th0, _ in picked[:2]:
+            if all(abs(th0 - e) > 0.2 * max(th0, 1.0) for e in extra_thks):
+                extra_thks.append(float(th0))
+        if not thickness_guess and material == 'metal':
+            # 沒猜厚度時補一個典型中薄金屬膜起點（20 nm），防粗掃全偏到厚膜谷底
+            if all(abs(20.0 - e) > 4.0 for e in extra_thks):
+                extra_thks.append(20.0)
+        for th_init in extra_thks[:3]:
+            try:
+                path = full_from_thk(th_init)
+            except Exception:
+                continue
+            if best_path is None or _aic(path[0]) < _aic(best_path[0]):
+                best_path = path
+
     rbest, thk_b, rep_b = best_path
 
     # 第二好的起點若收斂到不同厚度且 MSE 接近 → 多重解警告
@@ -1340,12 +1392,18 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
             except Exception as ex:
                 say(f'{name}：變體「{label}」失敗 {ex}')
 
-    # AIC 排序；紅燈排後面
-    order = {'green': 0, 'yellow': 1, 'red': 2}
+    # 排序：不物理的負 ε2 排最後；MSE 明顯較差（> 1.5× 最佳）不可因燈號排到前面；
+    # MSE 相近時非紅燈優先於紅燈，最後依 AIC 排序。
     a0 = min(c['aic'] for c in cands)
+    best_mse = min(c['mse'] for c in cands)
     for c in cands:
         c['dAIC'] = c['aic'] - a0
-    cands.sort(key=lambda c: (order[c['light']] == 2, c['aic']))
+    cands.sort(key=lambda c: (
+        c['min_e2'] < -1e-3,
+        c['mse'] > 1.5 * max(best_mse, 1e-12),
+        c['light'] == 'red',
+        c['aic'],
+    ))
     best = cands[0]
     if best['light'] != 'green':
         best['advice'] = _advice(material, thin, T is not None)

@@ -187,7 +187,7 @@ def build_lmfit_parameters(config: dict) -> tuple[lmfit.Parameters, dict]:
             t = float(layer['thickness'])
             bounds = layer.get('thickness_bounds', [None, None])
             params.add(tname, value=t,
-                       min=bounds[0] if bounds[0] is not None else -np.inf,
+                       min=bounds[0] if bounds[0] is not None else 0.0,
                        max=bounds[1] if bounds[1] is not None else np.inf,
                        vary=True)
             mapping[tname] = (li, None)   # None = thickness
@@ -584,7 +584,7 @@ class Fitter:
         w = fit_cfg.get('weighting', {})
         self.sigma_psi   = w.get('sigma_psi', 1.0)
         self.sigma_delta = w.get('sigma_delta', 1.0)
-        self.sigma_T     = w.get('sigma_T', 1.0)
+        self.sigma_T     = w.get('sigma_T', 0.005)
         self.angle_weights = w.get('angle_weights', {})
         self.wl_weights = w.get('wavelength_weights', [])
 
@@ -1166,7 +1166,8 @@ class Fitter:
             corr = stats['correlation']
 
         params_stderr = {k: v.stderr for k, v in params_fit.items()}
-        if self.engine == 'wvase' and stderr is not None:
+        # 兩個引擎統一以 wvase_statistics 作為標準誤差來源，與 params_fom90 (= 1.65·stderr) 一致
+        if stderr is not None:
             params_stderr.update(stderr)
 
         if verbose:

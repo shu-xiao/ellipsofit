@@ -55,6 +55,7 @@ def backend_main(conn):
     except Exception as e:  # noqa: BLE001
         send({'type': 'fatal', 'error': f'{type(e).__name__}: {e}'})
         return
+    upload_seq = 0
     try:
         while True:
             try:
@@ -65,8 +66,11 @@ def backend_main(conn):
             try:
                 progress = lambda s, mid=mid: send({'type': 'progress', 'id': mid, 'data': json.loads(s)})
                 if cmd == 'upload':
+                    upload_seq += 1
+                    sub = os.path.join(upload_dir, f'u{upload_seq}')
+                    os.makedirs(sub, exist_ok=True)
                     name = re.sub(r'[^\w.\-]', '_', str(args['name']))[:120] or 'file'
-                    path = os.path.join(upload_dir, name)
+                    path = os.path.join(sub, name)
                     with open(path, 'wb') as f:
                         f.write(base64.b64decode(args['b64']))
                     send({'type': 'result', 'id': mid, 'data': path})

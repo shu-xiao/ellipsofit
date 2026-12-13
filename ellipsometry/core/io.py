@@ -116,6 +116,7 @@ class TransmissionData:
     sigma_T: Optional[np.ndarray] = None
     angle: float = 0.0
     source: str = ''
+    unit: str = 'fraction'          # 'fraction' (0–1) 或 'percent' (原檔為 0–100%，已除以 100)
 
     def crop_wavelength(self, w_min: float, w_max: float) -> 'TransmissionData':
         mask = (self.wavelength >= w_min) & (self.wavelength <= w_max)
@@ -125,6 +126,7 @@ class TransmissionData:
             sigma_T=self.sigma_T[mask] if self.sigma_T is not None else None,
             angle=self.angle,
             source=self.source,
+            unit=self.unit,
         )
 
     def __repr__(self):
@@ -200,52 +202,94 @@ def read_reflection(path: str | Path, format: str = 'auto') -> EllipsometryData:
     raise ValueError(f'不支援的格式: {format}')
 
 
-def read_transmission(path: str | Path) -> TransmissionData:
+_T_PERCENT_HEADER_RE = re.compile(
+    r'(%T\b|T\s*%|T\s*\(\s*%\s*\)|\(\s*%\s*T?\s*\)|\bpercent\b|百分比)',
+    re.IGNORECASE,
+)
+
+
+def _header_mentions_percent(lines: list[str]) -> bool:
+    """檢查資料前標頭是否明確標示穿透率單位為 %（忽略行首 % / # 註解前綴）"""
+    for raw in lines[:20]:
+        s = raw.strip()
+        if not s:
+            continue
+        # 去掉行首註解符號再看是不是數值行
+        if not s.startswith(('%', '#')):
+            toks = s.split('%')[0].strip().replace(',', ' ').split()
+            if len(toks) >= 2:
+                try:
+                    float(toks[0]); float(toks[1])
+                    break
+                except ValueError:
+                    pass
+        body = re.sub(r'^[%#]+\s*', '', s)
+        if _T_PERCENT_HEADER_RE.search(body):
+            return True
+    return False
+
+
+def read_transmission(path: str | Path, unit: str = 'auto') -> TransmissionData:
     """讀穿透資料
 
     支援兩種格式：
         簡易：兩欄 nm,T（或三欄含 σ）
         WVASE 真實：開頭 't' + RTmethod[...]，欄位
             <pT>  <nm>  <AOI>  <T>  <σ_T>
+
+    unit : 'auto' | 'fraction' | 'percent'
+        - WVASE 真實 pT 檔依手冊（Vol4 p.13）為 0–1 絕對穿透率，auto 時一律視為 fraction（不除以 100）。
+        - 簡易兩欄檔在 auto 時若標頭明示 %（例如 %T、T(%)、(%)）或最大值 > 1.5 則視為 percent（除以 100）。
     """
+    if unit not in ('auto', 'fraction', 'percent'):
+        raise ValueError(f'不支援的穿透率單位設定：{unit!r}（可用 auto / fraction / percent）')
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f'找不到檔案：{path}')
 
     # 偵測是否為 WVASE 真實格式
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
-        head = ''.join([next(f, '') for _ in range(5)])
+        head_lines = [next(f, '') for _ in range(20)]
+    head = ''.join(head_lines[:5])
 
     if re.search(r'RTmethod\[', head):
-        return _read_transmission_wvase_real(path)
+        return _read_transmission_wvase_real(path, unit=unit)
 
-    # 簡易格式：直接 pandas
+    # 簡易格式：直接 pandas / numpy
     df = _fast_load(path)
     if df.shape[1] < 2:
         raise ValueError(f'穿透檔需至少 2 欄 (nm, T)，實際 {df.shape[1]} 欄')
 
-    wavelength = df.iloc[:, 0].to_numpy()
-    T = df.iloc[:, 1].to_numpy()
-    sigma_T = df.iloc[:, 2].to_numpy() if df.shape[1] >= 3 else None
+    wavelength = df.iloc[:, 0].to_numpy(dtype=float)
+    T = df.iloc[:, 1].to_numpy(dtype=float)
+    sigma_T = df.iloc[:, 2].to_numpy(dtype=float) if df.shape[1] >= 3 else None
 
-    if T.max() > 1.5:
+    if unit == 'auto':
+        is_pct = _header_mentions_percent(head_lines) or (T.size > 0 and float(np.nanmax(T)) > 1.5)
+        resolved = 'percent' if is_pct else 'fraction'
+    else:
+        resolved = unit
+
+    if resolved == 'percent':
         T = T / 100.0
         if sigma_T is not None:
             sigma_T = sigma_T / 100.0
 
     return TransmissionData(
         wavelength=wavelength, T=T, sigma_T=sigma_T,
-        angle=0.0, source=str(path),
+        angle=0.0, source=str(path), unit=resolved,
     )
 
 
-def _read_transmission_wvase_real(path: Path) -> TransmissionData:
+def _read_transmission_wvase_real(path: Path, unit: str = 'auto') -> TransmissionData:
     """WVASE 真實 T 檔：
         t
         RTmethod[...]
         Original[...]
         nm
         pT  <nm>  <AOI>  <T>  <σ_T>
+
+    依 WVASE 手冊 Vol4 p.13，WVASE 穿透資料一律為 0–1 絕對分數，auto 不自動除以 100。
     """
     rows = []
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -257,7 +301,7 @@ def _read_transmission_wvase_real(path: Path) -> TransmissionData:
             try:
                 vals = list(map(float, parts))
             except ValueError:
-                if len(parts) >= 5 and parts[0] in ('pT', 'sT', 'T'):
+                if len(parts) >= 5 and parts[0] in ('pT', 'sT', 'uT', 'T'):
                     try:
                         vals = list(map(float, parts[1:]))
                     except ValueError:
@@ -286,14 +330,16 @@ def _read_transmission_wvase_real(path: Path) -> TransmissionData:
     if sigma_T is not None:
         sigma_T = sigma_T[s]
 
-    if T.max() > 1.5:
-        T /= 100.0
+    # WVASE pT/sT/uT 預設固定為 0–1 分數；只有明確指定 unit='percent' 才除以 100
+    resolved = 'fraction' if unit == 'auto' else unit
+    if resolved == 'percent':
+        T = T / 100.0
         if sigma_T is not None:
-            sigma_T /= 100.0
+            sigma_T = sigma_T / 100.0
 
     return TransmissionData(
         wavelength=wavelength, T=T, sigma_T=sigma_T,
-        angle=0.0, source=str(path),
+        angle=0.0, source=str(path), unit=resolved,
     )
 
 
@@ -486,7 +532,9 @@ def _read_wvase_long(path: Path) -> EllipsometryData:
 # WVASE .dat 的單位行（第 4 行，通常是 nm；也可能是 eV、Å、µm、cm⁻¹）
 # =============================================================================
 
-_HC_UNIT = 1239.841984
+from .units import HC_eVnm
+
+_HC_UNIT = HC_eVnm
 _UNIT_TO_NM = {
     'nm': lambda x: x,
     'a': lambda x: x / 10.0, 'å': lambda x: x / 10.0, 'angstrom': lambda x: x / 10.0,
