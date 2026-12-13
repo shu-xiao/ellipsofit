@@ -418,8 +418,8 @@ class _NumpyTable:
         def __init__(self, a):
             self._a = a
 
-        def to_numpy(self):
-            return self._a
+        def to_numpy(self, dtype=None):
+            return np.asarray(self._a, dtype=dtype) if dtype is not None else self._a
 
     class _ILoc:
         def __init__(self, t):

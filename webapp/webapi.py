@@ -222,7 +222,7 @@ def _auto_thickness(cfg, d, T, say=None):
         # 所以取 MSE 最低的 3 個格點，厚度放開各細修 30 次，用細修後的 MSE 挑起點
         out = thickness_scan(scan_model, d, T, i, 1.0, scan_hi, n=15, log=True, max_iter=8,
                              progress=say, refine=3, refine_iter=30, refine_from='grid',
-                             continuation=False)
+                             continuation='smart')
         L['thickness'] = out['best']
         L['fit_thickness'] = True
         # 掃描在最佳厚度時已把這層的其他參數（ε1 offset、振盪器…）擬過一輪，一起當起點

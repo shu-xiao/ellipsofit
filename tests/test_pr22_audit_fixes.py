@@ -127,6 +127,27 @@ def test_auto_thickness_caps_drude_metal_scan_and_recovers_20nm():
     assert auto[0][1] == pytest.approx(20.0, abs=1.5)
 
 
+def test_auto_thickness_demo_after_oscillator_drag_still_recovers_40nm():
+    """S4.7 回歸：範例模型拖曳振盪器後厚度設 0（自動）仍須回到 40 ± 2 nm"""
+    import webapi
+    from test_fit_regression import DATA, demo_job
+
+    webapi.load_reflection(str(Path(DATA) / 'demo_R.dat'))
+    webapi.load_transmission(str(Path(DATA) / 'demo_T.dat'))
+    cfg = copy.deepcopy(demo_job('wvase', thk=0))
+    # 模擬 S4.4 拖曳第一個 Lorentz 遠離原值
+    cfg['model']['layers'][1]['material']['oscillators'][1]['en'] = 3.2
+    cfg['model']['layers'][1]['material']['oscillators'][1]['amp'] = 8.0
+    cfg['model']['layers'][1]['material']['params']['oscillators'][1]['en'] = 3.2
+    cfg['model']['layers'][1]['material']['params']['oscillators'][1]['amp'] = 8.0
+    d, T = webapi._prepare(cfg)
+    auto = webapi._auto_thickness(copy.deepcopy(cfg), d, T)
+    assert auto[0][1] == pytest.approx(40.0, abs=2.0)
+    r = json.loads(webapi.fit(json.dumps(cfg)))
+    assert r['params']['L1__thickness'] == pytest.approx(40.0, abs=2.0)
+    assert r['mse'] < 2.0
+
+
 # ---- #4: 穿透率單位判斷（WVASE pT 固定分數 + 簡易 %T 標頭與手動切換） ----
 
 def test_transmission_unit_wvase_pt_fraction_and_simple_percent(tmp_path):
@@ -169,6 +190,18 @@ def test_transmission_unit_wvase_pt_fraction_and_simple_percent(tmp_path):
     assert t_force.unit == 'percent' and t_force.T[0] == pytest.approx(0.008)
     out = json.loads(webapi.load_transmission(str(plain_low), 'percent'))
     assert out['unit'] == 'percent' and out['T'][0] == pytest.approx(0.008)
+
+
+def test_read_transmission_without_pandas_pyodide_path(tmp_path, monkeypatch):
+    """模擬 Pyodide（無 pandas，走 _NumpyTable）讀取 demo_T.dat 與簡易 %T 檔不會 TypeError"""
+    monkeypatch.setattr(ef_io, 'pd', None)
+    t_demo = ef_io.read_transmission(WEB / 'demo_T.dat')
+    assert t_demo.unit == 'fraction' and len(t_demo.wavelength) > 50
+    pct_hdr = tmp_path / 'low_pct.txt'
+    pct_hdr.write_text('nm\tT(%)\n300\t0.80\n600\t0.40\n', encoding='utf-8')
+    t_pct = ef_io.read_transmission(pct_hdr)
+    assert t_pct.unit == 'percent'
+    np.testing.assert_allclose(t_pct.T, [0.008, 0.004])
 
 
 # ---- #5: 上傳檔名含非 ASCII（Ψ/Δ、中文）不互相覆蓋 ----

@@ -217,12 +217,15 @@ def pbp_with_kk(config: dict, data: EllipsometryData, layer: int, progress=None)
 def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | None, layer: int,
                    lo: float, hi: float, n: int = 25, log: bool = False, max_iter: int = 20,
                    progress=None, refine: int = 3, refine_iter: int | None = None,
-                   refine_from: str = 'minima', continuation: bool = True) -> dict:
+                   refine_from: str = 'minima', continuation: bool | str = True) -> dict:
     """厚度固定在 lo..hi 的每個值，其他參數重新擬合；回傳 MSE(d) 與所有局部極小
 
-    continuation=True（預設，適合線性細掃描）：每點從前一點的結果接著擬合。
-    continuation=False（適合對數粗掃描）：每點從原始初始參數出發，避免極薄格點（如 1 nm）
-    為了補償厚度把 Drude/Lorentz 振幅拉爆後污染後面的正常厚度格點。
+    continuation：
+      - True（預設，適合線性細掃描）：每點從前一點的結果接著擬合。
+      - False：每點從原始初始參數出發。
+      - 'smart'（適合對數粗掃描）：在該厚度比較前一點參數與原始初始參數的前向 MSE，
+        挑起始 MSE 較低者出發——既保留平滑區間的累積收斂（例如拖曳過振盪器後），
+        又避免極薄格點（1 nm）為了補償厚度把 Drude/Lorentz 拉爆後污染後面格點。
 
     refine：前幾個候選再把厚度放開擬一次（refine_iter 次迭代，預設 = max_iter），
     best 取細修後 MSE 最低的。refine_from='minima' 的候選是 MSE(d) 的局部極小；
@@ -237,12 +240,31 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
     if name not in f.params:
         raise KeyError(f'第 {layer} 層沒有可掃描的厚度')
     grid = (np.geomspace(max(lo, 1e-3), hi, n) if log else np.linspace(lo, hi, n))
+
+    def _start_mse(pdict, dval):
+        p = f.params.copy()
+        if pdict is not None:
+            for k, v in pdict.items():
+                if k in p:
+                    p[k].value = float(v)
+        p[name].set(value=float(dval), vary=False)
+        _, res = f._forward(p)
+        return f._compute_wvase_mse(res.psi, res.delta, res.T, len(f._vary_names(p)), res.depol)
+
     base = None
     mse, params = [], []
     for i, d in enumerate(grid):
         if progress:
             progress(f'厚度掃描：{i + 1}/{len(grid)}（{d:.1f} nm）')
-        r = f.uniqueness_fit(name, [d], max_iter=max_iter, base_params=base)[0]
+        use_base = base
+        if continuation == 'smart' and base is not None:
+            m_cont = _start_mse(base, d)
+            m_fresh = _start_mse(None, d)
+            if not (np.isfinite(m_cont) and m_cont <= m_fresh):
+                use_base = None
+        elif not continuation:
+            use_base = None
+        r = f.uniqueness_fit(name, [d], max_iter=max_iter, base_params=use_base)[0]
         if continuation:
             base = r['params']
         mse.append(r['mse'])
