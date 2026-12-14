@@ -132,5 +132,7 @@ def test_webapi_and_html_iter_controls():
 
     html = (WEB / 'index.html').read_text(encoding='utf-8')
     for tok in ('id="iterBox"', 'id="iterQuickCoarse"', 'id="iterQuick"',
-                'id="iterFullCoarse"', 'id="iterFull"', 'id="iterApply"', 'id="iterReset"'):
+                'id="iterFullCoarse"', 'id="iterFull"', 'id="iterApply"', 'id="iterReset"',
+                'id="autoWarn"', 'id="manWarn"', 'id="iterWarn"',
+                'function slowReasons(', 'function syncSlowWarn('):
         assert tok in html

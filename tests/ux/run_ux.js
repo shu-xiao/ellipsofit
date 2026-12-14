@@ -408,6 +408,26 @@ const scenarios = {
     check('S8.23', '進階功能可改 Quick / Full 粗掃與精修預設次數、受安全上限保護且可一鍵還原預設',
       defIters.join(',') === '10,60,12,60,32' && clampedIters.join(',') === '60,300,3,5,80' && resetIters.join(',') === '10,60,12,60,32',
       JSON.stringify({defIters, clampedIters, resetIters}));
+    // S8.24 耗時過久提醒（Quick 高迭代 / Full 慢設定 / Global fit 多起點），預設快速設定時隱藏
+    await p.click('[data-mode=auto]'); await p.click('[data-speed=Q]'); await p.waitForTimeout(100);
+    const wDef = await p.evaluate(() => ({auto: document.getElementById('autoWarn').hidden, iter: document.getElementById('iterWarn').hidden}));
+    await p.fill('#iterQuick', '200'); await p.dispatchEvent('#iterQuick', 'change');
+    const wQHi = await p.evaluate(() => ({auto: !document.getElementById('autoWarn').hidden, iter: !document.getElementById('iterWarn').hidden, txt: document.getElementById('autoWarn').textContent}));
+    await p.click('#iterReset');
+    const wQReset = await p.evaluate(() => document.getElementById('autoWarn').hidden && document.getElementById('iterWarn').hidden);
+    await p.click('[data-speed=F]'); await p.waitForTimeout(100);
+    const wFull = await p.evaluate(() => ({vis: !document.getElementById('autoWarn').hidden, txt: document.getElementById('autoWarn').textContent}));
+    await p.click('[data-speed=Q]');
+    await p.click('[data-mode=man]'); await p.waitForTimeout(100);
+    const wManDef = await p.evaluate(() => document.getElementById('manWarn').hidden);
+    await p.evaluate(() => { const d = document.getElementById('advAll'); if (d) d.open = true; const gb = document.getElementById('globBox'); if (gb) gb.open = true; });
+    await p.selectOption('#glob', 'grid'); await p.waitForTimeout(100);
+    const wGlob = await p.evaluate(() => ({vis: !document.getElementById('manWarn').hidden, txt: document.getElementById('manWarn').textContent}));
+    await p.selectOption('#glob', 'off');
+    check('S8.24', 'Quick 高迭代、Full 慢設定與 Global fit 會顯示耗時提醒，還原預設後隱藏',
+      wDef.auto && wDef.iter && wQHi.auto && wQHi.iter && /200/.test(wQHi.txt) && wQReset &&
+      wFull.vis && /Full/.test(wFull.txt) && wManDef && wGlob.vis && /Global fit/.test(wGlob.txt),
+      JSON.stringify({wDef, wQHi: {auto: wQHi.auto, iter: wQHi.iter}, wQReset, wFull: wFull.vis, wManDef, wGlob: wGlob.vis}));
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
