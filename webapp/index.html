@@ -121,6 +121,7 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   <h2>1 · 資料</h2>
   <div class="srcbox"><h3>A · 上傳數據檔（.dat）</h3>
   <div class="file"><label for="fR">反射 Ψ/Δ（橢偏儀匯出的 .dat，或 Ψ、Δ 分開的檔，可一次選多個）</label><input type="file" id="fR" accept=".dat,.txt,.csv" multiple></div>
+  <div id="rXUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="rXUnitInfo" style="margin:0"></span><select id="rXUnit" aria-label="反射橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
   <div id="splitBox" hidden style="margin-top:6px">
    <p class="note" id="splitInfo" style="margin:0 0 4px"></p>
    <div class="row"><label for="splitAng" style="white-space:nowrap">入射角（度）</label><input id="splitAng" placeholder="空白＝自動，或填 65, 70, 75"></div>
@@ -129,7 +130,7 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   </div>
   <p class="note" style="margin:4px 0 0" title="檔名沒有 psi／del 的話，檔案第一行要寫 header（例如 nm  Psi_70、nm  Delta_70）。角度寫在檔名（例如 S1_psi_70.dat）、表頭，或選完後填">Ψ、Δ 分開存：檔名含 psi／del，兩個一起選。</p>
   <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
-  <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tUnit" aria-label="穿透率單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">自動判斷</option><option value="fraction">分數 (0–1)</option><option value="percent">百分比 (%)</option></select></div>
+  <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tUnit" aria-label="穿透率單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">自動判斷</option><option value="fraction">分數 (0–1)</option><option value="percent">百分比 (%)</option></select><select id="tXUnit" aria-label="穿透橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片（Claude 讀圖）</h3>
   <p class="note" id="photoNA" style="margin:0">檢查讀圖功能中…</p>
@@ -527,7 +528,7 @@ async function afterReady() {
  // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去
  for (const f of uploaded.mats) { try { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); } catch(e) {} }
  if (uploaded.R) { try { const d = await pyLoadReflection(uploaded.R); if (!dataInfo) dataInfo = d; } catch(e) {} }
- if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); await rawCall('load_transmission', [p, uploaded.T.unit || 'auto']); } catch(e) {} }
+ if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); await rawCall('load_transmission', [p, uploaded.T.unit || 'auto', uploaded.T.x_unit || 'auto']); } catch(e) {} }
  for (const s of msList) {
   try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
  }
@@ -577,24 +578,37 @@ function setButtons(){
 // 內部（tmm）用 Δ_tmm = arg(−rp/rs)；畫圖和匯出一律換回 WVASE 慣例 Δ_WVASE = 180° − Δ_tmm（0–360°），和 WVASE .dat 一樣
 const dW = (v) => (v == null || !isFinite(v)) ? v : ((180 - v) % 360 + 360) % 360;
 async function readFile(file) { return {name:file.name, bytes: await file.arrayBuffer()}; }
-async function setReflection(f) {
+function showRXUnit(resolvedX, isWvase, selected) {
+ // 範例檔或一般 WVASE nm 檔不佔畫面；非 WVASE 簡易檔／分開檔／eV 檔或手動指定時顯示切換
+ const show = !isWvase || resolvedX !== 'nm' || selected !== 'auto';
+ $('rXUnitBox').hidden = !show;
+ $('rXUnit').value = selected;
+ $('rXUnitInfo').textContent = resolvedX === 'ev' ? '橫軸已由 eV 換算為 nm' : `橫軸：${resolvedX || 'nm'}`;
+}
+async function setReflection(f, xUnit = 'auto') {
  setStatus('讀取資料…');
  if (f.name !== 'demo_R.dat' && clearDemoSub()) { save(); renderLayers(); }
+ const xu = xUnit || 'auto';
+ const fWithUnit = f.split ? {...f, opts: {...(f.opts || {}), x_unit: xu}, x_unit: xu} : {...f, x_unit: xu};
+ let resolvedX = 'nm', isWvase = false;
  try {
   try {
    const dec = (b) => new TextDecoder().decode(b);
-   jsData.R = f.split ? EFCore.parsePsiDelta(f.split.map((x) => ({name: x.name, text: dec(x.bytes), kind: x.kind})), {angles: f.opts.angles, wvaseDelta: f.opts.wvase_delta})
-                      : EFCore.parseReflection(dec(f.bytes));
-   dataInfo = {wavelength: jsData.R.wavelength, angles: jsData.R.angles, psi: jsData.R.psi, delta: jsData.R.delta, depol: jsData.R.depol};
-   uploaded.R = f;
-   if (pyReady) await pyLoadReflection(f);
+   jsData.R = fWithUnit.split ? EFCore.parsePsiDelta(fWithUnit.split.map((x) => ({name: x.name, text: dec(x.bytes), kind: x.kind})), {angles: fWithUnit.opts.angles, wvaseDelta: fWithUnit.opts.wvase_delta, xUnit: xu})
+                              : EFCore.parseReflection(dec(fWithUnit.bytes), xu);
+   resolvedX = jsData.R.x_unit || 'nm'; isWvase = !!jsData.R.is_wvase;
+   dataInfo = {wavelength: jsData.R.wavelength, angles: jsData.R.angles, psi: jsData.R.psi, delta: jsData.R.delta, depol: jsData.R.depol, x_unit: resolvedX};
+   uploaded.R = fWithUnit;
+   if (pyReady) await pyLoadReflection(fWithUnit);
   } catch(je) {
    // 分開的檔 JS 已經照 Python 同樣規則讀過，錯誤直接顯示；其他 JS 讀不懂的格式交給 Python
-   if (f.split) throw {error: je.message || String(je)};
+   if (fWithUnit.split) throw {error: je.message || String(je)};
    jsData.R = null;
-   dataInfo = await pyLoadReflection(f, true);
-   uploaded.R = f;
+   dataInfo = await pyLoadReflection(fWithUnit, true);
+   resolvedX = (dataInfo && dataInfo.x_unit) || 'nm';
+   uploaded.R = fWithUnit;
   }
+  showRXUnit(resolvedX, isWvase, xu);
   ensurePy();   // 有資料就可能要擬合：背景開始載 Python（不擋畫面）
   const wl = dataInfo.wavelength;
   $('angleBox').innerHTML = dataInfo.angles.map((a,i)=>`<label class="row"><input type="checkbox" class="ang" data-a="${a}" checked> ${esc(a)}°</label>`).join('');
@@ -649,39 +663,49 @@ async function setReflectionSplit() {
 // Python 端：上傳每個檔再合併
 async function pyLoadReflection(f, viaCall) {
  const c = viaCall ? call : rawCall;
- if (!f.split) return c('load_reflection', [await c('upload', f)]);
+ if (!f.split) return c('load_reflection', [await c('upload', f), f.x_unit || 'auto']);
  const files = [];
  for (const x of f.split) files.push({path: await c('upload', x), kind: x.kind});
  return c('load_reflection_split', [JSON.stringify(files), JSON.stringify(f.opts || {})]);
 }
-function showTUnit(unit, isWvase) {
+$('rXUnit').onchange = async () => {
+ if (!uploaded.R) return;
+ await setReflection(uploaded.R, $('rXUnit').value);
+ if (jsData.R) livePreview();
+};
+function showTUnit(unit, isWvase, resolvedX = 'nm') {
  $('tUnitBox').hidden = false;
- $('tUnitInfo').textContent = (unit === 'percent' ? '已當作：百分比 (%)（÷100）' : '已當作：分數 (0–1)') + (isWvase ? '（WVASE pT）' : '');
+ $('tUnitInfo').textContent = (unit === 'percent' ? '已當作：百分比 (%)（÷100）' : '已當作：分數 (0–1)') + (isWvase ? '（WVASE pT）' : '') + (resolvedX === 'ev' ? '，橫軸 eV→nm' : '');
 }
-async function setTransmission(f, unit = 'auto') {
- let resolved = 'fraction', isWvase = false;
+async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
+ let resolved = 'fraction', resolvedX = 'nm', isWvase = false;
  try {
-  jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes), unit);
-  resolved = jsData.T.unit || 'fraction'; isWvase = !!jsData.T.is_wvase;
+  jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes), unit, xUnit);
+  resolved = jsData.T.unit || 'fraction'; resolvedX = jsData.T.x_unit || 'nm'; isWvase = !!jsData.T.is_wvase;
  } catch(je) {
   jsData.T = null;
   const p = await call('upload', f);
-  const res = await call('load_transmission', [p, unit]);
-  resolved = (res && res.unit) || 'fraction';
+  const res = await call('load_transmission', [p, unit, xUnit]);
+  resolved = (res && res.unit) || 'fraction'; resolvedX = (res && res.x_unit) || 'nm';
  }
- uploaded.T = {...f, unit}; $('useT').checked = true;
- $('tUnit').value = unit; showTUnit(resolved, isWvase);
- if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, unit]); }
+ uploaded.T = {...f, unit, x_unit: xUnit}; $('useT').checked = true;
+ $('tUnit').value = unit; $('tXUnit').value = xUnit; showTUnit(resolved, isWvase, resolvedX);
+ if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, unit, xUnit]); }
 }
 $('fT').onchange = async (e) => {
  const file = e.target.files[0]; if (!file) return;
- try { await setTransmission(await readFile(file), 'auto'); setStatus('T 已載入'); if (jsData.R) livePreview(); }
+ try { await setTransmission(await readFile(file), 'auto', 'auto'); setStatus('T 已載入'); if (jsData.R) livePreview(); }
  catch(err) { setStatus('T 讀檔失敗：' + (err.error||err)); }
 };
 $('tUnit').onchange = async () => {
  if (!uploaded.T) return;
- try { await setTransmission(uploaded.T, $('tUnit').value); setStatus('已切換 T 單位'); if (jsData.R) livePreview(); }
+ try { await setTransmission(uploaded.T, $('tUnit').value, $('tXUnit').value); setStatus('已切換 T 單位'); if (jsData.R) livePreview(); }
  catch(err) { setStatus('T 單位切換失敗：' + (err.error||err)); }
+};
+$('tXUnit').onchange = async () => {
+ if (!uploaded.T) return;
+ try { await setTransmission(uploaded.T, $('tUnit').value, $('tXUnit').value); setStatus('已切換 T 橫軸單位'); if (jsData.R) livePreview(); }
+ catch(err) { setStatus('T 橫軸單位切換失敗：' + (err.error||err)); }
 };
 $('demo').onclick = async () => {
  const txt = DEMO.trim();

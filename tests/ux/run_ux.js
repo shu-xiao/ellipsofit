@@ -428,6 +428,20 @@ const scenarios = {
       wDef.auto && wDef.iter && wQHi.auto && wQHi.iter && /200/.test(wQHi.txt) && wQReset &&
       wFull.vis && /Full/.test(wFull.txt) && wManDef && wGlob.vis && /Global fit/.test(wGlob.txt),
       JSON.stringify({wDef, wQHi: {auto: wQHi.auto, iter: wQHi.iter}, wQReset, wFull: wFull.vis, wManDef, wGlob: wGlob.vis}));
+    // S8.25 簡易兩欄 eV 穿透檔自動換算成 nm，無標頭預設 nm 且可手動切換 eV
+    const evT = path.join(OUT, 'simple_T_ev.dat');
+    fs.writeFileSync(evT, 'Energy(eV)\tT(%)\n1.0\t50\n2.0\t40\n4.0\t20\n');
+    await p.setInputFiles('#fT', evT); await p.waitForTimeout(400);
+    const tInfo1 = await txt(p, '#tUnitInfo');
+    const nmT = path.join(OUT, 'simple_T_nohdr.dat');
+    fs.writeFileSync(nmT, '1.0\t0.5\n2.0\t0.4\n4.0\t0.2\n');
+    await p.setInputFiles('#fT', nmT); await p.waitForTimeout(400);
+    const tInfoDef = await txt(p, '#tUnitInfo');
+    await p.selectOption('#tXUnit', 'ev'); await p.waitForTimeout(400);
+    const tInfoEv = await txt(p, '#tUnitInfo');
+    check('S8.25', '簡易 T 檔標頭 eV 自動換算、無標頭預設 nm 且可手動切換 eV',
+      /eV→nm/.test(tInfo1) && !/eV→nm/.test(tInfoDef) && /eV→nm/.test(tInfoEv),
+      JSON.stringify({tInfo1, tInfoDef, tInfoEv}));
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
