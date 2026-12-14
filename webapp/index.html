@@ -205,7 +205,7 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   <textarea id="modelText" hidden aria-label="模型 JSON"></textarea>
   <div id="autoInfo" class="note autoonly"></div>
  </section>
- <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">擬合範圍、穿透權重、Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
+ <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">擬合範圍、穿透權重、迭代次數、Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
  <details class="panel adv" id="rangeBox" open>
   <summary>擬合範圍與穿透權重（Range Select、T weight）</summary>
   <div class="grid2">
@@ -214,6 +214,16 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
    <div><label for="tWeight">穿透 T 的權重 %（相對於反射 Ψ/Δ）</label><input type="number" id="tWeight" value="100" min="0" step="any"></div>
   </div>
   <p class="note">預設 300–2000 nm；載入資料時取資料範圍和 300–2000 nm 的交集。超出範圍的點不參與擬合，在圖上是灰底。穿透權重 100% 是和反射同等看待，200% 是 T 的殘差加倍，0% 是 T 不參與（但仍會畫出）。手動建模和 Auto fit 都用這裡的設定。</p>
+ </details>
+ <details class="panel adv" id="iterBox">
+  <summary>Auto fit 迭代次數上限（Quick / Full）</summary>
+  <div class="grid2">
+   <div><label for="iterQuick">Quick 單次上限（5–300）</label><input type="number" id="iterQuick" value="60" min="5" max="300" step="1"></div>
+   <div><label for="iterFull">Full 單次上限（5–300）</label><input type="number" id="iterFull" value="60" min="5" max="300" step="1"></div>
+   <div><label for="iterApply">套用後完整擬合上限（5–300）</label><input type="number" id="iterApply" value="32" min="5" max="300" step="1"></div>
+  </div>
+  <div class="row" style="margin-top:8px"><button class="sm" id="iterReset">還原預設次數</button><span class="note" id="iterNote" style="margin:0"></span></div>
+  <p class="note">預設：Quick 60、Full 60、套用後完整擬合 32（安全上限 300 次）。調低跑較快，調高讓難收斂的模型多跑幾步；手動建模的迭代數改上方「3 · 擬合設定」。</p>
  </details>
  <details class="panel adv" id="globBox" open>
   <summary>Global fit（多起點全域搜尋）</summary>
@@ -1800,7 +1810,7 @@ async function autoA(final = true) {
   model = top[0].m; renderLayers(); save();
   busy = false; setButtons();
   info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
-  await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
+  await run('fit', {undo: start, maxIter: getAutoIter().apply});
   $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
  } catch(e) {
   info('Auto fit 失敗：' + (e.error || e.message || e));
@@ -1921,7 +1931,7 @@ async function applyCandidate(ci, opt = {}) {
  if (myGen !== autoGen) return false;
  if (note) note.innerHTML = `${verb}「${esc(c.label)}」：右邊先顯示這個候選的結果${c.mse != null ? `（Auto fit 的 MSE ${fmt(c.mse)}）` : ''}。完整擬合在背景跑，跑完會自動更新…`;
  const before = lastRes;
- await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
+ await run('fit', {undo: start, maxIter: getAutoIter().apply});
  if (myGen !== autoGen) return false;
  const ok = !!(lastRes && lastRes !== before && lastRes.kind === 'fit');
  if (note) note.innerHTML = ok
@@ -1980,7 +1990,7 @@ async function autoB(extra) {
  try {
   const tg = parseFloat($('autoThk').value);
   const steps = {thickness_guess: tg > 0 ? tg : null, scan: $('stScan').checked, pbp_points: $('stPbpAll').checked ? null : 'auto', extras: $('stExtras').checked};
-  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps})});
+  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps, max_iter: getAutoIter().full})});
   if (myGen !== autoGen) return;
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
@@ -2003,7 +2013,46 @@ $('autoInfo').addEventListener('click', async (e) => {
  await applyCandidate(+b.dataset.cand, {auto: false});
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
-const AUTO_MAX_ITER = 32;   // Auto fit：套用後的完整擬合最多 32 次迭代（手動「開始擬合」照擬合設定）
+const AUTO_ITER_DEF = {quick: 60, full: 60, apply: 32};
+const AUTO_ITER_MIN = 5, AUTO_ITER_MAX = 300;
+function clampIter(v, def) {
+ const n = Math.round(+v);
+ if (!isFinite(n) || v === '' || v === null || v === undefined) return def;
+ return Math.min(AUTO_ITER_MAX, Math.max(AUTO_ITER_MIN, n));
+}
+function getAutoIter(syncNote = false) {
+ const ids = [['quick', 'iterQuick'], ['full', 'iterFull'], ['apply', 'iterApply']];
+ const out = {}, clamped = [];
+ for (const [k, id] of ids) {
+  const el = $(id), raw = el ? el.value : AUTO_ITER_DEF[k];
+  const v = clampIter(raw, AUTO_ITER_DEF[k]);
+  if (el && String(el.value) !== String(v)) { if (raw !== '' && isFinite(+raw)) clamped.push(`${k}=${v}`); el.value = v; }
+  out[k] = v;
+ }
+ if (syncNote && $('iterNote')) $('iterNote').textContent = clamped.length ? `已套用範圍上限（${AUTO_ITER_MIN}–${AUTO_ITER_MAX}）` : '';
+ return out;
+}
+function saveAutoIter(syncNote = false) {
+ const v = getAutoIter(syncNote);
+ try { localStorage.setItem('ef_autoIter', JSON.stringify(v)); } catch(e) {}
+ return v;
+}
+try {
+ const sv = JSON.parse(localStorage.getItem('ef_autoIter') || 'null');
+ if (sv) {
+  $('iterQuick').value = clampIter(sv.quick, AUTO_ITER_DEF.quick);
+  $('iterFull').value = clampIter(sv.full, AUTO_ITER_DEF.full);
+  $('iterApply').value = clampIter(sv.apply, AUTO_ITER_DEF.apply);
+ }
+} catch(e) {}
+for (const id of ['iterQuick', 'iterFull', 'iterApply']) $(id).addEventListener('change', () => saveAutoIter(true));
+$('iterReset').onclick = () => {
+ $('iterQuick').value = AUTO_ITER_DEF.quick;
+ $('iterFull').value = AUTO_ITER_DEF.full;
+ $('iterApply').value = AUTO_ITER_DEF.apply;
+ saveAutoIter(false);
+ $('iterNote').textContent = `已還原預設次數（Quick ${AUTO_ITER_DEF.quick}、Full ${AUTO_ITER_DEF.full}、套用後 ${AUTO_ITER_DEF.apply}）`;
+};
 function quickToLayer(L, c) {
  // 完整擬合的厚度上限和 Quick 一樣是 1000 nm（候選本身更厚時放寬到它的 2 倍，起點才不會超出範圍）
  const tmax = Math.max(1000, 2 * (+c.thickness || 0));
@@ -2028,7 +2077,7 @@ async function autoQ() {
  const film = +$('autoLayer').value || 1;
  autoBaseModel = clone(model);
  const {job} = buildConfig();
- const opts = {film, material: $('autoMat').value, thickness: $('autoThk').value, egap: $('autoEg').value, library: $('autoLib').value.trim()};
+ const opts = {film, material: $('autoMat').value, thickness: $('autoThk').value, egap: $('autoEg').value, library: $('autoLib').value.trim(), max_iter: getAutoIter().quick};
  busy = true; setButtons();
  let best = null;
  try {

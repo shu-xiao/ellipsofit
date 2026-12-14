@@ -393,6 +393,18 @@ const scenarios = {
     // S8.22 振盪器選單包含 drude_rt (ρ, τ)
     const hasDrudeRt = await p.evaluate(() => [...document.querySelectorAll('select[data-f=otype] option')].some(o => o.value === 'drude_rt'));
     check('S8.22', 'GenOsc 振盪器選單支援 drude_rt (ρ, τ)', hasDrudeRt);
+    // S8.23 進階功能：Quick / Full / 套用後迭代次數上限、自動夾上限（300）與一鍵還原預設
+    await p.evaluate(() => { const d = document.getElementById('advAll'); if (d) d.open = true; const ib = document.getElementById('iterBox'); if (ib) ib.open = true; });
+    const defIters = await p.evaluate(() => ['iterQuick', 'iterFull', 'iterApply'].map(id => document.getElementById(id)?.value));
+    await p.fill('#iterQuick', '999'); await p.dispatchEvent('#iterQuick', 'change');
+    await p.fill('#iterFull', '2'); await p.dispatchEvent('#iterFull', 'change');
+    await p.fill('#iterApply', '80'); await p.dispatchEvent('#iterApply', 'change');
+    const clampedIters = await p.evaluate(() => ['iterQuick', 'iterFull', 'iterApply'].map(id => document.getElementById(id)?.value));
+    await p.click('#iterReset');
+    const resetIters = await p.evaluate(() => ['iterQuick', 'iterFull', 'iterApply'].map(id => document.getElementById(id)?.value));
+    check('S8.23', '進階功能可改 Quick / Full / 套用後迭代次數、自動夾在 5–300 且可一鍵還原預設',
+      defIters.join(',') === '60,60,32' && clampedIters.join(',') === '300,5,80' && resetIters.join(',') === '60,60,32',
+      JSON.stringify({defIters, clampedIters, resetIters}));
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
