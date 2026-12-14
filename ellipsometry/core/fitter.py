@@ -1389,10 +1389,12 @@ class Fitter:
     # ---------- Uniqueness Fit（WVASE Fit|Fit_Studies|Uniqueness_Fit，Vol2 p.11-27）----------
 
     def uniqueness_fit(self, param: str, values, max_iter: int = 20,
-                       base_params=None, verbose: bool = False) -> list:
+                       base_params=None, verbose: bool = False,
+                       compute_stats: bool = True) -> list:
         """把 param 依序固定在 values 的每個值，其他參數重新擬合
 
         base_params：起始值（建議用前一次正常擬合的結果，例如 FitResult.params）。
+        compute_stats：False 時略過每點 wvase_statistics 雅可比計算（供 thickness_scan / profile_likelihood 加速）。
         回傳 [{'value', 'mse', 'mse0', 'mse0rel', 'params', 'fom90'}, ...]，
         mse0rel = mse0 / min(mse0)（WVASE 的定義未詳，這裡用相對最小值，推論）。
         """
@@ -1415,7 +1417,7 @@ class Fitter:
             mse = self._compute_wvase_mse(res.psi, res.delta, res.T, len(names), res.depol)
             mse0 = self._compute_wvase_mse(res.psi, res.delta, res.T, 0, res.depol)
             fom = None
-            if names:
+            if compute_stats and names:
                 x = np.array([p_fit[n].value for n in names])
                 st = wvase_statistics(
                     self._params_fun(p_fit, names, self._wvase_stat_residual),

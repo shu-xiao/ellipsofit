@@ -456,16 +456,14 @@ class TaucLorentz(DispersionModel):
 
     def epsilon(self, wavelength_nm: np.ndarray) -> np.ndarray:
         E = nm_to_eV(wavelength_nm)
-        e1 = np.full_like(E, self.eps_inf)
-        e2 = np.zeros_like(E)
+        eps = np.full(E.shape, self.eps_inf, dtype=complex)
         for osc in self.oscillators:
             A = osc['A']
             E0 = osc['E0']
             C = osc.get('C', osc.get('gamma', 0.5))
             Eg = osc.get('Eg', self.Eg)
-            e1 += _tauc_lorentz_eps1_analytic(E, A, E0, C, Eg)
-            e2 += _tauc_lorentz_eps2(E, A, E0, C, Eg)
-        return e1 + 1j * e2
+            eps += _osc.tauc_lorentz_eps(E, A, E0, C, Eg)
+        return eps
 
 
 # =============================================================================

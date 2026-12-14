@@ -31,7 +31,7 @@ import tmm
 
 from .dispersion import DispersionModel
 from .units import nm_to_eV
-from .tmm_vec import (ellips_vec, coh_tmm_vec,
+from .tmm_vec import (ellips_vec, coh_tmm_vec, forward_cos,
                       incoherent_substrate_vec, coherent_full_vec, stokes_to_ellips)
 
 
@@ -126,6 +126,8 @@ def _nk_cached(material, wl, nk_cache):
     if hit is not None and hit[0] is material and hit[1] is wl:
         return hit[2]
     nk = material.n_complex(wl)
+    if len(nk_cache) > 256:
+        nk_cache.clear()
     nk_cache[key] = (material, wl, nk)
     return nk
 
@@ -202,7 +204,7 @@ def calculate(layers: list[Layer],
     if films_coherent:
         return _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
                                      compute_transmission, compute_R,
-                                     n_back, first_frac)
+                                     n_back, first_frac, nk_cache=nk_cache)
 
     # ---------- 以下為舊版 fallback（中間有 incoherent 層）----------
 
@@ -272,9 +274,64 @@ def calculate(layers: list[Layer],
     )
 
 
+_COS_CACHE: dict = {}
+_COS_CACHE_MAX = 256
+
+
+def _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache, include_exit=False):
+    """對固定材料（cache_nk=True）快取 (Nw, Nang) forward_cos，避免每次殘差重算 ambient 與基板幾何。
+
+    使用獨立的模組級有界快取 _COS_CACHE，不混入 nk_cache（維持 nk_cache 只存 (mat, wl) → nk）。
+    """
+    if nk_cache is None or not getattr(layers[0].material, 'cache_nk', False):
+        return None
+    cache = _COS_CACHE
+    amb_mat = layers[0].material
+    theta_key = tuple(float(a) for a in aoi_deg_list)
+    nsin_key = ('nsin', id(amb_mat), id(wl), theta_key)
+    hit = cache.get(nsin_key)
+    if hit is not None and hit[0] is amb_mat and hit[1] is wl:
+        nsin = hit[2]
+    else:
+        nsin = np.asarray(nk_table[0], dtype=complex)[:, None] * np.sin(theta_arr)[None, :]
+        if len(cache) > _COS_CACHE_MAX:
+            cache.clear()
+        cache[nsin_key] = (amb_mat, wl, nsin)
+
+    out = []
+    for ly, nk in zip(layers, nk_table):
+        mat = ly.material
+        if getattr(mat, 'cache_nk', False):
+            ckey = ('cos', id(mat), id(amb_mat), id(wl), theta_key)
+            chit = cache.get(ckey)
+            if chit is not None and chit[0] is mat and chit[1] is wl:
+                out.append(chit[2])
+            else:
+                c = forward_cos(np.asarray(nk, dtype=complex)[:, None], nsin)
+                if len(cache) > _COS_CACHE_MAX:
+                    cache.clear()
+                cache[ckey] = (mat, wl, c)
+                out.append(c)
+        else:
+            out.append(None)
+    if include_exit:
+        ekey = ('cos_exit', id(amb_mat), id(wl), theta_key)
+        ehit = cache.get(ekey)
+        if ehit is not None and ehit[0] is amb_mat and ehit[1] is wl:
+            out.append(ehit[2])
+        else:
+            c_exit = forward_cos(np.ones((len(wl), 1), dtype=complex), nsin)
+            if len(cache) > _COS_CACHE_MAX:
+                cache.clear()
+            cache[ekey] = (amb_mat, wl, c_exit)
+            out.append(c_exit)
+    return out
+
+
 def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
-                          compute_transmission, compute_R, n_back, first_frac):
-    """膜層全相干時的向量化路徑（見 calculate docstring）"""
+                          compute_transmission, compute_R, n_back, first_frac,
+                          nk_cache=None):
+    """膜層全相干時的向量化路徑（見 calculate docstring），所有 AOI 以 (Nw, Nang) 一次廣播"""
     Nw, Nang = len(wl), len(aoi_deg_list)
     substrate = layers[-1]
     finite = np.isfinite(substrate.thickness_nm)
@@ -284,39 +341,50 @@ def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
     n_sub = nk_table[-1]
     n_exit = np.ones_like(wl, dtype=complex)
 
-    def one_angle(theta, want_T):
+    if Nang > 0:
+        theta_arr = np.deg2rad(np.asarray(aoi_deg_list, dtype=float))
         if not finite:
-            return coherent_full_vec([n_amb] + films_n + [n_sub],
-                                     [np.inf] + films_d + [np.inf], theta, wl,
-                                     want_T=False)
-        if substrate.coherent:
-            return coherent_full_vec([n_amb] + films_n + [n_sub, n_exit],
-                                     [np.inf] + films_d + [substrate.thickness_nm, np.inf],
-                                     theta, wl, want_T=want_T)
-        return incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
-                                        substrate.thickness_nm, n_exit, theta, wl,
-                                        n_back=n_back, first_frac=first_frac,
-                                        want_T=want_T)
+            cos_ov = _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache)
+            o = coherent_full_vec([n_amb] + films_n + [n_sub],
+                                  [np.inf] + films_d + [np.inf],
+                                  theta_arr, wl, want_T=False,
+                                  cos_list_override=cos_ov)
+        elif substrate.coherent:
+            cos_ov = _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list,
+                                          nk_cache, include_exit=True)
+            o = coherent_full_vec([n_amb] + films_n + [n_sub, n_exit],
+                                  [np.inf] + films_d + [substrate.thickness_nm, np.inf],
+                                  theta_arr, wl, want_T=False,
+                                  cos_list_override=cos_ov)
+        else:
+            cos_ov = _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache)
+            o = incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
+                                         substrate.thickness_nm, n_exit,
+                                         theta_arr, wl,
+                                         n_back=n_back, first_frac=first_frac,
+                                         want_T=False, cos_fwd_override=cos_ov)
+        psi = np.rad2deg(o['psi'])
+        delta = np.rad2deg(o['delta'])
+        depol = o['depol']
+        S_pp = o['Spp']
+        S_ss = o['Sss']
+        S_ps = o['Sps']
+        R_unp = 0.5 * (S_pp + S_ss) if compute_R else None
+    else:
+        psi = np.zeros((Nw, 0))
+        delta = np.zeros((Nw, 0))
+        depol = np.zeros((Nw, 0))
+        S_pp = np.zeros((Nw, 0))
+        S_ss = np.zeros((Nw, 0))
+        S_ps = np.zeros((Nw, 0), dtype=complex)
+        R_unp = np.zeros((Nw, 0)) if compute_R else None
 
-    psi = np.zeros((Nw, Nang))
-    delta = np.zeros((Nw, Nang))
-    depol = np.zeros((Nw, Nang))
-    S_pp = np.zeros((Nw, Nang)); S_ss = np.zeros((Nw, Nang))
-    S_ps = np.zeros((Nw, Nang), dtype=complex)
-    R_unp = np.zeros((Nw, Nang)) if compute_R else None
-    for j, aoi in enumerate(aoi_deg_list):
-        o = one_angle(np.deg2rad(aoi), False)
-        psi[:, j] = np.rad2deg(o['psi'])
-        delta[:, j] = np.rad2deg(o['delta'])
-        depol[:, j] = o['depol']
-        S_pp[:, j] = o['Spp']; S_ss[:, j] = o['Sss']; S_ps[:, j] = o['Sps']
-        if compute_R:
-            R_unp[:, j] = 0.5 * (o['Spp'] + o['Sss'])
-
-    T = np.zeros(Nw) if compute_transmission else None
+    T = None
     if compute_transmission:
         if finite and substrate.coherent:
-            T = one_angle(0.0, True)['T']
+            T = coherent_full_vec([n_amb] + films_n + [n_sub, n_exit],
+                                  [np.inf] + films_d + [substrate.thickness_nm, np.inf],
+                                  0.0, wl, want_T=True)['T']
         else:
             # 穿透：所有穿透光束都收（WVASE Et/pT 不受 Model|Options 光束數影響）；
             # 若基板厚度未填（infinite），以 1 mm 非相干基板估算（透明基板近似無吸收、不透明基板自動歸零），避免回傳全 0 水平線
