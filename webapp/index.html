@@ -91,10 +91,10 @@ nav.modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 #ptab tr.og4{background:light-dark(rgba(174,62,201,.055),rgba(216,180,254,.08))}
 body.m-auto .manual,body.m-man .autoonly{display:none!important}
 #autoInfo button{white-space:nowrap}
-.cand{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:#fff}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
+.cand{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--bg)}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
 .cand-hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.cand-hd b{font-size:14px}.cand .tag,#autoInfo td .tag{font-size:11px;background:var(--zone);border-radius:4px;padding:1px 6px}
 .cand-st{font-size:13px;margin-top:4px}.cand-why{font-size:12px;color:var(--mute);margin-top:2px}
-#applyNote:not(:empty){background:var(--zone);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px}#autoInfo td{vertical-align:middle}
+#applyNote:not(:empty),.bgNote:not(:empty){background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px;color:var(--ink)}#autoInfo td{vertical-align:middle}
 .epsLegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:13px}.epsLegend span{display:inline-flex;align-items:center;gap:5px}
 #epsEdit table{border-collapse:collapse;margin-top:6px;font-size:13px}#epsEdit td,#epsEdit th{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 #epsEdit input{width:6.5em;padding:2px 4px}#epsEdit tr.on{background:var(--zone)}
@@ -241,7 +241,8 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
    <div><label for="glob">方式</label><select id="glob"><option value="off">關閉（Normal fit）</option><option value="grid">Grid：每個參數取幾個值排列組合</option><option value="random">Random：在上下限內隨機取起點</option></select></div>
    <div><label for="guess">每參數猜測數 / 起點數</label><input type="number" id="guess" value="3" min="1"></div>
   </div>
-  <p class="note" id="globSug" style="margin:8px 0 4px"></p><button class="sm" id="globSugBtn">套用建議值</button>
+  <p class="note" id="globSug" style="margin:8px 0 4px"></p>
+  <div class="row" style="gap:6px"><button class="sm" id="globSugBtn">套用建議值</button><button type="button" class="sm" id="globBackTop">↑ 回到上方 Quick / 擬合</button></div>
  </details>
  <details class="panel adv" id="rangeBox" open>
   <summary>擬合範圍與穿透權重（Range Select、T weight）</summary>
@@ -1417,6 +1418,11 @@ $('globOn').onchange = () => {
  syncGlobHint();
 };
 $('globSugBtn').onclick = () => { const sg = globSuggest(nFree()); $('glob').value = sg.g; $('guess').value = sg.n; syncGlobHint(); };
+$('globBackTop').onclick = () => {
+ const target = document.body.classList.contains('m-auto') ? $('autoPanel') : $('btnFit');
+ if (target) target.scrollIntoView({behavior: 'smooth', block: 'start'});
+ else window.scrollTo({top: 0, behavior: 'smooth'});
+};
 // 重新整理後保留 Global fit 設定
 try { const gs = JSON.parse(localStorage.getItem('ef_glob') || 'null'); if (gs && [...$('glob').options].some(o => o.value === gs.g)) { $('glob').value = gs.g; $('guess').value = gs.n; } } catch(e) {}
 const keepGlob = () => { try { localStorage.setItem('ef_glob', JSON.stringify({g: $('glob').value, n: $('guess').value})); } catch(e) {} };
@@ -2378,17 +2384,29 @@ function candCardHtml(c, i, isRec) {
   `<div class="cand-st">厚度 <b>${fmt(c.thickness)} nm</b> · MSE <b>${fmt(c.mse)}</b>${egTxt} · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span></div>` +
   `<div class="cand-why">${esc((c.reasons || []).join('；'))}</div></div>`;
 }
+let appliedCandIdx = -1;
+function candEffMse(c) { return c && c.refinedMse != null && isFinite(+c.refinedMse) ? +c.refinedMse : (c && c.mse != null ? +c.mse : Infinity); }
+function candEffThk(c) { return c && c.refinedThk != null && isFinite(+c.refinedThk) ? +c.refinedThk : c.thickness; }
+function renderQuickCands() {
+ const host = $('quickCands'); if (!host) return;
+ const order = autoCands.map((c, i) => ({c, i})).sort((a, b) => candEffMse(a.c) - candEffMse(b.c));
+ host.innerHTML = order.map(({c, i}) => {
+  const html = candCardHtml({...c, mse: candEffMse(c), thickness: candEffThk(c)}, i, i === 0);
+  return i === appliedCandIdx ? html.replace('<div class="cand"', '<div class="cand applied"') : html;
+ }).join('');
+}
 function fitAdviceText(r, c) {
- const tips = [];
+ const tips = [], notes = [];
  if (!r) return '';
  const lim = r.max_iter || 32;
  if (r.n_iter >= lim && r.mse > 2.0) tips.push(`已達迭代上限（${r.n_iter}/${lim}），可到進階功能調高「套用後完整擬合」次數或按「開始擬合」續跑`);
- if (c && c.mse != null && r.mse > 0 && Math.abs(c.mse - r.mse) / Math.max(c.mse, 1e-6) < 0.02 && r.mse > 5.0) tips.push('完整擬合沒有太多改進，建議開「Global fit」跳脫局部最小，或改用 Full 模式／檢查基板與厚度範圍');
+ if (c && c.mse != null && r.mse > 0 && Math.abs(c.mse - r.mse) / Math.max(c.mse, 1e-6) < 0.02 && r.mse > 5.0) tips.push('完整擬合沒有太多改進，可試開啟「Global fit」或改用 Full 模式／檢查基板與厚度範圍');
  else if (r.mse > 10.0) tips.push('MSE 仍偏高，建議檢查基板材料、入射角或開啟 Global fit／改試 Full 模式');
  const mc = c && c.max_corr != null ? c.max_corr : 0;
- if (mc > 0.99) tips.push('參數相關性極高，建議減少 1 個振盪器或固定厚度／部分參數');
- if (!tips.length && r.mse <= 2.0) tips.push('擬合收斂良好，可直接檢視右側曲線或匯出光學常數 CSV');
- return tips.length ? `<div class="note" style="margin:4px 0 0;color:var(--ink)">💡 建議：${esc(tips.join('；'))}。</div>` : '';
+ if (mc > 0.99) notes.push(`此模型參數相關性偏高（${Math.min(mc, 1).toFixed(3)}），部分參數誤差可能偏大；若想降低不確定度，可於手動建模固定厚度或精簡振盪器`);
+ if (!tips.length && !notes.length && r.mse <= 2.0) tips.push('擬合收斂良好，可直接檢視右側曲線或匯出光學常數 CSV');
+ return (tips.length ? `<div class="note" style="margin:4px 0 0;color:var(--ink)">💡 建議：${esc(tips.join('；'))}。</div>` : '') +
+  (notes.length ? `<div class="note" style="margin:4px 0 0;color:var(--mute)">📌 留意：${esc(notes.join('；'))}。</div>` : '');
 }
 function candToModel(c, start) {
  const m = clone(start);
@@ -2416,6 +2434,7 @@ async function applyCandidate(ci, opt = {}) {
  const myGen = opt.gen != null ? opt.gen : (++autoGen);
  const auto = !!opt.auto;
  const start = autoBaseModel ? clone(autoBaseModel) : clone(model);
+ appliedCandIdx = ci;
  document.querySelectorAll('.cand.applied, tr.applied').forEach(x => x.classList.remove('applied'));
  const el = $('autoInfo').querySelector(`[data-ci="${ci}"]`) || ($('autoInfo').querySelector(`button[data-cand="${ci}"]`) || {}).closest?.('.cand, tr');
  if (el) el.classList.add('applied');
@@ -2434,7 +2453,7 @@ async function applyCandidate(ci, opt = {}) {
  if (myGen !== autoGen) return false;
  const ok = !!(lastRes && lastRes !== before && lastRes.kind === 'fit');
  if (note) note.innerHTML = ok
-  ? `✓ ${verb}「${esc(c.label)}」，完整擬合完成：MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}（迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  ? `✓ ${verb}「${esc(c.label)}」，已更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
   : `${verb}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
  return ok;
 }
@@ -2485,11 +2504,12 @@ async function runQuickAltFits(myGen) {
     ? `<b>💡 背景精修第 ${f.rank} 名候選找到更低 MSE：</b>`
     : `<b>⚠ 背景精修第 ${f.rank} 名候選收斂到不同解：</b>`;
    const btn = f.kind === 'better' ? '套用這個更佳解' : '切換比較這個解';
-   return `<div class="cand applied" style="margin:6px 0">${head}${esc(f.c.label)}（厚度 <b>${fmt(f.thk)} nm</b>、MSE <b>${fmt(f.mse)}</b>；目前厚度 ${fmt(curThk)} nm、MSE ${fmt(curMse)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${f.idx}">${btn}</button></div></div>`;
+   return `<div class="cand applied" style="margin:4px 0">${head}${esc(f.c.label)}（厚度 <b>${fmt(f.thk)} nm</b>、MSE <b>${fmt(f.mse)}</b>；目前厚度 ${fmt(curThk)} nm、MSE ${fmt(curMse)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${f.idx}" data-dismiss="1">${btn}</button></div></div>`;
   }).join('');
  } else {
   box.textContent = `背景精修前 ${picks.length + 1} 名候選完成，均收斂至相近解（無更優或明顯不同的替代解）。`;
  }
+ renderQuickCands();
 }
 async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  const box = $('bgExtraNote');
@@ -2520,14 +2540,14 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  }
  const startIdx = autoCands.length;
  added.forEach(c => autoCands.push({...c, film: baseOpts.film, quick: true, subOpaque: bestCand.subOpaque}));
- const extraHost = $('extraCands');
- if (extraHost) extraHost.innerHTML = `<div class="note" style="margin:8px 0 4px;font-weight:600">背景進階測試結果（${ex.elapsed.toFixed(1)} 秒）</div>` + added.map((c, k) => candCardHtml(c, startIdx + k, false)).join('');
+ // 將背景進階測試結果併入上方 Quick fit 候選清單，並依 MSE 由小到大排行
+ renderQuickCands();
  const bestExtraK = added.findIndex(c => c.better);
  if (bestExtraK >= 0) {
   const bc = added[bestExtraK], bi = startIdx + bestExtraK;
-  box.innerHTML = `<div class="cand applied" style="margin:6px 0"><b>💡 背景測試找到更好的模型：</b>${esc(bc.label)}（MSE ${fmt(curMse)} → <b>${fmt(bc.mse)}</b>，ΔAIC ${fmt(bc.dAIC)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${bi}">套用這個更好的模型</button></div></div>`;
+  box.innerHTML = `<div class="cand applied" style="margin:0"><b>💡 背景測試找到更好的模型：</b>${esc(bc.label)}（厚度 <b>${fmt(bc.thickness)} nm</b>、MSE ${fmt(curMse)} → <b>${fmt(bc.mse)}</b>，ΔAIC ${fmt(bc.dAIC)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${bi}" data-dismiss="1">套用這個更好的模型</button></div></div>`;
  } else {
-  box.textContent = `背景進階測試完成（${ex.elapsed.toFixed(1)} 秒，已測：${(ex.tested || []).join('、')}），沒有顯著優於目前建議模型的新解；結果已列於下方候選清單。`;
+  box.textContent = `背景進階測試完成（${ex.elapsed.toFixed(1)} 秒，已測：${(ex.tested || []).join('、')}），已併入下方候選清單並依 MSE 排序。`;
  }
 }
 async function autoB(extra) {
@@ -2564,7 +2584,14 @@ $('autoInfo').addEventListener('click', async (e) => {
  const go = e.target.closest('[data-apply]');
  if (go) { if (go.dataset.apply === 'man') { setMode('man'); window.scrollTo({top: 0, behavior: 'smooth'}); } else if (go.dataset.apply === 'undo') { if (busy) return; $('undo').click(); if ($('applyNote')) $('applyNote').innerHTML = '已復原到套用前的模型。'; document.querySelectorAll('.cand.applied, tr.applied').forEach(x => x.classList.remove('applied')); } return; }
  const b = e.target.closest('button[data-cand]'); if (!b || busy) return;
+ if (b.dataset.dismiss) {
+  const host = b.closest('#bgAltNote, #bgExtraNote');
+  const card = b.closest('.cand');
+  if (card) card.remove();
+  if (host && !host.querySelector('.cand')) host.innerHTML = '';
+ }
  await applyCandidate(+b.dataset.cand, {auto: false});
+ renderQuickCands();
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
 const AUTO_ITER_DEF = {quickCoarse: 10, quick: 60, fullCoarse: 12, full: 60, apply: 32};
@@ -2732,13 +2759,13 @@ async function autoQ() {
   for (const c of out.candidates) autoCands.push({...c, film, quick: true, subOpaque: out.substrate_opaque});
   const L = model.layers[film]; best = autoCands[0] || null;
   $('autoInfo').innerHTML = !best ? 'Quick auto fit 沒有找到可用的結果' :
-   `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方可隨時切換其他候選：` +
-   `<div id="applyNote"></div><div id="bgAltNote" class="note" style="margin:6px 0"></div><div id="bgExtraNote" class="note" style="margin:6px 0"></div>` +
-   // 左欄只有 420 px：候選用卡片，不用寬表格
-   autoCands.map((c, i) => candCardHtml(c, i, i === 0)).join('') +
-   `<div id="extraCands"></div>` +
+   `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方依 MSE 排行可隨時切換：` +
+   `<div id="applyNote"></div><div id="bgAltNote" class="bgNote"></div><div id="bgExtraNote" class="bgNote"></div>` +
+   `<div id="quickCands"></div>` +
    `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
    (best.advice ? `<div>${esc(best.advice)}</div>` : '');
+  appliedCandIdx = 0;
+  renderQuickCands();
  } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }
  finally { if (myGen === autoGen) { busy = false; setButtons(); } }
  if (best && myGen === autoGen) {
