@@ -840,6 +840,40 @@ function parsePsiDelta(files, opts = {}) {
   return {wavelength: wl, angles: angs, psi: M(0), delta: M(1, (x) => wv ? (((180 - x + 180) % 360) + 360) % 360 - 180 : x),
     sigma_psi: sig ? M(2) : null, sigma_delta: sig ? M(3) : null, depol: null, x_unit: units.has('ev') ? 'ev' : 'nm', is_wvase: false};
 }
+// 自動辨識檔案是反射 R（'R' / 'psi' / 'delta'）還是穿透 T（'T'）
+const T_NAME_RE = /(?:^|[_\-\s.])(pT|sT|uT|trans|transmission|T)(?:[_\-\s.\d]|$)/i;
+const T_HEAD_RE = /(?:^|[\s,;(\[])(%T|pT|sT|uT|trans(?:mission)?|T\s*\(\s*%\s*\)|T)(?:$|[\s,;)\]])/i;
+function classifyDataFile(name, text) {
+  const txt = String(text || '');
+  const lines = txt.split(/\r?\n/);
+  const head = lines.slice(0, 20).join('\n');
+  if (/RTmethod\[/i.test(head)) return 'T';
+  if (/VASEmethod\[/i.test(head) || /AOI\s*=\s*[\d.]+/i.test(head)) return 'R';
+  // 先看是否為明確的 Ψ / Δ 分開檔
+  const pd = classifyPsiDelta(name, txt);
+  if (pd) return pd;
+  // 資料行前綴（WVASE pT/sT/uT vs E/dpolE）
+  for (const raw of lines.slice(0, 30)) {
+    const p = raw.trim().split(/\s+/);
+    if (!p[0]) continue;
+    const t0 = p[0].toLowerCase();
+    if (p.length >= 5 && ['pt', 'st', 'ut'].includes(t0) && isNum(p[1])) return 'T';
+    if (p.length >= 5 && (t0 === 'e' || t0 === 'dpole') && isNum(p[1])) return 'R';
+  }
+  const h = headerText(txt);
+  const hasPsiDel = PSI_HEAD.test(h) || DEL_HEAD.test(h);
+  if (hasPsiDel) return 'R';
+  if (T_HEAD_RE.test(h) || T_NAME_RE.test(stemOf(name))) return 'T';
+  // 檢查前幾行純數值欄數：2 欄（且不是 Ψ/Δ 分開檔）通常是簡易 (λ, T) 檔
+  const numCols = [];
+  for (const raw of lines.slice(0, 40)) {
+    const s = raw.split('%')[0].split('#')[0].trim(); if (!s) continue;
+    const p = s.replace(/^[,;]+|[,;]+$/g, '').split(/[\s,;]+/).map(Number);
+    if (p.length >= 2 && p.every(isFinite)) { numCols.push(p.length); if (numCols.length >= 3) break; }
+  }
+  if (numCols.length >= 2 && numCols.every((n) => n === 2)) return 'T';
+  return 'R';
+}
 const T_PERCENT_HEADER_RE = /(%T\b|T\s*%|T\s*\(\s*%\s*\)|\(\s*%\s*T?\s*\)|\bpercent\b|百分比)/i;
 function headerMentionsPercent(lines) {
   for (const raw of lines.slice(0, 20)) {
@@ -1163,5 +1197,5 @@ const PD = (() => {
 })();
 
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps, emaEpsilon, resolveMaterialSpec,
-  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, SPLIT_HEADER_HINT, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);
