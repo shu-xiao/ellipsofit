@@ -37,6 +37,7 @@ from plotly.subplots import make_subplots
 
 from ellipsometry.core.io import read_reflection, read_transmission
 from ellipsometry.core.dispersion import MaterialLibrary, OSC_PARAMS, osc_param_labels
+from ellipsometry.core.units import HC_eVnm
 
 # 有 WVASE style 選項的振盪器與選項說明
 STYLE_TYPES = {'lorentz', 'gaussian', 'harmonic', 'tolo', 'cppb'}
@@ -989,7 +990,7 @@ def _render_live_preview():
                 en_val = osc.get('en', 0)
                 if en_val <= 0:
                     continue
-                x_marker = en_val if prev_unit == 'eV' else 1239.84 / en_val
+                x_marker = en_val if prev_unit == 'eV' else HC_eVnm / en_val
                 # 範圍內才畫
                 if X_arr.min() <= x_marker <= X_arr.max():
                     for col in (1, 2):

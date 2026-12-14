@@ -29,7 +29,7 @@ from scipy.interpolate import PchipInterpolator, CubicSpline
 from . import oscillators as _osc
 from .units import nm_to_eV, HC_eVnm
 
-# 1 cm⁻¹ 對應的光子能量 (eV)：hc = 1239.84198 eV·nm → 1 cm⁻¹ = 1e-7 nm⁻¹
+# 1 cm⁻¹ 對應的光子能量 (eV)：hc = HC_eVnm (1239.841984 eV·nm) → 1 cm⁻¹ = 1e-7 nm⁻¹
 _CM1_TO_EV = HC_eVnm * 1e-7
 
 
@@ -166,8 +166,10 @@ class PolynomialNK(DispersionModel):
         # 多項式由低次到高次評估
         n = np.polynomial.polynomial.polyval(E, self.n_coeffs)
         k = np.polynomial.polynomial.polyval(E, self.k_coeffs)
-        # 避免 k < 0
-        k = np.maximum(k, 0.0)
+        # 避免 k < 0：取絕對值而非夾在 0。
+        # np.maximum(k, 0) 在 k < 0 的區段對係數的梯度是 0，Jacobian 整段消失、LM 會卡住；
+        # |k| 在 k ≥ 0 時數值完全不變，k < 0 時仍有梯度（±1），擬合可以把係數拉回來。
+        k = np.abs(k)
         nc = n + 1j * k
         return nc * nc
 

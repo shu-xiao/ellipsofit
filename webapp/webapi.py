@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from ellipsometry.core.dispersion import MaterialLibrary, create_dispersion
+from ellipsometry.core.units import HC_eVnm
 from ellipsometry.core.fitter import Fitter
 from ellipsometry.core.io import (EllipsometryData, align_transmission,
                                   read_psi_delta, read_reflection, read_transmission)
@@ -288,7 +289,7 @@ def material_eps(spec_json: str, e_json: str) -> str:
     """材料在能量格點上的 ε1、ε2；GenOsc 另外回傳每個振盪器單獨的 ε2（拖曳把手用）"""
     spec = json.loads(spec_json)
     E = np.asarray(json.loads(e_json), dtype=float)
-    wl = 1239.84193 / E
+    wl = HC_eVnm / E
     m = create_dispersion(spec)
     eps = m.n_complex(wl) ** 2
     parts = []
