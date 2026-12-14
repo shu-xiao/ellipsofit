@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ellipsofit 橢偏擬合</title>
+<meta name="description" content="ellipsofit：免安裝瀏覽器光譜橢偏（Ψ, Δ, T）擬合工具。支援 Quick/Full Auto fit、WVASE/簡易 eV 檔與本機曲線圖取點（Ctrl+V）、GenOsc/EMA 粗糙層、Global fit 與 Excel CSV/HTML 報告匯出。詳見 llms.txt。">
+<link rel="alternate" type="text/plain" href="llms.txt" title="AI Usage Guide (llms.txt)">
 <meta name="claude:search" content="A browser ellipsometry fitting tool: upload Psi/Delta data exported from a spectroscopic ellipsometer, build a layer stack with library materials, Cauchy or general oscillator models, and run a least-squares fit with MSE, 90% confidence limits and correlations. Dense engineering panel layout with a cobalt title strip, controls on the left and fit plots on the right. Similar to WVASE or CompleteEASE model fitting.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
@@ -118,6 +120,16 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
 </style>
 </head>
 <body>
+<noscript><section style="max-width:860px;margin:16px auto;padding:16px;border:1px solid #ccc;border-radius:8px">
+ <h2>ellipsofit 使用說明（給無 JS 瀏覽器與 AI 讀取）</h2>
+ <p>ellipsofit 是純瀏覽器運算的光譜橢偏（Spectroscopic Ellipsometry）擬合工具（Pyodide + JS），資料不會上傳。完整 AI 指南請見 <a href="llms.txt">llms.txt</a>。</p>
+ <ol>
+  <li><b>上傳資料</b>：支援 WVASE 匯出 .dat（Ψ, Δ, T，含 nm / eV / Å / µm / cm⁻¹）、簡易兩欄／寬格式／ΨΔ 分開檔（預設 nm，表頭含 eV 自動換算），或按「曲線圖取點（本機）」／Ctrl+V 貼上曲線截圖直接數位化。</li>
+  <li><b>Auto fit</b>：選基板與薄膜類別（金屬／半導體／絕緣體），按「開始 Auto fit」。Quick 會先套用建議模型並在背景精修 MSE 前 3 名候選與粗糙層 EMA／補振盪器變體；Full 採由簡入繁逐步建模。</li>
+  <li><b>檢視結果</b>：頂部顯示擬合厚度、MSE、帶隙 Eg（半導體）與迭代次數；分頁依序為 Ψ、Δ、T、ε₁ε₂、n k、殘差、⟨ε⟩ 量測、拖曳調振盪器。</li>
+  <li><b>進階與匯出</b>：進階功能提供 Global fit（第一項）、擬合範圍與 T 權重、迭代次數設定、Profile likelihood、逐點 n,k、厚度掃描、多樣品擬合，以及自選欄位 CSV（含 UTF-8 BOM 防 Excel 亂碼）與 HTML 報告。</li>
+ </ol>
+</section></noscript>
 <header>
  <h1>ellipsofit 橢偏擬合</h1>
  <p>上傳 Ψ/Δ 資料，疊好膜層模型，直接在瀏覽器裡擬合。資料不會離開你的電腦。</p>
@@ -403,7 +415,7 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
  </div>
  <details style="margin-top:12px"><summary>相關係數矩陣</summary><div class="scroll"><table id="corr"></table></div></details>
  <details><summary>Global fit 前 10 名起點</summary><div class="scroll"><table id="gtab"></table></div></details>
- <p class="note" style="margin-top:18px">計算核心是 ellipsofit（Python），以 Pyodide 在瀏覽器裡執行。MSE、90% 信賴區間與相關係數採用橢偏分析常用的定義。</p>
+ <p class="note" style="margin-top:18px">計算核心是 ellipsofit（Python），以 Pyodide 在瀏覽器裡執行。MSE、90% 信賴區間與相關係數採用橢偏分析常用的定義。<a href="llms.txt" target="_blank" rel="noopener">AI 使用說明（llms.txt）</a></p>
 </div>
 </main>
 <section class="flowDoc">
@@ -578,7 +590,7 @@ function startWorker() {
   if (m.type === 'status') { stage = m.text; $('prog').style.width = (m.step*25)+'%'; }
   else if (m.type === 'ready') { afterReady(); }
   else if (m.type === 'fatal') pyFail('Python 載入失敗：' + m.error);
-  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (progEl) progEl.textContent = '計算中… ' + t; else if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
+  else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (progEl) progEl.textContent = '計算中… ' + t; else if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else if (progEl) { progEl.textContent = `${progLabel}… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
   else if (pending[m.id]) { const {res, rej} = pending[m.id]; delete pending[m.id]; m.type === 'error' ? rej(m) : res(m.data); }
  };
 }
@@ -2340,6 +2352,27 @@ function fitAdviceText(r, c) {
  if (!tips.length && r.mse <= 2.0) tips.push('擬合收斂良好，可直接檢視右側曲線或匯出光學常數 CSV');
  return tips.length ? `<div class="note" style="margin:4px 0 0;color:var(--ink)">💡 建議：${esc(tips.join('；'))}。</div>` : '';
 }
+function candToModel(c, start) {
+ const m = clone(start);
+ if (c.refinedModel) return clone(c.refinedModel);
+ if (c.model) return clone(c.model);
+ if (c.quick) {
+  m.layers[c.film] = quickToLayer(m.layers[c.film], c);
+  if (c.subOpaque) m.layers[m.layers.length - 1].subThk = '';
+  if (c.roughness) {
+   const rl = roughLayer();
+   rl.thk = P(+(+c.roughness.thickness).toPrecision(6), true, 0, 100);
+   m.layers.splice(c.film, 0, rl);
+  }
+  if (c.model_options) {
+   if (c.model_options.backside_reflections != null) m.mo.back = c.model_options.backside_reflections;
+   if (c.model_options.angle_offset != null) m.mo.aoi = P(+(+c.model_options.angle_offset).toPrecision(5), true, -2, 2);
+  }
+ } else {
+  m.layers[c.film] = oscToLayer(m.layers[c.film], c);
+ }
+ return m;
+}
 async function applyCandidate(ci, opt = {}) {
  const c = autoCands[ci]; if (!c) return false;
  const myGen = opt.gen != null ? opt.gen : (++autoGen);
@@ -2352,22 +2385,7 @@ async function applyCandidate(ci, opt = {}) {
  const verb = auto ? '已自動套用建議模型' : '已套用';
  if (note) { note.innerHTML = `步驟 1/2：${verb}「${esc(c.label)}」並計算預覽曲線…`; if (!auto) note.scrollIntoView({behavior: 'smooth', block: 'center'}); }
  // 一律從 Auto fit 開始前的快照重組模型，避免切換含／不含粗糙層的候選留下殘留層
- model = clone(start);
- if (c.model) model = clone(c.model);
- else if (c.quick) {
-  model.layers[c.film] = quickToLayer(model.layers[c.film], c);
-  if (c.subOpaque) model.layers[model.layers.length - 1].subThk = '';
-  if (c.roughness) {
-   const rl = roughLayer();
-   rl.thk = P(+(+c.roughness.thickness).toPrecision(6), true, 0, 100);
-   model.layers.splice(c.film, 0, rl);
-  }
-  if (c.model_options) {
-   if (c.model_options.backside_reflections != null) model.mo.back = c.model_options.backside_reflections;
-   if (c.model_options.angle_offset != null) model.mo.aoi = P(+(+c.model_options.angle_offset).toPrecision(5), true, -2, 2);
-  }
- }
- else model.layers[c.film] = oscToLayer(model.layers[c.film], c);
+ model = candToModel(c, start);
  renderLayers(); save();
  // 先用候選參數算一次模型立刻顯示曲線；完整擬合接著在背景跑，跑完再更新
  await run('sim');
@@ -2381,6 +2399,59 @@ async function applyCandidate(ci, opt = {}) {
   ? `✓ ${verb}「${esc(c.label)}」，完整擬合完成：MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}（迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
   : `${verb}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
  return ok;
+}
+async function runQuickAltFits(myGen) {
+ const box = $('bgAltNote');
+ if (myGen !== autoGen || !box || autoCands.length < 2) return;
+ // 挑除第 1 名外 MSE 最小的 2 個候選（共精修前 3 名）
+ const picks = autoCands.map((c, idx) => ({c, idx})).slice(1)
+  .filter(({c}) => c && c.mse != null && isFinite(+c.mse))
+  .sort((a, b) => a.c.mse - b.c.mse).slice(0, 2);
+ if (!picks.length) return;
+ const base = autoBaseModel ? clone(autoBaseModel) : clone(model);
+ const curMse = (lastRes && lastRes.kind === 'fit' && lastRes.mse != null) ? lastRes.mse : (autoCands[0] && autoCands[0].mse);
+ const curThk = primaryFilmKpis().thk;
+ const findings = [];
+ busy = true; setButtons();
+ progLabel = '背景精修候選'; progEl = box;
+ try {
+  for (let k = 0; k < picks.length; k++) {
+   if (myGen !== autoGen) break;
+   const {c, idx} = picks[k];
+   progLabel = `背景精修第 ${k + 2} 名（${k + 1}/${picks.length}）`;
+   box.textContent = `背景精修 MSE 第 ${k + 2} 小候選（${k + 1}/${picks.length}）：${c.label}…`;
+   const altM = candToModel(c, base);
+   const {job: altJob, refs: altRefs} = buildConfig(altM);
+   altJob.model.fit.max_iter = getAutoIter().apply;
+   try {
+    const r = await call('fit', {cfg: JSON.stringify(altJob)});
+    if (myGen !== autoGen) break;
+    for (const [pk, pv] of Object.entries(r.params || {})) if (altRefs[pk] && (r.vary || []).includes(pk)) altRefs[pk].v = +(+pv).toPrecision(7);
+    const filmL = altM.layers[c.film] || altM.layers[1];
+    const altThk = filmL && filmL.thk ? num(filmL.thk.v, c.thickness) : c.thickness;
+    c.refinedModel = altM; c.refinedMse = r.mse; c.refinedThk = altThk;
+    const better = curMse != null && (r.mse < curMse * 0.95 || r.mse < curMse - 0.5);
+    const diffThk = altThk != null && curThk != null && Math.abs(altThk - curThk) > Math.max(2.0, 0.1 * Math.max(altThk, curThk));
+    const distinct = !better && diffThk && curMse != null && r.mse <= curMse * 1.35 + 1.0;
+    if (better || distinct) findings.push({idx, c, mse: r.mse, thk: altThk, kind: better ? 'better' : 'distinct', rank: k + 2});
+   } catch(e) { /* 單一候選失敗不中斷其他候選 */ }
+  }
+ } finally {
+  progEl = null;
+  if (myGen === autoGen) { busy = false; setButtons(); }
+ }
+ if (myGen !== autoGen) return;
+ if (findings.length) {
+  box.innerHTML = findings.map(f => {
+   const head = f.kind === 'better'
+    ? `<b>💡 背景精修第 ${f.rank} 名候選找到更低 MSE：</b>`
+    : `<b>⚠ 背景精修第 ${f.rank} 名候選收斂到不同解：</b>`;
+   const btn = f.kind === 'better' ? '套用這個更佳解' : '切換比較這個解';
+   return `<div class="cand applied" style="margin:6px 0">${head}${esc(f.c.label)}（厚度 <b>${fmt(f.thk)} nm</b>、MSE <b>${fmt(f.mse)}</b>；目前厚度 ${fmt(curThk)} nm、MSE ${fmt(curMse)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${f.idx}">${btn}</button></div></div>`;
+  }).join('');
+ } else {
+  box.textContent = `背景精修前 ${picks.length + 1} 名候選完成，均收斂至相近解（無更優或明顯不同的替代解）。`;
+ }
 }
 async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  const box = $('bgExtraNote');
@@ -2624,7 +2695,7 @@ async function autoQ() {
   const L = model.layers[film]; best = autoCands[0] || null;
   $('autoInfo').innerHTML = !best ? 'Quick auto fit 沒有找到可用的結果' :
    `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方可隨時切換其他候選：` +
-   `<div id="applyNote"></div><div id="bgExtraNote" class="note" style="margin:6px 0"></div>` +
+   `<div id="applyNote"></div><div id="bgAltNote" class="note" style="margin:6px 0"></div><div id="bgExtraNote" class="note" style="margin:6px 0"></div>` +
    // 左欄只有 420 px：候選用卡片，不用寬表格
    autoCands.map((c, i) => candCardHtml(c, i, i === 0)).join('') +
    `<div id="extraCands"></div>` +
@@ -2634,6 +2705,7 @@ async function autoQ() {
  busy = false; setButtons();
  if (best && myGen === autoGen) {
   await applyCandidate(0, {auto: true, gen: myGen});
+  await runQuickAltFits(myGen);
   await runQuickExtra(job, opts, best, myGen);
  }
 }

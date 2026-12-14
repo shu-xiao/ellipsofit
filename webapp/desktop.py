@@ -274,6 +274,8 @@ def make_handler(app: App, port: int):
                 return self._send(200, (HERE / 'core.js').read_bytes(), 'text/javascript; charset=utf-8')
             if path == '/digitize.js':
                 return self._send(200, (HERE / 'digitize.js').read_bytes(), 'text/javascript; charset=utf-8')
+            if path == '/llms.txt':
+                return self._send(200, (HERE / 'llms.txt').read_bytes(), 'text/plain; charset=utf-8')
             if path == '/jsmat.json':
                 return self._send(200, app.jsmat(), 'application/json')
             if path == '/plotly-basic.min.js':

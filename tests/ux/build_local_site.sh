@@ -14,7 +14,7 @@ fi
 python webapp/build_bundle.py --site-packages "$SP"
 mkdir -p "$SITE"
 python webapp/make_standalone.py webapp/dist/index.html "$SITE/index.html"
-cp -r webapp/dist/worker.js webapp/dist/pylib.json webapp/dist/core.js webapp/dist/digitize.js webapp/dist/jsmat.json webapp/dist/pyodide "$SITE/"
+cp -r webapp/dist/worker.js webapp/dist/pylib.json webapp/dist/core.js webapp/dist/digitize.js webapp/dist/llms.txt webapp/dist/jsmat.json webapp/dist/pyodide "$SITE/"
 cp webapp/demo_R.dat webapp/demo_T.dat "$SITE/" 2>/dev/null || true
 # Plotly：頁面先找本機 plotly-basic.min.js，找不到才走 cdn.plot.ly（沙箱常被擋）
 [ -f "$SITE/plotly-basic.min.js" ] || curl -fsSL -o "$SITE/plotly-basic.min.js" \
