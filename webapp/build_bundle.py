@@ -106,6 +106,7 @@ def main():
     (dist / 'pylib.json').write_text(json.dumps(files, ensure_ascii=False), encoding='utf-8')
     shutil.copy(HERE / 'worker.js', dist / 'worker.js')
     shutil.copy(HERE / 'core.js', dist / 'core.js')
+    shutil.copy(HERE / 'digitize.js', dist / 'digitize.js')
     # JS 計算核心用的材料表（開頁就能預覽，不用等 Pyodide）
     import subprocess, sys
     subprocess.run([sys.executable, str(HERE / 'build_jsmat.py'), str(dist / 'pylib.json'), str(dist / 'jsmat.json')], check=True)

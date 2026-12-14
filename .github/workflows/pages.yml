@@ -77,7 +77,7 @@ jobs:
           PY
           mkdir -p site
           python webapp/make_standalone.py webapp/dist/index.html site/index.html
-          cp -r webapp/dist/worker.js webapp/dist/pylib.json webapp/dist/core.js webapp/dist/jsmat.json webapp/dist/pyodide site/
+          cp -r webapp/dist/worker.js webapp/dist/pylib.json webapp/dist/core.js webapp/dist/digitize.js webapp/dist/jsmat.json webapp/dist/pyodide site/
           touch site/.nojekyll
           du -sh site
 

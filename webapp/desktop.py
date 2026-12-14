@@ -272,6 +272,8 @@ def make_handler(app: App, port: int):
             # 頁面用的靜態檔：JS 核心、材料表（plotly 不附，頁面會改從 CDN 載）
             if path == '/core.js':
                 return self._send(200, (HERE / 'core.js').read_bytes(), 'text/javascript; charset=utf-8')
+            if path == '/digitize.js':
+                return self._send(200, (HERE / 'digitize.js').read_bytes(), 'text/javascript; charset=utf-8')
             if path == '/jsmat.json':
                 return self._send(200, app.jsmat(), 'application/json')
             if path == '/plotly-basic.min.js':
