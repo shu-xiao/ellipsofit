@@ -37,7 +37,7 @@ ROOT = HERE.parent
 # 頁面可以呼叫的 webapi 函式（其他名稱一律拒絕）
 ALLOWED = {'materials', 'register_material', 'load_reflection', 'load_transmission',
            'clear_transmission', 'simulate', 'fit', 'material_nk', 'material_eps', 'staged',
-           'load_sample', 'remove_sample', 'multi_fit', 'generate', 'quick', 'advanced',
+           'load_sample', 'remove_sample', 'multi_fit', 'generate', 'quick', 'quick_extra', 'advanced',
            'load_reflection_split'}
 
 
@@ -80,7 +80,7 @@ def backend_main(conn):
                 fn = getattr(webapi, cmd)
                 if cmd in ('fit', 'multi_fit'):
                     out = fn(args['cfg'], progress)
-                elif cmd in ('staged', 'quick'):
+                elif cmd in ('staged', 'quick', 'quick_extra'):
                     out = fn(args['cfg'], args['opts'], progress)
                 elif cmd == 'advanced':
                     out = fn(args['kind'], args['cfg'], args['opts'], progress)

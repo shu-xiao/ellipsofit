@@ -1546,6 +1546,33 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
             rb = _quick_read_back(rbest, idx, rep_b)[1]
             trials_v.append((f'去掉振幅為 0 的 {names}', {**rb, 'oscs': [o for j, o in enumerate(rb['oscs']) if j not in dead]},
                              thk_b, True))
+        # 常駐結構精簡變體：非 Drude 振盪器 ≥ 2 個時試著拿掉貢獻最小（或與另一峰最接近）的 1 個，
+        # 即使相關性低於 PRUNE_CORR（0.98）也能直接比較「少 1 個 Lorentz」的 AIC 與簡潔度
+        rb_now = _quick_read_back(rbest, idx, rep_b)[1]
+        non_drude = [j for j, o in enumerate(rb_now['oscs']) if o['type'] != 'drude' and j not in dead]
+        if len(non_drude) >= 2:
+            def _osc_strength(j):
+                o = rb_now['oscs'][j]
+                return abs(float(o.get('amp', 0.0))) * max(abs(float(o.get('br', 1.0))), 1e-3)
+
+            drop_j = None
+            best_overlap = None
+            for a_i in range(len(non_drude)):
+                for b_i in range(a_i + 1, len(non_drude)):
+                    ja, jb = non_drude[a_i], non_drude[b_i]
+                    oa, ob = rb_now['oscs'][ja], rb_now['oscs'][jb]
+                    if 'en' in oa and 'en' in ob:
+                        gap = abs(float(oa['en']) - float(ob['en']))
+                        w = 0.5 * (abs(float(oa.get('br', 0.5))) + abs(float(ob.get('br', 0.5))))
+                        if gap < w and (best_overlap is None or gap < best_overlap):
+                            best_overlap = gap
+                            drop_j = ja if _osc_strength(ja) <= _osc_strength(jb) else jb
+            if drop_j is None:
+                drop_j = min(non_drude, key=_osc_strength)
+            otype = OSC_NAME.get(rb_now['oscs'][drop_j]['type'], rb_now['oscs'][drop_j]['type'])
+            trials_v.append((f'少 1 個 {otype}（簡化）',
+                             {**rb_now, 'oscs': [o for k, o in enumerate(rb_now['oscs']) if k != drop_j]},
+                             thk_b, True))
         rep_e1 = {**rep_b, 'e1': 1.0, 'fit_e1': False}
         trials_v.append(('e1 offset 固定為 1', rep_e1, thk_b, True))
         if thickness_guess:
@@ -1591,3 +1618,307 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
 def _eps_of_rep(rep, E):
     m = create_dispersion(quick_spec(rep, fit=False))
     return m.n_complex(HC / E) ** 2
+
+
+def _wavelength_residual_profile(cfg: dict, data: EllipsometryData, T: Optional[TransmissionData]):
+    """計算目前模型在各波長的加權 Ψ/Δ 均方殘差，回傳 (wl, rms_per_wl)"""
+    f = Fitter(cfg, data, T)
+    _, res = f._forward(f.params, compute_T=False)
+    sp = data.sigma_psi if data.sigma_psi is not None else float((cfg.get('fit', {}).get('weighting') or {}).get('sigma_psi', 0.05))
+    sd = data.sigma_delta if data.sigma_delta is not None else float((cfg.get('fit', {}).get('weighting') or {}).get('sigma_delta', 0.1))
+    dpsi = (res.psi - data.psi) / sp
+    ddel = _delta_residual(res.delta, data.delta) / sd
+    rms = np.sqrt(0.5 * np.mean(dpsi ** 2 + ddel ** 2, axis=1))
+    return data.wavelength, rms
+
+
+def quick_extra_variants(cfg: dict, data: EllipsometryData,
+                         T: Optional[TransmissionData] = None,
+                         base_cand: Optional[dict] = None,
+                         *, film_index: int = 1,
+                         material: str = 'metal',
+                         thickness_guess: Optional[float] = None,
+                         substrate_opaque: Optional[bool] = None,
+                         progress=None) -> dict:
+    """Quick Auto fit 第二階段（背景條件變體）：僅在基本／已套用解仍欠擬合時觸發。
+
+    不改變第一階段速度（好擬的資料 MSE ≤ 2.0 直接略過，零額外耗時）。
+    條件觸發順序（one-at-a-time，不做排列組合）：
+      1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA）：thk ≥ 5 nm 且 MSE > 2.0
+      2. 欠擬合補 1 個關鍵振盪器（MSE > 3.0）：
+         - metal：在最大殘差能量處補 +1 Lorentz
+         - semiconductor：補 +1 Drude（尚未含 Drude 時，救 TCO／高摻雜）
+         - insulator：短波長前 25% 殘差 > 3× 長波長時補 +1 Tauc-Lorentz
+      3. 進階診斷變體（MSE > 3.0）：
+         - 透明有限厚基板、未上傳 T、長波長殘差偏高 → 試開背面反射
+         - 多角度 → 試放開 angle_offset（±1.5°，僅作診斷提示）
+    """
+    import time
+    t0 = time.time()
+    say = progress or (lambda s: None)
+    if not base_cand:
+        return {'candidates': [], 'tested': [], 'skipped': True, 'reason': '缺少基準候選', 'elapsed': 0.0}
+
+    base_mse = float(base_cand.get('mse') or 0.0)
+    base_aic = float(base_cand.get('aic') or 0.0)
+    base_thk = float(base_cand.get('thickness') or 0.0)
+    if base_mse <= 2.0:
+        return {'candidates': [], 'tested': [], 'skipped': True,
+                'reason': f'MSE 已夠好（{base_mse:.2f} ≤ 2.0）', 'elapsed': 0.0}
+
+    idx = int(film_index)
+    name = _CLASS_NAME.get(material, material)
+    if substrate_opaque is None:
+        substrate_opaque = T is None
+    base_cfg = _opaque_substrate(cfg) if substrate_opaque else copy.deepcopy(cfg)
+
+    E = HC / data.wavelength
+    Emin, Emax = float(E.min()), float(E.max())
+    Egrid = np.linspace(Emin, Emax, 200)
+    if thickness_guess:
+        g = float(thickness_guess)
+        thk_bounds = (max(0.1, g / 10.0), g * 10.0)
+    else:
+        thk_bounds = (0.1, 1000.0)
+
+    is_lib = isinstance(base_cand.get('material_spec'), str)
+    rep_b = None if is_lib else {
+        'e1': float(base_cand.get('e1_offset', 2.0)),
+        'fit_e1': bool(base_cand.get('fit_e1', True)),
+        'oscs': copy.deepcopy(base_cand.get('oscillators') or []),
+        'pole': copy.deepcopy(base_cand.get('pole')),
+    }
+
+    # 用基準候選算一次波長殘差分布（供補振盪器位置與 UV/IR 比例判斷）
+    if is_lib:
+        cur_cfg = _with_film(base_cfg, idx, base_cand['material_spec'], base_thk, True, thk_bounds)
+    else:
+        cur_cfg = _with_film(base_cfg, idx, quick_spec(rep_b), base_thk, bool(base_cand.get('fit_thickness', True)), thk_bounds)
+    try:
+        wl_arr, rms_wl = _wavelength_residual_profile(cur_cfg, data, T)
+        order_wl = np.argsort(wl_arr)
+        rms_s = rms_wl[order_wl]
+        wl_s = wl_arr[order_wl]
+        n_w = len(wl_s)
+        q25 = max(1, n_w // 4)
+        q50 = max(1, n_w // 2)
+        q30 = max(1, (3 * n_w) // 10)
+        uv_rms = float(np.mean(rms_s[:q25]))
+        ir_rms_half = float(np.mean(rms_s[n_w - q50:]))
+        ir_rms_30 = float(np.mean(rms_s[n_w - q30:]))
+        uv_ratio = uv_rms / max(ir_rms_half, 1e-9)
+        ir_ratio = ir_rms_30 / max(uv_rms, 1e-9)
+        E_worst = float(np.clip(HC / float(wl_s[int(np.argmax(rms_s))]), Emin + 0.1, Emax + 0.5))
+    except Exception:
+        uv_ratio, ir_ratio, E_worst = 1.0, 1.0, 0.5 * (Emin + Emax)
+
+    cands = []
+    tested = []
+
+    def _build_cand(label, r, *, rep_c, thk_c, fit_thk=True, film_idx_r=idx,
+                    roughness=None, model_options=None, diagnostic=False, extra_note=None):
+        if rep_c is None:
+            t_out = float(r.params.get(f'L{film_idx_r}__thickness', thk_c))
+            c = {'label': label, 'mse': float(r.mse), 'aic': _aic(r), 'n_param': int(r.n_param),
+                 'max_corr': _max_corr_quick(r, film_idx_r), 'thickness': t_out, 'fit_thickness': fit_thk,
+                 'e1_offset': None, 'fit_e1': False, 'oscillators': [], 'pole': None,
+                 'material_spec': base_cand['material_spec'], 'min_e2': 0.0,
+                 'fom90': r.params_fom90 or {},
+                 'at_bounds': _at_bounds(r, {}, film_idx_r, thk_bounds if fit_thk else (0, np.inf))}
+        else:
+            spec = quick_spec(rep_c, fit=True)
+            t_out, rep_out = _quick_read_back(r, film_idx_r, rep_c)
+            t_out = t_out if t_out is not None else thk_c
+            eps = _eps_of_rep(rep_out, Egrid)
+            c = {'label': label, 'mse': float(r.mse), 'aic': _aic(r), 'n_param': int(r.n_param),
+                 'max_corr': _max_corr_quick(r, film_idx_r), 'thickness': float(t_out), 'fit_thickness': fit_thk,
+                 'e1_offset': rep_out['e1'], 'fit_e1': rep_out.get('fit_e1', True),
+                 'oscillators': rep_out['oscs'], 'pole': rep_out['pole'],
+                 'material_spec': quick_spec(rep_out, fit=False),
+                 'min_e2': float(np.min(np.imag(eps))), 'fom90': r.params_fom90 or {},
+                 'at_bounds': _at_bounds(r, spec, film_idx_r, thk_bounds if fit_thk else (0, np.inf))}
+        c['light'], c['reasons'] = _judge(c, thickness_guess, None, material)
+        if extra_note:
+            c['reasons'].append(extra_note)
+        c['dAIC'] = float(c['aic'] - base_aic)
+        c['roughness'] = roughness
+        c['model_options'] = model_options
+        c['diagnostic'] = bool(diagnostic)
+        c['extra'] = True
+        c['better'] = bool(
+            (not diagnostic)
+            and c['min_e2'] >= -1e-3
+            and c['light'] != 'red'
+            and c['mse'] < 0.85 * base_mse
+            and c['aic'] < base_aic - 4.0
+        )
+        return c
+
+    # ---- 1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA，thk ≥ 5 nm 且 MSE > 2.0）----
+    prev_mat = base_cfg['layers'][idx - 1].get('material') if idx > 0 else None
+    has_rough_above = isinstance(prev_mat, dict) and str(prev_mat.get('model', '')).lower() == 'ema'
+    if base_thk >= 5.0 and base_mse > 2.0 and not has_rough_above:
+        tested.append('表面粗糙層')
+        say(f'{name}（背景）：試加 50% Bruggeman 表面粗糙層')
+        try:
+            r_hi = min(50.0, max(5.0, 0.5 * base_thk))
+            rough_layer = {
+                'name': '表面粗糙層',
+                'thickness': min(2.0, 0.25 * base_thk),
+                'coherent': True,
+                'fit_thickness': True,
+                'thickness_bounds': [0.0, r_hi],
+                'material': {
+                    'model': 'ema', 'ema_type': 'bruggeman',
+                    'material_a': 'below', 'material_b': 'air',
+                    'params': {'fraction': 0.5, 'depolarization': 1.0 / 3.0},
+                    'fit': [], 'bounds': {'fraction': [0.0, 1.0], 'depolarization': [0.0, 1.0]},
+                },
+            }
+            # Step 1：先固定膜層色散、只擬粗糙層厚度與主膜厚度
+            c1 = copy.deepcopy(base_cfg)
+            c1['layers'].insert(idx, copy.deepcopy(rough_layer))
+            if is_lib:
+                c1 = _with_film(c1, idx + 1, base_cand['material_spec'], base_thk, True, thk_bounds)
+            else:
+                c1 = _with_film(c1, idx + 1, quick_spec(rep_b, fit=False), base_thk, True, thk_bounds)
+            r1 = _fit(c1, data, T, 20)
+            rt1 = float(r1.params.get(f'L{idx}__thickness', 2.0))
+            ft1 = float(r1.params.get(f'L{idx + 1}__thickness', base_thk))
+
+            # Step 2：全部放開精修
+            c2 = copy.deepcopy(base_cfg)
+            rl2 = copy.deepcopy(rough_layer)
+            rl2['thickness'] = max(0.05, min(rt1, r_hi - 0.05))
+            c2['layers'].insert(idx, rl2)
+            if is_lib:
+                c2 = _with_film(c2, idx + 1, base_cand['material_spec'], ft1, True, thk_bounds)
+            else:
+                c2 = _with_film(c2, idx + 1, quick_spec(rep_b, fit=True), ft1, True, thk_bounds)
+            r2 = _fit(c2, data, T, 40)
+            rt2 = float(r2.params.get(f'L{idx}__thickness', rt1))
+            rep_final = rep_b
+            # 加入粗糙層後，原本硬湊粗糙度的多餘振盪器或 UV pole 振幅可能歸零（停在下限變紅燈）→ 去掉歸零項再微調
+            if rep_b is not None:
+                ft2, rep_out2 = _quick_read_back(r2, idx + 1, rep_b)
+                lo_a, hi_a = QUICK_BOUNDS['amp']
+                alive = [o for o in rep_out2['oscs']
+                         if o['type'] == 'drude' or float(o.get('amp', 1.0)) > lo_a + 1e-5 * (hi_a - lo_a)]
+                pole_dead = bool(rep_out2.get('pole')) and float(rep_out2['pole'].get('magnitude', 1.0)) <= 1e-4
+                if (alive and len(alive) < len(rep_out2['oscs'])) or pole_dead:
+                    rep_trim = {**rep_out2, 'oscs': alive or rep_out2['oscs'],
+                                'pole': None if pole_dead else rep_out2.get('pole')}
+                    c3 = copy.deepcopy(base_cfg)
+                    rl3 = copy.deepcopy(rough_layer)
+                    rl3['thickness'] = max(0.05, min(rt2, r_hi - 0.05))
+                    c3['layers'].insert(idx, rl3)
+                    c3 = _with_film(c3, idx + 1, quick_spec(rep_trim, fit=True),
+                                    ft2 if ft2 is not None else ft1, True, thk_bounds)
+                    r3 = _fit(c3, data, T, 35)
+                    if r3.mse <= 1.05 * max(r2.mse, 1e-6):
+                        r2, rep_final = r3, rep_trim
+                        rt2 = float(r2.params.get(f'L{idx}__thickness', rt2))
+            if rt2 > 0.05 or r2.mse < 0.95 * base_mse:
+                cands.append(_build_cand(
+                    f'{name}：＋ 表面粗糙層（{rt2:.2f} nm，50% Bruggeman）',
+                    r2, rep_c=rep_final, thk_c=ft1, fit_thk=True, film_idx_r=idx + 1,
+                    roughness={'thickness': rt2, 'fraction': 0.5, 'ema_type': 'bruggeman'},
+                    extra_note=f'加入 50% void Bruggeman 粗糙層（厚度 {rt2:.2f} nm），與主膜即時連動',
+                ))
+        except Exception as ex:
+            say(f'{name}（背景）：表面粗糙層嘗試失敗 {ex}')
+
+    # ---- 2. 欠擬合補 1 個關鍵振盪器（MSE > 3.0）----
+    if base_mse > 3.0 and rep_b is not None:
+        add_trials = []
+        osc_types = {o['type'] for o in rep_b['oscs']}
+        if material == 'metal':
+            new_osc = {'type': 'lorentz', 'amp': 2.0, 'en': round(E_worst, 3), 'br': 1.0}
+            add_trials.append((f'補 1 個 Lorentz（@ {E_worst:.2f} eV）',
+                               {**rep_b, 'oscs': rep_b['oscs'] + [new_osc]}))
+        elif material == 'semiconductor' and 'drude' not in osc_types:
+            new_osc = {'type': 'drude', 'amp': 5.0, 'br': 0.5}
+            add_trials.append(('補 1 個 Drude（TCO／高摻雜半導體）',
+                               {**rep_b, 'oscs': [new_osc] + rep_b['oscs']}))
+        elif material == 'insulator' and uv_ratio > 3.0 and 'tauc_lorentz' not in osc_types:
+            eg_init = max(0.5, round(Emax - 1.0, 2))
+            en_init = min(round(Emax + 0.8, 2), 8.0)
+            new_osc = {'type': 'tauc_lorentz', 'amp': 40.0, 'en': en_init, 'br': 1.5, 'Eg': eg_init}
+            add_trials.append(('補 1 個 UV Tauc-Lorentz（近 UV 吸收邊）',
+                               {**rep_b, 'oscs': rep_b['oscs'] + [new_osc]}))
+        for lab, rv in add_trials:
+            tested.append(lab)
+            say(f'{name}（背景）：試「{lab}」')
+            try:
+                rr = _fit(_with_film(base_cfg, idx, quick_spec(rv), base_thk, True, thk_bounds), data, T, 60)
+                cands.append(_build_cand(f'{name}：{lab}', rr, rep_c=rv, thk_c=base_thk, fit_thk=True))
+            except Exception as ex:
+                say(f'{name}（背景）：「{lab}」失敗 {ex}')
+
+    # ---- 3. 進階診斷變體（MSE > 3.0）----
+    if base_mse > 3.0:
+        # 3a. 透明有限厚基板、未上傳 T、長波長殘差偏大 → 試開背面反射
+        orig_sub = cfg['layers'][-1]
+        sub_t = orig_sub.get('thickness')
+        sub_finite = isinstance(sub_t, (int, float)) and np.isfinite(sub_t) and sub_t > 0
+        orig_back = (cfg.get('model_options') or {}).get('backside_reflections', 0)
+        if sub_finite and not orig_sub.get('coherent', True) and T is None and orig_back in (0, 0.0, '0', None) and ir_ratio > 1.5:
+            tested.append('開啟背面反射')
+            say(f'{name}（背景）：長波長殘差偏高，試開啟基板背面反射')
+            try:
+                cb = copy.deepcopy(cfg)
+                mo = cb.setdefault('model_options', {})
+                mo['backside_reflections'] = 1.0
+                mo['fit'] = list(dict.fromkeys(list(mo.get('fit') or []) + ['backside_reflections']))
+                mo.setdefault('bounds', {})['backside_reflections'] = [0.0, 5.0]
+                if is_lib:
+                    cb = _with_film(cb, idx, base_cand['material_spec'], base_thk, True, thk_bounds)
+                else:
+                    cb = _with_film(cb, idx, quick_spec(rep_b), base_thk, True, thk_bounds)
+                rb = _fit(cb, data, T, 40)
+                nb = float(rb.params.get('MO__backside_reflections', 1.0))
+                if nb > 0.05:
+                    cands.append(_build_cand(
+                        f'{name}：開啟背面反射（約 {nb:.2f} 次）',
+                        rb, rep_c=rep_b, thk_c=base_thk, fit_thk=True,
+                        model_options={'backside_reflections': round(nb, 3)},
+                        extra_note=f'透明基板未載入 T 時，長波長可能收到背面反射（擬合值 {nb:.2f}）',
+                    ))
+            except Exception as ex:
+                say(f'{name}（背景）：背面反射嘗試失敗 {ex}')
+
+        # 3b. 多角度 → 試放開 angle_offset（±1.5°，僅作診斷提示，不搶第一名）
+        orig_fit_mo = list((base_cfg.get('model_options') or {}).get('fit') or [])
+        if len(data.angles) >= 2 and 'angle_offset' not in orig_fit_mo:
+            tested.append('角度偏移診斷')
+            say(f'{name}（背景）：多角度診斷，試放開角度偏移（±1.5°）')
+            try:
+                ca = copy.deepcopy(base_cfg)
+                mo = ca.setdefault('model_options', {})
+                mo['angle_offset'] = 0.0
+                mo['fit'] = list(dict.fromkeys(list(mo.get('fit') or []) + ['angle_offset']))
+                mo.setdefault('bounds', {})['angle_offset'] = [-1.5, 1.5]
+                if is_lib:
+                    ca = _with_film(ca, idx, base_cand['material_spec'], base_thk, True, thk_bounds)
+                else:
+                    ca = _with_film(ca, idx, quick_spec(rep_b), base_thk, True, thk_bounds)
+                ra = _fit(ca, data, T, 40)
+                aoi = float(ra.params.get('MO__angle_offset', 0.0))
+                if abs(aoi) > 0.05 and ra.mse < 0.9 * base_mse:
+                    cands.append(_build_cand(
+                        f'{name}：診斷——角度偏移 {aoi:+.2f}°',
+                        ra, rep_c=rep_b, thk_c=base_thk, fit_thk=True,
+                        model_options={'angle_offset': round(aoi, 4)},
+                        diagnostic=True,
+                        extra_note=f'僅作儀器入射角校正診斷（偏移 {aoi:+.2f}°）；確認非樣品傾斜前建議先檢查模型本身',
+                    ))
+            except Exception as ex:
+                say(f'{name}（背景）：角度偏移診斷失敗 {ex}')
+
+    cands.sort(key=lambda c: (
+        c['diagnostic'],
+        c['min_e2'] < -1e-3,
+        c['light'] == 'red',
+        c['aic'],
+    ))
+    return {'candidates': cands, 'tested': tested, 'skipped': False, 'elapsed': time.time() - t0}

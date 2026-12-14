@@ -123,16 +123,19 @@ const scenarios = {
     const reds = await p.$$eval('button[data-cand]', bs => bs.filter(b => /🔴/.test((b.closest('tr') || b).textContent)).length);
     check('S2.9', '範例資料至少有一個候選不是紅燈', reds < cands.length, `🔴×${reds} / ${cands.length}`);
     if (cands.length) {
-      await p.click('button[data-cand="0"]');
-      // 套用後先顯示候選的結果，完整擬合在背景跑（跑完前就要看得到曲線和說明）
+      // Auto fit 完成後應直接自動套用建議候選：免手動點擊，右邊先顯示曲線、背景跑完完整擬合
       let early = '';
-      for (let i = 0; i < 60; i++) { early = await txt(p, '#applyNote'); if (/先顯示/.test(early)) break; await p.waitForTimeout(250); }
+      for (let i = 0; i < 60; i++) {
+        early = await txt(p, '#applyNote');
+        if (/已自動套用/.test(early) && /先顯示|跑完/.test(early)) break;
+        await p.waitForTimeout(250);
+      }
       const earlyFit = await p.evaluate(() => { const g = document.getElementById('plot'); return !!(g && g.data && g.data.some(t => /擬合/.test(t.name || ''))); });
-      check('S2.10a', '套用後先顯示候選結果，完整擬合在背景跑', /先顯示/.test(early) && earlyFit, early.slice(0, 120));
+      check('S2.10a', '完成後自動套用建議模型並顯示曲線，背景接續完整擬合', /已自動套用/.test(early) && earlyFit, early.slice(0, 120));
       const r = await waitFit(p);
-      check('S2.10', '套用後擬合完成', /完成：/.test(r), r.slice(0, 160));
-      const applied = await p.evaluate(() => [...document.querySelectorAll('tr, #applyNote, #autoInfo *')].some(e => e.offsetParent && /已套用/.test(e.textContent)));
-      check('S2.11', '套用後標出套用了哪個候選（「已套用」）', applied);
+      check('S2.10', '自動套用後背景完整擬合完成', /完成：/.test(r), r.slice(0, 160));
+      const applied = await p.evaluate(() => [...document.querySelectorAll('tr, #applyNote, #autoInfo *')].some(e => e.offsetParent && /已自動套用|已套用/.test(e.textContent)));
+      check('S2.11', '套用後標出套用了哪個候選（「已自動套用／已套用」）', applied);
       const resVisible = await p.$eval('#ptab', e => { const r = e.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; }).catch(() => false);
       check('S2.12', '套用後結果（參數表）在畫面內', resVisible);
       const undoVis = await p.evaluate(() => [...document.querySelectorAll('button')].some(b => b.offsetParent && !b.disabled && /復原/.test(b.textContent)));
