@@ -80,7 +80,7 @@ def transform(h: str) -> str:
         start = h.index("// 下載要透過 Claude 的 downloads 權限")
         end = h.index("const genBytes = ")
         h = h[:start] + "// 獨立版：一般瀏覽器下載（報告匯出等用 downloads 判斷能不能下載）\nconst downloads = true;\n" + SAVEBLOB + \
-            "async function download(name, text) { saveBlob(new Blob([text], {type: 'text/plain'}), name); setStatus(`已下載：${name}`); }\n" + h[end:]
+            "async function download(name, text) { const isCsv = /\\.csv$/i.test(name); const payload = isCsv && !text.startsWith('\\uFEFF') ? '\\uFEFF' + text : text; saveBlob(new Blob([payload], {type: isCsv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8'}), name); setStatus(`已下載：${name}`); }\n" + h[end:]
         rep("download('generated_R.txt', genOut.R_text)", "download('generated_R.dat', genOut.R_text)")
         rep("download('generated_T.txt', genOut.T_text)", "download('generated_T.dat', genOut.T_text)")
         rep('<p class="note" id="genDlNote" hidden>下載的檔案是橢偏儀 .dat 格式的文字檔，只能存成 .txt；要給其他軟體讀時把副檔名改成 .dat。這個網頁可以直接讀 .txt。</p>', '')

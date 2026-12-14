@@ -314,13 +314,15 @@ def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
             R_unp[:, j] = 0.5 * (o['Spp'] + o['Sss'])
 
     T = np.zeros(Nw) if compute_transmission else None
-    if compute_transmission and finite:
-        if substrate.coherent:
+    if compute_transmission:
+        if finite and substrate.coherent:
             T = one_angle(0.0, True)['T']
         else:
-            # 穿透：所有穿透光束都收（WVASE Et/pT 不受 Model|Options 光束數影響）
+            # 穿透：所有穿透光束都收（WVASE Et/pT 不受 Model|Options 光束數影響）；
+            # 若基板厚度未填（infinite），以 1 mm 非相干基板估算（透明基板近似無吸收、不透明基板自動歸零），避免回傳全 0 水平線
+            d_sub_T = substrate.thickness_nm if finite else 1e6
             T = incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
-                                         substrate.thickness_nm, n_exit, 0.0, wl,
+                                         d_sub_T, n_exit, 0.0, wl,
                                          n_back=np.inf, want_T=True, want_R=False)['T']
 
     return TMMResult(wavelength=wl, angles=list(aoi_deg_list),
