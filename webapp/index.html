@@ -102,6 +102,13 @@ body.m-auto .manual,body.m-man .autoonly{display:none!important}
 button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 #autoPanel .grid2>div[hidden]{display:none}
 .warn{background:light-dark(#fffbeb,#2b2108);border:1px solid light-dark(#f59e0b,#b45309);color:light-dark(#92400e,#fde68a);border-radius:8px;padding:7px 10px;font-size:13px;line-height:1.45;margin:0 0 8px}
+dialog#digDlg{width:min(96vw,960px);max-height:92vh;border:1px solid var(--line);border-radius:12px;padding:16px;background:var(--bg);color:var(--ink);overflow:auto}
+dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
+.digWrap{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-top:8px}
+.digCvs{width:100%;height:auto;max-height:56vh;border:1px solid var(--line);border-radius:8px;cursor:crosshair;touch-action:none;background:#111;display:block}
+.digChip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:14px;border:2px solid var(--line);background:var(--zone);font-size:13px;cursor:pointer}
+.digChip.on{border-color:var(--acc);font-weight:600}
+.digChip i{display:inline-block;width:10px;height:10px;border-radius:50%}
 body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;background:var(--bg);padding:8px 0 6px;border-top:1px solid var(--line);margin-top:8px}
 </style>
 </head>
@@ -132,15 +139,16 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
   <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tUnit" aria-label="穿透率單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">自動判斷</option><option value="fraction">分數 (0–1)</option><option value="percent">百分比 (%)</option></select><select id="tXUnit" aria-label="穿透橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
   </div>
-  <div class="srcbox"><h3>B · 上傳照片（Claude 讀圖）</h3>
-  <p class="note" id="photoNA" style="margin:0">檢查讀圖功能中…</p>
-  <div id="photoRow" hidden>
-   <div class="row"><label for="imgKind">照片內容</label><select id="imgKind" style="width:auto"><option value="A">自動（反射、穿透都讀）</option><option value="R">只讀反射 Ψ/Δ</option><option value="T">只讀穿透 T</option></select></div>
+  <div class="srcbox"><h3>B · 上傳照片／曲線圖</h3>
+  <div class="row" style="gap:6px;align-items:center"><button type="button" class="sm primary" id="btnDigitize">曲線圖取點（本機）</button><span class="note" style="margin:0">支援拍螢幕／Ctrl+V 貼圖，免 AI</span></div>
+  <p class="note" id="photoNA" hidden style="margin:4px 0 0"></p>
+  <div id="photoRow" hidden style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px">
+   <div class="row" style="gap:6px"><label for="imgKind">Claude 讀圖</label><select id="imgKind" style="width:auto"><option value="A">自動（R+T）</option><option value="R">只讀反射 Ψ/Δ</option><option value="T">只讀穿透 T</option></select><select id="imgSpeed" aria-label="讀圖速度" style="width:auto"><option value="fast">快速（預設）</option><option value="accurate">精準（較慢）</option></select></div>
    <div class="file" style="margin-top:4px"><input type="file" id="fImg" accept="image/*" capture="environment" multiple aria-label="選擇照片"></div>
-   <div class="row" style="margin-top:4px"><label for="imgAoi">照片沒標角度時用</label><input type="number" id="imgAoi" value="70" style="width:6em"><span class="note" style="margin:0">°</span></div>
+   <div class="row" style="margin-top:4px"><label for="imgAoi">沒標角度時用</label><input type="number" id="imgAoi" value="70" style="width:5em"><span class="note" style="margin:0">°</span></div>
    <div class="bar" id="imgBar" hidden><i id="imgProg"></i></div>
-   <div id="imgInfo" class="note"></div>
   </div>
+  <div id="imgInfo" class="note"></div>
   </div>
   <div class="row" style="margin-top:8px"><button class="sm" id="demo">載入範例：40 nm 吸收膜 / 藍寶石（R + T）</button></div>
   <div id="dataInfo" class="note"></div>
@@ -413,9 +421,54 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
  </div>
  </details>
 </section>
+<dialog id="digDlg" aria-label="曲線圖取點（本機）">
+ <div class="row" style="justify-content:space-between;margin-bottom:8px">
+  <h2 style="font-size:18px">曲線圖取點（本機快速追蹤）</h2>
+  <button type="button" class="sm" id="digClose">關閉</button>
+ </div>
+ <div class="row" style="gap:8px;margin-bottom:8px">
+  <input type="file" id="digFile" accept="image/*" capture="environment" aria-label="選擇曲線照片" style="width:auto;max-width:240px;font-size:14px">
+  <select id="digKind" aria-label="圖表類型" style="width:auto"><option value="psi">Ψ（反射）</option><option value="delta">Δ（反射）</option><option value="T">T（穿透）</option></select>
+  <select id="digXUnit" aria-label="橫軸單位" style="width:auto"><option value="nm">橫軸 nm</option><option value="ev">橫軸 eV</option></select>
+  <button type="button" class="sm" id="digAiAxis" hidden>AI 讀座標軸（快）</button>
+  <span class="note" style="margin:0">也可直接 <b>Ctrl+V</b> 貼上截圖</span>
+ </div>
+ <div class="row" style="gap:8px;margin-bottom:8px">
+  <label>X 起 <input type="number" step="any" id="digX0" value="300" style="width:5.5em"></label>
+  <label>X 迄 <input type="number" step="any" id="digX1" value="2100" style="width:5.5em"></label>
+  <label>Y 起 <input type="number" step="any" id="digY0" value="12" style="width:5em"></label>
+  <label>Y 迄 <input type="number" step="any" id="digY1" value="30" style="width:5em"></label>
+  <select id="digTUnit" aria-label="穿透單位" style="width:auto" hidden><option value="fraction">T 分數 (0–1)</option><option value="percent">T 百分比 (%)</option></select>
+  <label class="row" style="margin:0"><input type="checkbox" id="digExRed" checked> 排除紅線（Model Fit）</label>
+ </div>
+ <div class="row" style="gap:6px;margin-bottom:6px">
+  <span class="seg" role="tablist"><button type="button" class="sm on" id="digTabTrace">追曲線（點 1–2 下引導）</button><button type="button" class="sm" id="digTabQuad">微調圖框四角</button></span>
+  <label class="row" style="margin:0" id="digDarkLbl"><input type="checkbox" id="digShowDark"> 顯示去摩爾紋暗線圖</label>
+  <button type="button" class="sm" id="digAutoQuad">重新自動找框</button>
+  <button type="button" class="sm" id="digAutoOne">自動追目前曲線</button>
+  <button type="button" class="sm" id="digClrGuide">清除目前引導點</button>
+ </div>
+ <div id="digAngRow" class="row" style="gap:6px;margin-bottom:6px">
+  <span class="note" style="margin:0">角度：</span>
+  <div id="digAngChips" class="row" style="gap:4px"></div>
+  <input type="number" step="any" id="digNewAng" placeholder="加角度" style="width:5.5em;min-height:30px;padding:2px 6px;font-size:13px">
+  <button type="button" class="sm" id="digAddAng">＋</button>
+ </div>
+ <div class="digWrap">
+  <canvas id="digRectCvs" class="digCvs" width="600" height="360"></canvas>
+  <canvas id="digQuadCvs" class="digCvs" width="600" height="360" hidden></canvas>
+ </div>
+ <p id="digStatus" class="note" style="margin:8px 0">請先選擇曲線圖照片或按 Ctrl+V 貼上截圖。單條穿透曲線會自動追蹤；多角度 Ψ / Δ 虛線請選好角度後在對應曲線上點 1–2 下。</p>
+ <div class="row" style="gap:8px;justify-content:flex-end;margin-top:8px">
+  <span id="digBufNote" class="note" style="margin:0 auto 0 0"></span>
+  <button type="button" class="sm" id="digClearAll">清除全部曲線</button>
+  <button type="button" class="primary" id="digCommit" disabled>套用這張曲線</button>
+ </div>
+</dialog>
 <!-- Plotly 放在 Artifact 自己的檔案裡（basic 版，只有 scatter/bar/pie，本頁只用 scatter）；載不到才退回 CDN -->
 <script src="plotly-basic.min.js"></script>
 <script src="core.js"></script>
+<script src="digitize.js"></script>
 <script>if (!window.Plotly) document.write('<script src="https://cdn.plot.ly/plotly-basic-2.35.2.min.js"><\/script>');</script>
 <script>
 {
@@ -1463,25 +1516,27 @@ async function reportHtml() {
 $('btnRepCsv').onclick = () => { if (!lastRes) return; if (downloads) download('ellipsofit_report.csv', reportCsv()); else copyText(reportCsv(), '報告 CSV（這個畫面不能下載，已改成複製）'); };
 $('btnRepHtml').onclick = async () => { if (!lastRes) return; $('repInfo').textContent = '產生報告中…'; const h = await reportHtml(); $('repInfo').textContent = ''; if (downloads) download('ellipsofit_report.html', h); else copyText(h, 'HTML 報告（這個畫面不能下載，已改成複製）'); };
 
-// ---------- 拍照取數據（Claude 讀圖）----------
+// ---------- 拍照取數據（本機曲線追蹤 + Claude 讀圖）----------
 let sample = null;
 const CLAUDE_URL = 'https://claude.ai/artifact/RMfDxFmtpZefApxctdMVeV';
 function photoUnavailable() {
- $('photoNA').hidden = false;
- $('photoNA').innerHTML = `這個版本不能讀照片（讀圖要用 Claude）。請到 <a href="${CLAUDE_URL}" target="_blank" rel="noopener">Claude 版</a> 上傳照片。`;
+ $('photoNA').hidden = true;
+ $('photoRow').hidden = true;
+ if ($('digAiAxis')) $('digAiAxis').hidden = true;
 }
 if (window.claude && claude.use) claude.use('sample').then(async (s) => {
  if (!s) return photoUnavailable();
  try { const lim = await s.limits(); if (!lim || !lim.images) return photoUnavailable(); } catch(e) { return photoUnavailable(); }
  sample = s; $('photoRow').hidden = false; $('photoNA').hidden = true;
+ if ($('digAiAxis')) $('digAiAxis').hidden = false;
 }).catch(photoUnavailable);
 else photoUnavailable();
-async function shrink(file) {
+async function shrink(file, maxDim = 1400) {
  const img = await createImageBitmap(file);
- const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+ const k = Math.min(1, maxDim / Math.max(img.width, img.height));
  const c = new OffscreenCanvas(Math.round(img.width*k), Math.round(img.height*k));
  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
- return c.convertToBlob({type:'image/jpeg', quality:0.9});
+ return c.convertToBlob({type:'image/jpeg', quality:0.88});
 }
 function interp(x, xs, ys) {
  if (x <= xs[0]) return ys[0]; if (x >= xs[xs.length-1]) return ys[ys.length-1];
@@ -1494,21 +1549,31 @@ function photoProgress(on, label) {
  $('imgBar').hidden = !on; photoBusy = on; setButtons();
  if (!on) { $('imgProg').style.width = '0'; return; }
  const t0 = Date.now();
+ const fast = $('imgSpeed') && $('imgSpeed').value === 'fast';
  const tick = () => {
   const t = (Date.now() - t0) / 1000;
-  $('imgProg').style.width = (5 + 85 * (1 - Math.exp(-t / 25))).toFixed(1) + '%';  // 估計值：約 60 秒到 9 成
-  $('imgInfo').textContent = `${label}（已 ${t.toFixed(0)} 秒，通常 20–60 秒）`;
+  $('imgProg').style.width = (5 + 85 * (1 - Math.exp(-t / (fast ? 12 : 25)))).toFixed(1) + '%';
+  $('imgInfo').textContent = `${label}（已 ${t.toFixed(0)} 秒，${fast ? '快速模式約 10–25 秒' : '精準模式約 20–60 秒'}）`;
  };
  tick(); photoTimer = setInterval(tick, 500);
+}
+async function callSampleJson(prompt, images, fast) {
+ if (fast) {
+  try { return await sample.json(prompt, {images, modelTier: 'standard'}); }
+  catch(e) { return await sample.json(prompt, {images, modelTier: 'complex'}); }
+ }
+ return await sample.json(prompt, {images, modelTier: 'complex'});
 }
 $('fImg').onchange = async (e) => {
  const files = [...e.target.files]; if (!files.length || !sample) return;
  const aoi0 = num($('imgAoi').value, 70);
+ const fast = !$('imgSpeed') || $('imgSpeed').value === 'fast';
+ const nPtsR = fast ? 36 : 60, nPtsT = fast ? 45 : 80, maxDim = fast ? 1400 : 2000;
  photoProgress(true, `Claude 正在讀 ${files.length} 張照片`);
  try {
-  const images = await Promise.all(files.map(shrink));
+  const images = await Promise.all(files.map(f => shrink(f, maxDim)));
   const kind = $('imgKind').value;
-  if (kind === 'T') { await photoT(images); return; }
+  if (kind === 'T') { await photoT(images, fast, nPtsT); return; }
   const prompt = `You extract MEASURED spectroscopic ellipsometry data from photos (instrument screens such as WVASE, printouts, notebooks).
 A photo may contain several things at once: tables, plots, a model list, a fit-results list. Find the MEASURED (experimental) Psi and/or Delta data.
 Return only JSON: {"source":"table" or "plot","rows":[[wavelength_nm, aoi_deg, psi_deg or null, delta_deg or null], ...],"note":"short note in Traditional Chinese"}.
@@ -1518,14 +1583,14 @@ Rules:
 - Wavelength in nm. Convert photon energy with nm = 1239.84 / eV, and micrometres x1000.
 - Angle of incidence: from the legend or table (e.g. "Exp E 65°"). If not shown, use ${aoi0}.
 - TABLE: copy every visible measured row exactly. Numbers like "22.19±0.39" mean value 22.19. Do not invent rows.
-- PLOT: for every measured curve, read values at the same evenly spaced wavelengths (about 60 points across the plotted range), carefully against the axis ticks. Keep curves of different angles apart.
+- PLOT: for every measured curve, read values at the same evenly spaced wavelengths (about ${nPtsR} points across the plotted range), carefully against the axis ticks. Keep curves of different angles apart.
 - A plot often shows only Psi or only Delta: then put null for the quantity that is not shown. Do not guess it.
 - Report Delta exactly as shown (do not change its convention).
 - If no measured ellipsometry data is visible, return rows [] and say why in note.` + (kind === 'A' ? `
 ALSO look for a measured optical TRANSMISSION spectrum (e.g. a curve or table labelled "Exp pT 0°", "T", "%T", "Transmission") in any of the photos. Add to the JSON:
-"T":[[wavelength_nm, T], ...] (plot: about 80 evenly spaced points; table: every row), "T_unit":"percent" or "fraction", "T_source":"table" or "plot".
+"T":[[wavelength_nm, T], ...] (plot: about ${nPtsT} evenly spaced points; table: every row), "T_unit":"percent" or "fraction", "T_source":"table" or "plot".
 Same rules: measured data only, never model / generated curves. If none is visible, use "T":[].` : '');
-  const out = await sample.json(prompt, {images, modelTier:'complex'});
+  const out = await callSampleJson(prompt, images, fast);
   photoProgress(false);
   const ok = (v) => typeof v === 'number' && isFinite(v);
   const rows = (out && out.rows || []).filter(r => Array.isArray(r) && r.length >= 4 && ok(r[0]) && ok(r[1]) && (ok(r[2]) || ok(r[3])));
@@ -1576,18 +1641,18 @@ async function flushPhotoBuf(msg, fname) {
  $('imgInfo').textContent = `讀到 ${nw} 個波長 × ${angs.length} 個角度 ${msg}。請先看圖確認再擬合。`;
 }
 
-async function photoT(images) {
+async function photoT(images, fast = true, nPtsT = 45) {
  const prompt = `You extract optical TRANSMISSION spectra from photos (instrument screens, printouts, notebooks).
 The photo shows either a TABLE of numbers or a PLOT of transmission versus wavelength or photon energy.
 Return only JSON: {"kind":"table" or "plot","unit":"percent" or "fraction","rows":[[wavelength_nm, T], ...],"note":"short note in Traditional Chinese"}.
 Rules:
 - Wavelength in nm. Convert photon energy with nm = 1239.84 / eV, and micrometres x1000.
 - Report T exactly as shown on the axis or in the table, and say whether it is percent or fraction in "unit".
-- TABLE: copy every row exactly. PLOT: read the curve at about 80 evenly spaced wavelengths across the plotted range, carefully against the axis ticks.
+- TABLE: copy every row exactly. PLOT: read the curve at about ${nPtsT} evenly spaced wavelengths across the plotted range, carefully against the axis ticks.
 - Use only MEASURED / experimental transmission (e.g. a curve labelled "Exp pT 0°"). NEVER use model, fit or generated curves or tables.
 - The photo may also contain other windows (model, fit results, Psi/Delta tables): ignore them.
 - If no transmission data is visible, return rows [] and say why in note.`;
- const out = await sample.json(prompt, {images, modelTier:'complex'});
+ const out = await callSampleJson(prompt, images, fast);
  photoProgress(false);
  const msg = await photoTRows(out && out.rows, out && out.unit, out && out.kind);
  $('imgInfo').textContent = (msg ? msg + '。' : '沒讀到可用的穿透數據。') + (out && out.note ? ' ' + out.note : '');
@@ -1604,6 +1669,265 @@ async function photoTRows(raw, unit, src) {
  setStatus('T 已從照片載入');
  return `穿透 T：讀到 ${rows.length} 個點（${src === 'plot' ? '從圖上估讀' : '從表格抄錄'}），已載入`;
 }
+
+// ---------- 本機曲線圖追蹤（EFDigitize：透視拉正 + 去摩爾紋 + 排除紅線 + DP 追蹤）----------
+const DIG_COLORS = ['#00e5ff', '#ff40ff', '#ffe600', '#00e676', '#ff9100', '#7c4dff'];
+const DIG_DEF_Y = {psi: [12, 30], delta: [40, 180], T: [0.10, 0.35]};
+const dig = {
+ file: null, img: null, srcW: 0, srcH: 0, srcRgba: null,
+ quad: null, rectW: 600, rectH: 360, rectRgba: null, dark: null,
+ angles: [65, 70, 75], activeIdx: 0,
+ guides: {}, traces: {}, dragCorner: -1, tab: 'trace'
+};
+function digLoadAxis() {
+ try {
+  const s = JSON.parse(localStorage.getItem('ef_digAxis') || 'null');
+  if (!s) return;
+  if (s.x0 != null) $('digX0').value = s.x0;
+  if (s.x1 != null) $('digX1').value = s.x1;
+  if (s.xUnit) $('digXUnit').value = s.xUnit;
+  if (Array.isArray(s.angles) && s.angles.length) dig.angles = s.angles;
+  const k = $('digKind').value;
+  if (s[k]) { $('digY0').value = s[k][0]; $('digY1').value = s[k][1]; }
+ } catch(e) {}
+}
+function digSaveAxis() {
+ try {
+  const s = JSON.parse(localStorage.getItem('ef_digAxis') || '{}');
+  s.x0 = num($('digX0').value, 300); s.x1 = num($('digX1').value, 2100);
+  s.xUnit = $('digXUnit').value; s.angles = dig.angles;
+  s[$('digKind').value] = [num($('digY0').value, 0), num($('digY1').value, 1)];
+  localStorage.setItem('ef_digAxis', JSON.stringify(s));
+ } catch(e) {}
+}
+function digActiveKey() { return $('digKind').value === 'T' ? 'T' : String(dig.angles[dig.activeIdx] ?? dig.angles[0] ?? 70); }
+function digRenderChips() {
+ const isT = $('digKind').value === 'T';
+ $('digAngRow').hidden = isT; $('digTUnit').hidden = !isT;
+ if (isT) return;
+ $('digAngChips').innerHTML = dig.angles.map((a, i) => {
+  const k = String(a), has = (dig.traces[k] || []).length >= 3, col = DIG_COLORS[i % DIG_COLORS.length];
+  return `<button type="button" class="digChip${i === dig.activeIdx ? ' on' : ''}" data-di="${i}"><i style="background:${col}"></i>${a}°${has ? ' ✓' : ''}</button>`;
+ }).join('');
+}
+function digUpdateBufNote() {
+ const angs = Object.keys(photoBuf).map(Number).sort((a, b) => a - b);
+ const hp = angs.filter(a => photoBuf[a].psi.length >= 3), hd = angs.filter(a => photoBuf[a].delta.length >= 3);
+ $('digBufNote').textContent = (hp.length || hd.length) ? `已暫存：Ψ ${hp.map(a => a + '°').join('、') || '無'}；Δ ${hd.map(a => a + '°').join('、') || '無'}` : '';
+ const any = Object.values(dig.traces).some(t => t && t.length >= 3);
+ $('digCommit').disabled = !any;
+}
+function digSetTab(t) {
+ dig.tab = t;
+ $('digTabTrace').classList.toggle('on', t === 'trace'); $('digTabQuad').classList.toggle('on', t === 'quad');
+ $('digRectCvs').hidden = t !== 'trace'; $('digQuadCvs').hidden = t !== 'quad';
+ $('digDarkLbl').hidden = t !== 'trace';
+ if (t === 'quad') digDrawQuad(); else digDrawRect();
+}
+function digDrawQuad() {
+ const cvs = $('digQuadCvs'), ctx = cvs.getContext('2d');
+ if (!dig.img || !dig.quad) return;
+ cvs.width = dig.srcW; cvs.height = dig.srcH;
+ ctx.drawImage(dig.img, 0, 0, dig.srcW, dig.srcH);
+ const q = dig.quad;
+ ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = Math.max(2, dig.srcW / 400);
+ ctx.beginPath(); ctx.moveTo(q[0][0], q[0][1]);
+ for (let i = 1; i < 4; i++) ctx.lineTo(q[i][0], q[i][1]);
+ ctx.closePath(); ctx.stroke();
+ const labels = ['TL', 'TR', 'BR', 'BL'], r = Math.max(7, dig.srcW / 100);
+ q.forEach((p, i) => {
+  ctx.fillStyle = i === dig.dragCorner ? '#ffe600' : '#ff3d00';
+  ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.round(r * 1.1)}px sans-serif`;
+  ctx.fillText(labels[i], p[0] + r + 3, p[1] + 4);
+ });
+}
+function digRectifyAndMap() {
+ if (!dig.srcRgba || !dig.quad || !window.EFDigitize) return;
+ const t0 = performance.now();
+ dig.rectRgba = EFDigitize.rectifyImage(dig.srcRgba, dig.srcW, dig.srcH, dig.quad, dig.rectW, dig.rectH);
+ dig.dark = EFDigitize.buildDarknessMap(dig.rectRgba, dig.rectW, dig.rectH, {excludeRed: $('digExRed').checked});
+ return performance.now() - t0;
+}
+function digRetraceAll() {
+ if (!dig.dark || !window.EFDigitize) return;
+ const isT = $('digKind').value === 'T';
+ const keys = isT ? ['T'] : dig.angles.map(String);
+ const newTraces = {};
+ const excl = [];
+ for (const k of keys) {
+  const gs = dig.guides[k] || [];
+  if (!isT && !gs.length) continue;
+  const res = EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: gs, excludeBand: excl, nSamples: 80});
+  if (res && res.points && res.points.length >= 3) {
+   newTraces[k] = res.points;
+   excl.push(res.points);
+  }
+ }
+ dig.traces = newTraces;
+ digRenderChips(); digUpdateBufNote(); digDrawRect();
+}
+function digDrawRect() {
+ const cvs = $('digRectCvs'), ctx = cvs.getContext('2d');
+ if (!dig.rectRgba) return;
+ cvs.width = dig.rectW; cvs.height = dig.rectH;
+ const id = ctx.createImageData(dig.rectW, dig.rectH);
+ if ($('digShowDark').checked && dig.dark) {
+  for (let i = 0; i < dig.dark.length; i++) {
+   const v = Math.min(255, Math.round(dig.dark[i] * 5.5)), p = i * 4;
+   id.data[p] = v; id.data[p + 1] = v; id.data[p + 2] = v; id.data[p + 3] = 255;
+  }
+ } else {
+  id.data.set(dig.rectRgba);
+ }
+ ctx.putImageData(id, 0, 0);
+ const isT = $('digKind').value === 'T';
+ const keys = isT ? ['T'] : dig.angles.map(String);
+ keys.forEach((k, idx) => {
+  const pts = dig.traces[k], col = isT ? '#00e676' : DIG_COLORS[idx % DIG_COLORS.length];
+  if (pts && pts.length >= 2) {
+   ctx.strokeStyle = col; ctx.lineWidth = 2.2; ctx.beginPath();
+   pts.forEach((pt, i) => { const x = pt.xFrac * (dig.rectW - 1), y = (1 - pt.yFrac) * (dig.rectH - 1); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+   ctx.stroke();
+  }
+  for (const g of (dig.guides[k] || [])) {
+   ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(g.x, g.y, 4.5, 0, Math.PI * 2); ctx.fill();
+   ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+ });
+}
+async function digLoadImage(file) {
+ if (!file || !window.EFDigitize) return;
+ dig.file = file; dig.guides = {}; dig.traces = {};
+ const t0 = performance.now();
+ const bmp = await createImageBitmap(file);
+ const sc = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+ dig.srcW = Math.round(bmp.width * sc); dig.srcH = Math.round(bmp.height * sc); dig.img = bmp;
+ const tmp = document.createElement('canvas'); tmp.width = dig.srcW; tmp.height = dig.srcH;
+ const tctx = tmp.getContext('2d'); tctx.drawImage(bmp, 0, 0, dig.srcW, dig.srcH);
+ dig.srcRgba = tctx.getImageData(0, 0, dig.srcW, dig.srcH).data;
+ dig.quad = EFDigitize.detectPlotQuad(dig.srcRgba, dig.srcW, dig.srcH);
+ digRectifyAndMap();
+ const dt = (performance.now() - t0).toFixed(0);
+ if ($('digKind').value === 'T') {
+  digRetraceAll();
+  $('digStatus').textContent = `已完成自動找框與穿透曲線追蹤（${dt} ms）。確認無誤即可按「套用這張曲線」，歪斜可切「微調圖框四角」。`;
+ } else {
+  digRenderChips(); digUpdateBufNote(); digDrawRect();
+  $('digStatus').textContent = `已完成自動找框與去摩爾紋（${dt} ms）。請選擇角度並在對應虛線上點 1–2 下（自動排除紅色 Model Fit）。`;
+ }
+ digSetTab('trace');
+}
+$('btnDigitize').onclick = () => { digLoadAxis(); digRenderChips(); digUpdateBufNote(); $('digDlg').showModal(); };
+$('digClose').onclick = () => $('digDlg').close();
+$('digFile').onchange = (e) => { const f = e.target.files[0]; if (f) digLoadImage(f); e.target.value = ''; };
+$('digKind').onchange = () => {
+ const k = $('digKind').value, def = DIG_DEF_Y[k];
+ try { const s = JSON.parse(localStorage.getItem('ef_digAxis') || '{}'); const y = s[k] || def; $('digY0').value = y[0]; $('digY1').value = y[1]; } catch(e) { $('digY0').value = def[0]; $('digY1').value = def[1]; }
+ dig.guides = {}; dig.traces = {}; digRenderChips();
+ if (dig.dark) digRetraceAll();
+};
+for (const id of ['digX0', 'digX1', 'digY0', 'digY1', 'digXUnit']) $(id).addEventListener('change', digSaveAxis);
+$('digExRed').onchange = () => { if (dig.srcRgba) { digRectifyAndMap(); digRetraceAll(); } };
+$('digShowDark').onchange = () => digDrawRect();
+$('digTabTrace').onclick = () => digSetTab('trace');
+$('digTabQuad').onclick = () => digSetTab('quad');
+$('digAutoQuad').onclick = () => { if (!dig.srcRgba) return; dig.quad = EFDigitize.detectPlotQuad(dig.srcRgba, dig.srcW, dig.srcH); digRectifyAndMap(); digRetraceAll(); digDrawQuad(); };
+$('digAutoOne').onclick = () => {
+ if (!dig.dark) return;
+ const k = digActiveKey(), excl = [];
+ const res = EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: dig.guides[k] || [], excludeBands: excl, nSamples: 80});
+ if (res && res.points && res.points.length >= 3) { dig.traces[k] = res.points; digRenderChips(); digUpdateBufNote(); digDrawRect(); }
+};
+$('digClrGuide').onclick = () => { const k = digActiveKey(); delete dig.guides[k]; delete dig.traces[k]; digRetraceAll(); };
+$('digClearAll').onclick = () => { dig.guides = {}; dig.traces = {}; digRenderChips(); digUpdateBufNote(); digDrawRect(); };
+$('digAngChips').onclick = (e) => { const b = e.target.closest('[data-di]'); if (!b) return; dig.activeIdx = +b.dataset.di; digRenderChips(); };
+$('digAddAng').onclick = () => {
+ const a = parseFloat($('digNewAng').value); if (!(a > 0 && a < 90)) return;
+ if (!dig.angles.includes(a)) { dig.angles.push(a); dig.angles.sort((x, y) => x - y); }
+ dig.activeIdx = dig.angles.indexOf(a); $('digNewAng').value = ''; digSaveAxis(); digRenderChips();
+};
+$('digRectCvs').addEventListener('pointerdown', (e) => {
+ if (!dig.dark) return;
+ const r = e.target.getBoundingClientRect();
+ const x = (e.clientX - r.left) * (dig.rectW / r.width), y = (e.clientY - r.top) * (dig.rectH / r.height);
+ const k = digActiveKey();
+ dig.guides[k] = dig.guides[k] || [];
+ dig.guides[k].push({x, y});
+ digRetraceAll();
+});
+const digQuadPt = (e) => { const r = e.target.getBoundingClientRect(); return [(e.clientX - r.left) * (dig.srcW / r.width), (e.clientY - r.top) * (dig.srcH / r.height)]; };
+$('digQuadCvs').addEventListener('pointerdown', (e) => {
+ if (!dig.quad) return;
+ const [x, y] = digQuadPt(e); let bi = -1, bd = 1e9;
+ dig.quad.forEach((p, i) => { const d = Math.hypot(p[0] - x, p[1] - y); if (d < bd) { bd = d; bi = i; } });
+ if (bd < Math.max(28, dig.srcW * 0.06)) { dig.dragCorner = bi; e.target.setPointerCapture(e.pointerId); digDrawQuad(); }
+});
+$('digQuadCvs').addEventListener('pointermove', (e) => {
+ if (dig.dragCorner < 0 || !dig.quad) return;
+ const [x, y] = digQuadPt(e);
+ dig.quad[dig.dragCorner] = [Math.max(0, Math.min(dig.srcW - 1, x)), Math.max(0, Math.min(dig.srcH - 1, y))];
+ digDrawQuad();
+});
+$('digQuadCvs').addEventListener('pointerup', () => {
+ if (dig.dragCorner < 0) return;
+ dig.dragCorner = -1; digRectifyAndMap(); digRetraceAll(); digDrawQuad();
+});
+$('digAiAxis').onclick = async () => {
+ if (!sample || !dig.file) return;
+ $('digStatus').textContent = 'AI 辨識座標軸上下限中（約 1–3 秒）…';
+ try {
+  const img = await shrink(dig.file, 1024);
+  const out = await callSampleJson('Read ONLY axis limits and curve metadata from this ellipsometry plot. Return JSON: {"kind":"psi"|"delta"|"T","xMin":number,"xMax":number,"xUnit":"nm"|"ev","yMin":number,"yMax":number,"tUnit":"fraction"|"percent","angles":[numbers]}. No curve data.', [img], true);
+  if (out) {
+   if (['psi', 'delta', 'T'].includes(out.kind)) $('digKind').value = out.kind;
+   if (isFinite(+out.xMin)) $('digX0').value = +out.xMin;
+   if (isFinite(+out.xMax)) $('digX1').value = +out.xMax;
+   if (out.xUnit === 'ev' || out.xUnit === 'nm') $('digXUnit').value = out.xUnit;
+   if (isFinite(+out.yMin)) $('digY0').value = +out.yMin;
+   if (isFinite(+out.yMax)) $('digY1').value = +out.yMax;
+   if (out.tUnit === 'percent' || out.tUnit === 'fraction') $('digTUnit').value = out.tUnit;
+   if (Array.isArray(out.angles) && out.angles.length) dig.angles = out.angles.map(Number).filter(a => a > 0 && a < 90).sort((a, b) => a - b);
+   digSaveAxis(); digRenderChips(); digRetraceAll();
+   $('digStatus').textContent = '已自動填入座標軸範圍。';
+  }
+ } catch(err) { $('digStatus').textContent = 'AI 辨識失敗：' + (err.message || err); }
+};
+$('digCommit').onclick = async () => {
+ digSaveAxis();
+ const kind = $('digKind').value, x0 = num($('digX0').value, 300), x1 = num($('digX1').value, 2100);
+ const y0 = num($('digY0').value, 0), y1 = num($('digY1').value, 1), xUnit = $('digXUnit').value;
+ const toNmX = (xf) => { const xv = x0 + xf * (x1 - x0); return xUnit === 'ev' ? EFCore.HC / xv : xv; };
+ if (kind === 'T') {
+  const pts = dig.traces.T || []; if (pts.length < 3) return;
+  const rows = pts.map((pt) => [toNmX(pt.xFrac), y0 + pt.yFrac * (y1 - y0)]).filter(r => isFinite(r[0]) && r[0] > 0 && isFinite(r[1]));
+  const msg = await photoTRows(rows, $('digTUnit').value, 'plot');
+  $('imgInfo').textContent = msg + '（本機曲線追蹤）';
+  $('digDlg').close(); return;
+ }
+ let added = 0;
+ for (const a of dig.angles) {
+  const pts = dig.traces[String(a)]; if (!pts || pts.length < 3) continue;
+  const g = photoBuf[a] = photoBuf[a] || {psi: [], delta: []};
+  g[kind] = pts.map((pt) => [toNmX(pt.xFrac), y0 + pt.yFrac * (y1 - y0)]).filter(r => isFinite(r[0]) && r[0] > 0 && isFinite(r[1]));
+  added++;
+ }
+ if (!added) return;
+ await flushPhotoBuf('（本機曲線追蹤）', (dig.file && dig.file.name) || 'curve.png');
+ digUpdateBufNote();
+ $('digStatus').textContent = `已存入 ${added} 條 ${kind === 'psi' ? 'Ψ' : 'Δ'} 曲線。` + (Object.keys(photoBuf).length ? `請繼續上傳 ${kind === 'psi' ? 'Δ' : 'Ψ'} 的照片。` : 'Ψ 與 Δ 已湊齊並載入擬合！');
+ if (!Object.keys(photoBuf).length) $('digDlg').close();
+};
+// Ctrl+V 直接貼上截圖 → 開啟本機曲線追蹤並載入
+document.addEventListener('paste', (e) => {
+ const items = e.clipboardData && e.clipboardData.items; if (!items) return;
+ const imgItem = [...items].find(it => it.type && it.type.startsWith('image/')); if (!imgItem) return;
+ const f = imgItem.getAsFile(); if (!f) return;
+ e.preventDefault();
+ if (!$('digDlg').open) { digLoadAxis(); digRenderChips(); digUpdateBufNote(); $('digDlg').showModal(); }
+ digLoadImage(f);
+});
 
 // ---------- ε1 ε2 編輯（拖曳振盪器）----------
 // Drude 的 Br 在 Drd.5/6 是 cm⁻¹：換成 eV 才能放在能量軸上

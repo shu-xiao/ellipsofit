@@ -442,6 +442,33 @@ const scenarios = {
     check('S8.25', '簡易 T 檔標頭 eV 自動換算、無標頭預設 nm 且可手動切換 eV',
       /eV→nm/.test(tInfo1) && !/eV→nm/.test(tInfoDef) && /eV→nm/.test(tInfoEv),
       JSON.stringify({tInfo1, tInfoDef, tInfoEv}));
+    // S8.26 本機曲線圖追蹤（開啟對話框、自動找框＋排除紅線＋追蹤穿透曲線並載入）
+    await p.click('#btnDigitize'); await p.waitForTimeout(150);
+    const digOpen = await p.evaluate(() => document.getElementById('digDlg').open);
+    await p.selectOption('#digKind', 'T');
+    await p.evaluate(async () => {
+      const c = document.createElement('canvas'); c.width = 480; c.height = 300;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#e4e4e4'; ctx.fillRect(0, 0, 480, 300);
+      ctx.strokeStyle = '#222'; ctx.lineWidth = 2; ctx.strokeRect(60, 40, 360, 210);
+      ctx.strokeStyle = '#d32f2f'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(65, 80); ctx.lineTo(415, 80); ctx.stroke(); // 紅線 Model Fit
+      ctx.strokeStyle = '#2f452f'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(65, 190); ctx.lineTo(415, 130); ctx.stroke(); // 實驗線
+      const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+      const dt = new DataTransfer();
+      dt.items.add(new File([blob], 'syn_T.png', {type: 'image/png'}));
+      const inp = document.getElementById('digFile');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    await p.waitForTimeout(500);
+    const digCanCommit = await p.evaluate(() => !document.getElementById('digCommit').disabled);
+    await p.click('#digCommit'); await p.waitForTimeout(400);
+    const digLoaded = await txt(p, '#imgInfo');
+    check('S8.26', '本機曲線圖追蹤可開啟對話框、自動找框追蹤並載入穿透 T（無需 AI）',
+      digOpen && digCanCommit && /穿透 T：讀到/.test(digLoaded),
+      JSON.stringify({digOpen, digCanCommit, digLoaded}));
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
