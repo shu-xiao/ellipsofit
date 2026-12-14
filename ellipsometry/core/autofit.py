@@ -27,6 +27,8 @@ AIC 變好或 MSE 只差 1% 以內就拿掉（Quick 的基本模型、Full 金�
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import dataclasses
 from typing import Callable, Optional
@@ -90,16 +92,76 @@ def _with_film(cfg, idx, material, thickness, fit_thk, thk_bounds=(0.5, 5000.0))
     return c
 
 
-AUTOFIT_COARSE_MAX_ITER = 15   # Auto fit 厚度起點粗掃單次上限
-AUTOFIT_REFINE_MAX_ITER = 60   # Auto fit 完整／精修單次上限（不再靜默截斷 40/60）
+AUTOFIT_COARSE_MAX_ITER = 15   # Auto fit 厚度起點粗掃單次預設上限
+AUTOFIT_REFINE_MAX_ITER = 60   # Auto fit 完整／精修單次預設次數（不再靜默截斷 40/60）
 AUTOFIT_MAX_ITER = AUTOFIT_REFINE_MAX_ITER   # 相容別名
+AUTOFIT_MIN_ITER = 5           # 精修可調最小迭代次數
+AUTOFIT_HARD_MAX_ITER = 300    # 精修安全硬上限（防瀏覽器／Pyodide 過久卡死）
+AUTOFIT_COARSE_MIN_ITER = 3    # 粗掃可調最小迭代次數
+AUTOFIT_COARSE_HARD_MAX = 60   # 粗掃安全硬上限
+
+_ACTIVE_REFINE_CAP: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
+    'autofit_refine_cap', default=None
+)
+_ACTIVE_COARSE_CFG: contextvars.ContextVar[Optional[tuple[int, int]]] = contextvars.ContextVar(
+    'autofit_coarse_cfg', default=None   # (user_coarse_iter, default_base_iter)
+)
+
+
+def clamp_autofit_max_iter(max_iter: Optional[int]) -> int:
+    """把使用者設定的 Auto fit 精修迭代次數夾在 [AUTOFIT_MIN_ITER, AUTOFIT_HARD_MAX_ITER]"""
+    if max_iter is None:
+        return AUTOFIT_REFINE_MAX_ITER
+    return min(max(int(max_iter), AUTOFIT_MIN_ITER), AUTOFIT_HARD_MAX_ITER)
+
+
+def clamp_autofit_coarse_iter(coarse_iter: Optional[int], default: int = 10) -> int:
+    """把使用者設定的 Auto fit 粗掃迭代次數夾在 [AUTOFIT_COARSE_MIN_ITER, AUTOFIT_COARSE_HARD_MAX]"""
+    if coarse_iter is None:
+        return default
+    return min(max(int(coarse_iter), AUTOFIT_COARSE_MIN_ITER), AUTOFIT_COARSE_HARD_MAX)
+
+
+@contextlib.contextmanager
+def _iter_cap_context(max_iter: Optional[int], coarse_iter: Optional[int] = None, coarse_base: int = 10):
+    if max_iter is None and coarse_iter is None:
+        yield
+        return
+    t_ref = _ACTIVE_REFINE_CAP.set(clamp_autofit_max_iter(max_iter)) if max_iter is not None else None
+    t_crs = (_ACTIVE_COARSE_CFG.set((clamp_autofit_coarse_iter(coarse_iter, coarse_base), coarse_base))
+             if coarse_iter is not None else None)
+    try:
+        yield
+    finally:
+        if t_crs is not None:
+            _ACTIVE_COARSE_CFG.reset(t_crs)
+        if t_ref is not None:
+            _ACTIVE_REFINE_CAP.reset(t_ref)
+
+
+def _effective_max_iter(max_iter: int, coarse: bool = False) -> int:
+    """套用目前生效的迭代次數：未自訂或等於預設值時行為完全不變，自訂時按設定套用並受安全上限保護"""
+    req = int(max_iter)
+    if coarse:
+        cfg = _ACTIVE_COARSE_CFG.get()
+        if cfg is None:
+            return min(req, AUTOFIT_COARSE_MAX_ITER)
+        user_c, base_c = cfg
+        if user_c == base_c:
+            return min(req, AUTOFIT_COARSE_MAX_ITER)
+        scaled = int(round(req * user_c / max(base_c, 1)))
+        return min(max(scaled, AUTOFIT_COARSE_MIN_ITER), AUTOFIT_COARSE_HARD_MAX)
+    active = _ACTIVE_REFINE_CAP.get()
+    if active is None or active == AUTOFIT_REFINE_MAX_ITER:
+        return min(req, AUTOFIT_REFINE_MAX_ITER)
+    scaled = int(round(req * active / AUTOFIT_REFINE_MAX_ITER))
+    return min(max(scaled, AUTOFIT_MIN_ITER), active)
 
 
 def _fit(cfg, data, T, max_iter=40, coarse: bool = False):
     c = copy.deepcopy(cfg)
     c.setdefault('fit', {})
-    cap = AUTOFIT_COARSE_MAX_ITER if coarse else AUTOFIT_REFINE_MAX_ITER
-    c['fit'].update({'engine': 'wvase', 'max_iter': min(int(max_iter), cap), 'target': 'both'})
+    c['fit'].update({'engine': 'wvase', 'max_iter': _effective_max_iter(max_iter, coarse=coarse), 'target': 'both'})
     c['fit'].pop('global', None)
     # Auto fit 的篩選擬合只給 10–60 次迭代，λ0 = 1e-3（接近 Gauss-Newton）才收斂得到；
     # 上下界仍用 fraction-to-boundary，不會像舊版一步把厚度撞到 0。
@@ -1055,11 +1117,19 @@ def steps_kept_aic(steps) -> float:
 def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionData] = None,
                    film_index: int = 1, kind: str = 'drude_lorentz',
                    progress: Optional[Callable[[str], None]] = None, max_extra: int = 2,
-                   n_lorentz: int = 2, opts: Optional[dict] = None) -> dict:
+                   n_lorentz: int = 2, opts: Optional[dict] = None,
+                   max_iter: Optional[int] = None,
+                   coarse_iter: Optional[int] = None) -> dict:
     """opts（都可省略）：thickness_guess 大約厚度 nm（有填就只試附近 3 個起點）、
     scan 完整厚度掃描（False 只取 5 個起點）、pbp_points 逐點 n,k 最多取幾個波長
     （None = 全部；'auto' = 由簡入繁和 Drude + Lorentz 取 40 個，其他全部）、
-    extras 最後試加振盪器／拿掉 Drude"""
+    extras 最後試加振盪器／拿掉 Drude；max_iter 精修迭代次數（5–300，預設 60）、
+    coarse_iter 粗掃起點迭代次數（3–60，預設 12）"""
+    if max_iter is not None or coarse_iter is not None:
+        with _iter_cap_context(max_iter, coarse_iter, coarse_base=12):
+            return staged_autofit(cfg, data, T, film_index=film_index, kind=kind,
+                                  progress=progress, max_extra=max_extra,
+                                  n_lorentz=n_lorentz, opts=opts)
     say = progress or (lambda s: None)
     if kind == 'simple':
         return staged_simple(cfg, data, T, film_index, max_lorentz=max(1, int(n_lorentz)), progress=progress, opts=opts)
@@ -1322,7 +1392,9 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
                   thickness_guess: Optional[float] = None, egap: Optional[float] = None,
                   library_material: Optional[str] = None,
                   substrate_opaque: Optional[bool] = None, variants: bool = True,
-                  progress: Optional[Callable[[str], None]] = None, direct: bool = True) -> dict:
+                  progress: Optional[Callable[[str], None]] = None, direct: bool = True,
+                  max_iter: Optional[int] = None,
+                  coarse_iter: Optional[int] = None) -> dict:
     """Quick auto fit（見本節開頭說明）
 
     direct=True（預設）：每個厚度起點都是整個模型一起擬合，最好的起點再整個模型直接擬合一次，
@@ -1336,11 +1408,20 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     library_material : 材料庫名稱（如 'Au_JC'）。厚度猜測 < 10 nm 時固定這個 ε、只擬厚度
     substrate_opaque : None = 有穿透數據就保留背面反射，否則不透明
     variants : 是否比較 e1 offset／厚度／pole 的放開與固定
+    max_iter : 全資料精修迭代次數（5–300，預設 60）
+    coarse_iter : 厚度起點粗掃迭代次數（3–60，預設 10）
 
     Returns
     -------
     {'candidates': [...]（依 AIC 排序，第一個是建議）, 'starts': [...], 'material': ..., 'elapsed': 秒}
     """
+    if max_iter is not None or coarse_iter is not None:
+        with _iter_cap_context(max_iter, coarse_iter, coarse_base=10):
+            return quick_autofit(cfg, data, T, film_index=film_index, material=material,
+                                 thickness_guess=thickness_guess, egap=egap,
+                                 library_material=library_material,
+                                 substrate_opaque=substrate_opaque, variants=variants,
+                                 progress=progress, direct=direct)
     import time
     t0 = time.time()
     say = progress or (lambda s: None)
@@ -1639,7 +1720,8 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                          material: str = 'metal',
                          thickness_guess: Optional[float] = None,
                          substrate_opaque: Optional[bool] = None,
-                         progress=None) -> dict:
+                         progress=None,
+                         max_iter: Optional[int] = None) -> dict:
     """Quick Auto fit 第二階段（背景條件變體）：僅在基本／已套用解仍欠擬合時觸發。
 
     不改變第一階段速度（好擬的資料 MSE ≤ 2.0 直接略過，零額外耗時）。
@@ -1653,6 +1735,11 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
          - 透明有限厚基板、未上傳 T、長波長殘差偏高 → 試開背面反射
          - 多角度 → 試放開 angle_offset（±1.5°，僅作診斷提示）
     """
+    if max_iter is not None:
+        with _iter_cap_context(max_iter):
+            return quick_extra_variants(cfg, data, T, base_cand, film_index=film_index,
+                                        material=material, thickness_guess=thickness_guess,
+                                        substrate_opaque=substrate_opaque, progress=progress)
     import time
     t0 = time.time()
     say = progress or (lambda s: None)
