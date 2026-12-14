@@ -60,10 +60,12 @@ def test_wvase_pt_percent_gt_1_5_auto_divides_100(tmp_path):
         np.testing.assert_allclose(js['T'], [0.325, 0.18], rtol=1e-9)
 
 
-def test_csv_utf8_bom_and_legend_right_aligned():
+def test_csv_utf8_bom_and_legend_clear_of_enz_and_modebar():
     import make_standalone
     src = (WEB / 'index.html').read_text(encoding='utf-8')
-    assert "legend:{orientation:'h', x:1, xanchor:'right'" in src
+    assert "nav.modebar{" in src
+    assert "legend:{orientation:'h', x:0, xanchor:'left', y:1.15" in src
+    assert "r:hasY2 ? 56 : 16" in src
     assert "return L.join('\\r\\n');" in src
     assert "\\uFEFF" in src
     standalone = make_standalone.transform(src)

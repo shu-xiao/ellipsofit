@@ -440,7 +440,7 @@ const scenarios = {
     await p.selectOption('#tXUnit', 'ev'); await p.waitForTimeout(400);
     const tInfoEv = await txt(p, '#tUnitInfo');
     check('S8.25', '簡易 T 檔標頭 eV 自動換算、無標頭預設 nm 且可手動切換 eV',
-      /eV→nm/.test(tInfo1) && !/eV→nm/.test(tInfoDef) && /eV→nm/.test(tInfoEv),
+      /eV/.test(tInfo1) && !/eV/.test(tInfoDef) && /eV/.test(tInfoEv),
       JSON.stringify({tInfo1, tInfoDef, tInfoEv}));
     // S8.26 本機曲線圖追蹤（開啟對話框、自動找框＋排除紅線＋追蹤穿透曲線並載入）
     await p.click('#btnDigitize'); await p.waitForTimeout(150);
