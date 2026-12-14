@@ -100,6 +100,17 @@ class MultiFitter(Fitter):
         self.couplings = list(couplings or [])
         for c in self.couplings:
             self._apply_coupling(c)
+        # 預先配置每個子樣品的參數緩衝區，避免每次殘差評估都 deepcopy Parameters + asteval
+        self._sub_param_bufs = []
+        for k, f in enumerate(self.fitters):
+            sub = f.params.copy()
+            pre = _prefix(k)
+            pairs = []
+            for n, p in sub.items():
+                p.min = -np.inf
+                p.max = np.inf
+                pairs.append((p, pre + n))
+            self._sub_param_bufs.append((sub, pairs))
 
     # ---------- 耦合 ----------
 
@@ -127,12 +138,9 @@ class MultiFitter(Fitter):
     # ---------- 子樣品參數 ----------
 
     def _sub_params(self, k: int, params):
-        f = self.fitters[k]
-        sub = f.params.copy()
-        pre = _prefix(k)
-        for n in sub:
-            v = params[pre + n].value
-            sub[n].set(value=float(v), min=-np.inf, max=np.inf)
+        sub, pairs = self._sub_param_bufs[k]
+        for p, m_name in pairs:
+            p._val = float(params[m_name].value)
         return sub
 
     def _residual_both(self, params):

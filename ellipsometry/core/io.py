@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path
 from typing import Optional
 
@@ -444,40 +445,43 @@ def _fast_load(path: Path, comment: str = '%', skip_blank: bool = True) -> pd.Da
     """pandas C 引擎讀數值資料（比 np.loadtxt 快 5-10x）
 
     自動：
-    - 跳過 '%' 或 '#' 開頭的註解行
-    - 自動偵測 header（第一個全文字的非註解行）
-    - 多種空白分隔
+    - 跳過 '%' 或 '#' 開頭的註解行（並剝除行尾註解）
+    - 自動偵測 header（第一個含字母的非註解行）
+    - 支援空白與逗號分隔
     """
-    # 先掃過去找出註解行與 header
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
         lines = f.readlines()
 
+    cleaned = []
+    for line in lines:
+        for ch in ('%', '#'):
+            idx = line.find(ch)
+            if idx != -1:
+                line = line[:idx]
+        s = line.strip()
+        if not s:
+            if not skip_blank:
+                cleaned.append('')
+            continue
+        cleaned.append(s.replace(',', ' '))
+
     has_header = False
-    skiprows = []
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped:
-            skiprows.append(i)
-            continue
-        if stripped.startswith('%') or stripped.startswith('#'):
-            skiprows.append(i)
-            continue
-        # 第一個非註解行：判斷是否為 header（含字母）
-        tokens = stripped.split()
+    if cleaned:
+        tokens = cleaned[0].split()
         if any(any(c.isalpha() for c in t) for t in tokens):
-            has_header = (i == min(j for j in range(len(lines)) if j not in skiprows))
-        break
+            has_header = True
 
     if pd is None:
-        return _NumpyTable.from_lines(lines, skiprows, has_header)
-    df = pd.read_csv(
-        path, sep=r'\s+', comment='%', engine='c',
+        return _NumpyTable.from_lines(cleaned, [], has_header)
+    if not cleaned:
+        return pd.DataFrame()
+    return pd.read_csv(
+        StringIO('\n'.join(cleaned) + '\n'),
+        sep=r'\s+', engine='c',
         header=0 if has_header else None,
         skip_blank_lines=skip_blank,
         dtype=np.float64, on_bad_lines='skip',
     )
-    # 二次過濾：'#' 開頭的行 pandas 預設不會跳，再清一次
-    return df
 
 
 class _NumpyTable:
@@ -1140,23 +1144,37 @@ def read_psi_delta(psi_files, delta_files, angles=None, wvase_delta: bool = True
             raise ValueError('Ψ、Δ 或各角度的波長範圍不一致，無法對齊')
         return np.interp(wl, x, y)
 
+    def on_grid_angle(x, y):
+        if len(x) == len(wl) and np.allclose(x, wl, rtol=1e-5, atol=1e-8):
+            return y
+        if wl[0] < x[0] - 1e-6 or wl[-1] > x[-1] + 1e-6:
+            raise ValueError('Ψ、Δ 或各角度的波長範圍不一致，無法對齊')
+        y_rad = np.deg2rad(y)
+        ok = np.isfinite(y_rad)
+        if np.all(ok):
+            return np.rad2deg(np.interp(wl, x, np.unwrap(y_rad)))
+        if np.sum(ok) < 2:
+            return np.interp(wl, x, y)
+        return np.rad2deg(np.interp(wl, x[ok], np.unwrap(y_rad[ok])))
+
     cols = {k: [] for k in ('psi', 'delta', 'sp', 'sd')}
     for ang in angs:
         pw, pv, ps = P[ang]
         dw, dv, ds = D[ang]
         cols['psi'].append(on_grid(pw, pv))
-        cols['delta'].append(on_grid(dw, dv))
+        cols['delta'].append(on_grid_angle(dw, dv))
         cols['sp'].append(None if ps is None else on_grid(pw, ps))
         cols['sd'].append(None if ds is None else on_grid(dw, ds))
     delta = np.column_stack(cols['delta'])
     if wvase_delta:
         delta = (180.0 - delta + 180) % 360 - 180
-    sig = all(x is not None for x in cols['sp'] + cols['sd'])
+    has_sp = all(x is not None for x in cols['sp'])
+    has_sd = all(x is not None for x in cols['sd'])
     return EllipsometryData(
         wavelength=wl, angles=[float(x) for x in angs],
         psi=np.column_stack(cols['psi']), delta=delta,
-        sigma_psi=np.column_stack(cols['sp']) if sig else None,
-        sigma_delta=np.column_stack(cols['sd']) if sig else None,
+        sigma_psi=np.column_stack(cols['sp']) if has_sp else None,
+        sigma_delta=np.column_stack(cols['sd']) if has_sd else None,
         source=';'.join(str(x[0] if isinstance(x, tuple) else x) for x in list(psi_files) + list(delta_files)),
         x_unit='ev' if 'ev' in resolved_units else 'nm',
     )

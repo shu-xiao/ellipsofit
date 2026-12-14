@@ -348,6 +348,8 @@ def _shifted_wl(wl, shift, nk_cache):
 def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmission,
                         compute_R, nk_cache, backside, ni):
     """非理想效應：對厚度 / 波長 / AOI 取樣，Mueller（強度量）加權相加"""
+    if not all(ly.coherent for ly in layers[1:-1]):
+        raise NotImplementedError('非理想效應目前只支援膜層全為 coherent 的模型')
     wl = np.asarray(wavelength_nm, dtype=float)
     u, w = convolution_profile(ni['n_points'], ni['profile'])
     thk = float(ni['thickness_nonuniformity']) / 100.0
@@ -357,24 +359,37 @@ def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmissio
     b_axis = [(0.5 * bw * uk, wk) for uk, wk in zip(u, w)] if bw else [(0.0, 1.0)]
     a_axis = [(0.5 * asp * uk, wk) for uk, wk in zip(u, w)] if asp else [(0.0, 1.0)]
 
+    bs = dict(DEFAULT_BACKSIDE)
+    if backside:
+        bs.update({k: v for k, v in backside.items() if v is not None})
+    n_back = float(bs['n_reflections'])
+    first_frac = float(bs['first_reflection'])
+
+    # 預先建好各厚度縮放的層堆疊
+    scaled_layers = [
+        layers if scale == 1.0 else (
+            [layers[0]] + [replace(ly, thickness_nm=ly.thickness_nm * scale)
+                           for ly in layers[1:-1]] + [layers[-1]])
+        for scale, _ in t_axis
+    ]
+
     Nw, Nang = len(wl), len(aoi_deg_list)
     Spp = np.zeros((Nw, Nang)); Sss = np.zeros((Nw, Nang))
     Sps = np.zeros((Nw, Nang), dtype=complex)
     T = np.zeros(Nw) if compute_transmission else None
     got_T = False
-    for scale, wt in t_axis:
-        lys = layers if scale == 1.0 else (
-            [layers[0]] + [replace(ly, thickness_nm=ly.thickness_nm * scale)
-                           for ly in layers[1:-1]] + [layers[-1]])
-        for shift, wb in b_axis:
-            wl_k = _shifted_wl(wl, shift, nk_cache)
+    # 以波長位移為外層：每個 shift 只算一次 nk_table，避免在 t_axis × a_axis 重算最多 25×
+    for shift, wb in b_axis:
+        wl_k = _shifted_wl(wl, shift, nk_cache)
+        nk_table = [_nk_cached(ly.material, wl_k, nk_cache) for ly in layers]
+        for (scale, wt), lys in zip(t_axis, scaled_layers):
             for ia, (da, wa) in enumerate(a_axis):
                 want_T = compute_transmission and ia == 0
-                res = calculate(lys, wl_k, [a + da for a in aoi_deg_list],
-                                compute_transmission=want_T,
-                                compute_R=False, nk_cache=nk_cache, backside=backside)
-                if res.S_pp is None:
-                    raise NotImplementedError('非理想效應目前只支援膜層全為 coherent 的模型')
+                res = _calculate_vectorized(
+                    lys, nk_table, wl_k, [a + da for a in aoi_deg_list],
+                    compute_transmission=want_T, compute_R=False,
+                    n_back=n_back, first_frac=first_frac,
+                )
                 ww = wt * wb * wa
                 Spp += ww * res.S_pp
                 Sss += ww * res.S_ss

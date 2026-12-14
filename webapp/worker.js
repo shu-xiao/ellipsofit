@@ -75,8 +75,12 @@ for (const w of WHEELS) {
   p.catch(() => {});   // 錯誤在 init 裡 await 時再報
   prefetched.set(url, p);
 }
-const pylibJson = fetch(new URL('pylib.json', self.location.href)).then((r) => r.json());
+const pylibJson = fetch(new URL('pylib.json', self.location.href)).then((r) => {
+  if (!r.ok) throw new Error('下載 pylib.json 失敗：HTTP ' + r.status);
+  return r.json();
+});
 pylibJson.catch(() => {});
+let api = null;
 
 async function init() {
   post({type: 'status', text: '載入 Python 執行環境', step: 1});
@@ -115,6 +119,7 @@ import sys
 sys.path.insert(0, '/app')
 import webapi
 `);
+  api = py.globals.get('webapi');
   const mats = py.runPython('webapi.materials()');
   post({type: 'ready', materials: JSON.parse(mats), cacheHits});
 }
@@ -126,7 +131,7 @@ self.onmessage = async (ev) => {
   const {id, cmd, args} = ev.data;
   await ready;
   try {
-    const api = py.globals.get('webapi');
+    if (!api) throw new Error('Python 尚未就緒');
     let out;
     if (cmd === 'upload') {
       // 每次上傳放進獨立序號子目錄：避免非 ASCII 檔名（例如 NbTiN_Ψ.txt / NbTiN_Δ.txt 或中文檔名）

@@ -233,9 +233,9 @@ with st.sidebar:
         # 提供範例資料按鈕
         col_a, col_b = st.columns([1, 1])
         with col_a:
-            use_demo = st.button('🎯 用範例', use_container_width=True)
+            use_demo = st.button('🎯 用範例', use_container_width=True, disabled=fit_running)
         with col_b:
-            clear_demo = st.button('🗑 清除', use_container_width=True)
+            clear_demo = st.button('🗑 清除', use_container_width=True, disabled=fit_running)
 
         if use_demo:
             st.session_state.data = read_reflection(
@@ -249,32 +249,45 @@ with st.sidebar:
             st.session_state.T_data = None
             st.session_state.fit_result = None
 
-        # 上傳檔案
-        R_file = st.file_uploader('反射 R.dat（含 ψ, Δ 多角度）', type=['dat', 'txt', 'csv'])
-        T_file = st.file_uploader('穿透 T.dat（normal incidence，可選）', type=['dat', 'txt', 'csv'])
+        # 上傳檔案（記錄檔名／大小／file_id 簽章，避免每次 rerun 重複解析或蓋掉範例／清除）
+        R_file = st.file_uploader('反射 R.dat（含 ψ, Δ 多角度）', type=['dat', 'txt', 'csv'], disabled=fit_running)
+        T_file = st.file_uploader('穿透 T.dat（normal incidence，可選）', type=['dat', 'txt', 'csv'], disabled=fit_running)
 
-        if R_file:
-            # 寫到暫存檔讓 io 讀
-            with tempfile.NamedTemporaryFile(suffix='.dat', delete=False, mode='wb') as f:
-                f.write(R_file.read())
-                tmp_path = f.name
-            try:
-                st.session_state.data = read_reflection(tmp_path)
-                st.success(f'✓ 讀取 {R_file.name}')
-            except Exception as e:
-                st.error(f'讀取失敗：{e}')
-            os.unlink(tmp_path)
+        if R_file is None:
+            st.session_state.pop('_last_R_sig', None)
+        elif not use_demo and not clear_demo:
+            r_sig = (R_file.name, R_file.size, getattr(R_file, 'file_id', None))
+            if st.session_state.get('_last_R_sig') != r_sig:
+                with tempfile.NamedTemporaryFile(suffix='.dat', delete=False, mode='wb') as f:
+                    f.write(R_file.getvalue())
+                    tmp_path = f.name
+                try:
+                    st.session_state.data = read_reflection(tmp_path)
+                    st.session_state._last_R_sig = r_sig
+                    st.success(f'✓ 讀取 {R_file.name}')
+                except Exception as e:
+                    st.error(f'讀取失敗：{e}')
+                finally:
+                    if os.path.exists(tmp_path):
+                        os.unlink(tmp_path)
 
-        if T_file:
-            with tempfile.NamedTemporaryFile(suffix='.dat', delete=False, mode='wb') as f:
-                f.write(T_file.read())
-                tmp_path = f.name
-            try:
-                st.session_state.T_data = read_transmission(tmp_path)
-                st.success(f'✓ 讀取 {T_file.name}')
-            except Exception as e:
-                st.error(f'讀取失敗：{e}')
-            os.unlink(tmp_path)
+        if T_file is None:
+            st.session_state.pop('_last_T_sig', None)
+        elif not use_demo and not clear_demo:
+            t_sig = (T_file.name, T_file.size, getattr(T_file, 'file_id', None))
+            if st.session_state.get('_last_T_sig') != t_sig:
+                with tempfile.NamedTemporaryFile(suffix='.dat', delete=False, mode='wb') as f:
+                    f.write(T_file.getvalue())
+                    tmp_path = f.name
+                try:
+                    st.session_state.T_data = read_transmission(tmp_path)
+                    st.session_state._last_T_sig = t_sig
+                    st.success(f'✓ 讀取 {T_file.name}')
+                except Exception as e:
+                    st.error(f'讀取失敗：{e}')
+                finally:
+                    if os.path.exists(tmp_path):
+                        os.unlink(tmp_path)
 
         # 顯示資料摘要
         if st.session_state.data is not None:
@@ -664,18 +677,27 @@ with st.sidebar:
                 file_name='ellipsometry_session.yaml', mime='text/yaml',
                 use_container_width=True,
             )
-        # Load
+        # Load（記錄簽章避免無限 st.rerun() 迴圈，並清除舊 film* widget keys）
         sess_upload = st.file_uploader('📤 上傳 session', type=['yaml', 'yml'],
                                        key='_sess_upload')
-        if sess_upload:
-            try:
-                loaded = yaml.safe_load(sess_upload.read())
-                st.session_state.preset_name = loaded.get('preset_name', 'best')
-                st.session_state.films = loaded.get('films', [default_film()])
-                st.success('✓ Session 載入成功，重新整理頁面')
-                st.rerun()
-            except Exception as e:
-                st.error(f'載入失敗：{e}')
+        if sess_upload is None:
+            st.session_state.pop('_last_sess_sig', None)
+        else:
+            s_sig = (sess_upload.name, sess_upload.size, getattr(sess_upload, 'file_id', None))
+            if st.session_state.get('_last_sess_sig') != s_sig:
+                try:
+                    loaded = yaml.safe_load(sess_upload.getvalue())
+                    if not isinstance(loaded, dict):
+                        raise ValueError('YAML 內容必須是字典格式')
+                    for k in [k for k in st.session_state.keys() if k.startswith('film')]:
+                        del st.session_state[k]
+                    st.session_state.preset_name = loaded.get('preset_name', 'best')
+                    st.session_state.films = loaded.get('films', [default_film()])
+                    st.session_state._last_sess_sig = s_sig
+                    st.success('✓ Session 載入成功，重新整理頁面')
+                    st.rerun()
+                except Exception as e:
+                    st.error(f'載入失敗：{e}')
 
 
 # =============================================================================
@@ -697,7 +719,7 @@ def build_config():
             bounds = {'e1_offset': list(go_cfg.get('e1_offset_bounds', [0.5, 10.0]))}
             for i, osc in enumerate(go_cfg['oscillators']):
                 needed_params = OSC_PARAMS[osc['type']]
-                if osc.get('fit', True):
+                if osc.get('active', True) and osc.get('fit', True):
                     for pname in needed_params:
                         if pname in NON_FIT_OSC_PARAMS:
                             continue
@@ -815,12 +837,6 @@ if run_fit and not fit_running:
             result_box['traceback'] = traceback.format_exc()
 
     t = threading.Thread(target=_fit_worker, daemon=True)
-    # 抑制 streamlit 對 thread 沒 ScriptRunContext 的警告
-    try:
-        from streamlit.runtime.scriptrunner import add_script_run_ctx
-        add_script_run_ctx(t)
-    except Exception:
-        pass
     t.start()
     st.session_state.fit_thread = t
     st.session_state.fit_abort_event = abort_event
@@ -919,14 +935,9 @@ def _render_live_preview():
                     'poles': {},
                 },
                 'oscillators': [
-                    {'type': o['type'],
-                     'amp': o.get('amp', 0.0),
-                     'en':  o.get('en', 0.0),
-                     'br':  o.get('br', 0.0),
-                     'rho': o.get('rho', 0.0),
-                     'tau': o.get('tau', 0.0),
-                     'Eg':  o.get('Eg', 0.0),
-                     'active': o['active']}
+                    {**{'type': o['type'], 'active': o.get('active', True)},
+                     **({'style': o['style']} if o.get('style') is not None else {}),
+                     **{p: o.get(p, 0.0) for p in OSC_PARAMS[o['type']]}}
                     for o in go_cfg['oscillators']
                 ],
             }

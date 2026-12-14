@@ -51,17 +51,29 @@ def _mse(r: np.ndarray, m: int) -> float:
 def numerical_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
                        lo: np.ndarray, hi: np.ndarray,
                        deriv_inc: float) -> tuple:
-    """前向差分 Jacobian；步長 = deriv_inc·|x|（x = 0 時用 deriv_inc），碰到上界改後向差分"""
+    """前向差分 Jacobian；步長 = deriv_inc·|x|（x = 0 時用 deriv_inc），嚴格保持在 [lo, hi] 內"""
     n = x.size
     J = np.empty((r0.size, n))
+    nfev = 0
     for k in range(n):
         h = deriv_inc * abs(x[k]) if x[k] != 0 else deriv_inc
         xk = x.copy()
         if xk[k] + h > hi[k]:
-            h = -h
+            if xk[k] - h >= lo[k]:
+                h = -h
+            else:
+                up = hi[k] - xk[k]
+                dn = xk[k] - lo[k]
+                h = up if up >= dn else -dn
+        elif xk[k] + h < lo[k]:
+            h = min(hi[k] - xk[k], abs(h))
+        if h == 0.0 or not np.isfinite(h):
+            J[:, k] = 0.0
+            continue
         xk[k] += h
         J[:, k] = (fun(xk) - r0) / h
-    return J, n
+        nfev += 1
+    return J, nfev
 
 
 def _wvase_lm_clip(fun: Callable, x0, lo, hi,
@@ -318,15 +330,30 @@ def wvase_statistics(fun: Callable, x, lo, hi, mse: float,
     J, _ = numerical_jacobian(fun, x, r0, np.asarray(lo, float), np.asarray(hi, float),
                               deriv_inc)
     alpha = J.T @ J
+    n = x.size
+    if n == 0 or not np.all(np.isfinite(alpha)):
+        nan_v = np.full(n, np.nan)
+        nan_m = np.full((n, n), np.nan)
+        return {'fom90': nan_v, 'stderr': nan_v.copy(), 'correlation': nan_m,
+                'covariance': nan_m.copy(), 'singular': True}
     try:
-        C = np.linalg.inv(alpha)
-        singular = False
+        sv = np.linalg.svd(alpha, compute_uv=False)
+        ill_cond = (sv.size == 0 or sv[0] <= 0.0 or sv[-1] <= 1e-12 * sv[0])
     except np.linalg.LinAlgError:
-        C = np.linalg.pinv(alpha)
+        ill_cond = True
+    if ill_cond:
+        C = np.linalg.pinv(alpha, rcond=1e-12)
         singular = True
+    else:
+        try:
+            C = np.linalg.inv(alpha)
+            singular = False
+        except np.linalg.LinAlgError:
+            C = np.linalg.pinv(alpha, rcond=1e-12)
+            singular = True
     diag = np.clip(np.diag(C), 0, None)
     fom = 1.65 * mse * np.sqrt(diag)
     d = np.sqrt(np.where(diag > 0, diag, np.nan))
-    corr = C / np.outer(d, d)
+    corr = np.clip(C / np.outer(d, d), -1.0, 1.0)
     return {'fom90': fom, 'stderr': mse * np.sqrt(diag), 'correlation': corr,
             'covariance': C, 'singular': singular}

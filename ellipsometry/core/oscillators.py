@@ -24,6 +24,26 @@ from scipy.special import dawsn, psi as _digamma
 # 數值 Kramers-Kronig
 # -----------------------------------------------------------------------------
 
+_KK_KERNEL_CACHE: dict[tuple[int, int], np.ndarray] = {}
+
+
+def _kk_kernel_fft(N: int, nfft: int) -> np.ndarray:
+    """快取 Maclaurin Hilbert 轉換核的 rfft，避免每次 Cody-Lorentz 評估都重建與重複 FFT"""
+    key = (N, nfft)
+    hit = _KK_KERNEL_CACHE.get(key)
+    if hit is not None:
+        return hit
+    k = np.arange(-2 * N, 2 * N + 1)
+    kern = np.zeros(k.size)
+    odd = (k % 2) != 0
+    kern[odd] = 1.0 / k[odd]
+    k_fft = np.fft.rfft(kern[::-1], nfft)
+    if len(_KK_KERNEL_CACHE) >= 8:
+        _KK_KERNEL_CACHE.clear()
+    _KK_KERNEL_CACHE[key] = k_fft
+    return k_fft
+
+
 def kk_eps1_uniform(eps2: np.ndarray, h: float) -> np.ndarray:
     """ε1(E) − ε1(∞) = (2/π) P∫₀^∞ ξ ε2(ξ)/(ξ² − E²) dξ
 
@@ -33,14 +53,11 @@ def kk_eps1_uniform(eps2: np.ndarray, h: float) -> np.ndarray:
     f = np.asarray(eps2, dtype=float)
     N = f.size - 1
     f_ext = np.concatenate([-f[:0:-1], f])            # index 0 ↔ j = −N
-    k = np.arange(-2 * N, 2 * N + 1)
-    kern = np.zeros(k.size)
-    odd = (k % 2) != 0
-    kern[odd] = 1.0 / k[odd]
     # H_i = Σ_k f_{i+k} K_k  = (f ⋆ K)；以卷積 f * K' 實作，K'_m = K_{−m}
-    n = f_ext.size + kern.size - 1
+    n = f_ext.size + (4 * N + 1) - 1
     nfft = 1 << (n - 1).bit_length()
-    conv = np.fft.irfft(np.fft.rfft(f_ext, nfft) * np.fft.rfft(kern[::-1], nfft), nfft)[:n]
+    k_fft = _kk_kernel_fft(N, nfft)
+    conv = np.fft.irfft(np.fft.rfft(f_ext, nfft) * k_fft, nfft)[:n]
     # conv[m] = Σ_j f_ext[j] K'[m − j]；f_ext[j] ↔ ξ index j − N，K'[q] = K_{2N − q}
     # H(E_i) 需要 Σ_j f_ext[j]·K_{(j − N) − i} → K'[2N − (j − N − i)] → m = 3N + i
     i = np.arange(N + 1)
@@ -165,15 +182,36 @@ def cppb_eps(E, phi, Eg, br, mu, phase):
 
 
 def cpm_eps(E, kind: int, A, En, br):
-    """Adachi 臨界點 CPM0–CPM3（Vol2 8-41）"""
+    """Adachi 臨界點 CPM0–CPM3（Vol2 8-41）
+
+    - CPM0 (3D M0 下緣)： +A / (En^1.5 · χ²) · (2 − √(1+χ) − √(1−χ))
+    - CPM1 (2D M0/M1 下緣)：−A / χ² · ln(1 − χ²)
+    - CPM2 (2D M2 上緣，配對下緣使用)：+A / χ² · ln(1 − χ²) = −CPM1
+    - CPM3 (3D M3 上緣，配對下緣使用)：−A / (En^1.5 · χ²) · (2 − √(1+χ) − √(1−χ)) = −CPM0
+    其中 χ = (E + iΓ) / En，全部奇異點皆在下半複平面，嚴格滿足因果性與 Kramers–Kronig 一致性。
+    """
     E = np.asarray(E, dtype=float)
-    if kind in (0, 1):
-        chi = (E + 1j * br) / En
-    else:
-        chi = (En - E + 1j * br) / En
+    if En <= 0:
+        return np.zeros(E.shape, dtype=complex)
+    chi = (E + 1j * br) / En
+    small = np.abs(chi) < 1e-4
+    chi_safe = np.where(small, 0.5, chi)
+    sign = 1.0 if kind in (0, 1) else -1.0
     if kind in (0, 3):
-        return A / (En ** 1.5 * chi ** 2) * (2 - np.sqrt(1 + chi) - np.sqrt(1 - chi))
-    return -A / chi ** 2 * np.log(1 - chi ** 2)
+        # χ → 0 極限：(2 − √(1+χ) − √(1−χ)) / χ² = 1/4 + 5/64·χ² + O(χ⁴)
+        f = np.where(
+            small,
+            0.25 + (5.0 / 64.0) * chi * chi,
+            (2.0 - np.sqrt(1.0 + chi_safe) - np.sqrt(1.0 - chi_safe)) / (chi_safe * chi_safe),
+        )
+        return sign * (A / (En ** 1.5)) * f
+    # χ → 0 極限：−ln(1 − χ²) / χ² = 1 + 1/2·χ² + O(χ⁴)
+    g = np.where(
+        small,
+        1.0 + 0.5 * chi * chi,
+        -np.log(1.0 - chi_safe * chi_safe) / (chi_safe * chi_safe),
+    )
+    return sign * A * g
 
 
 def _g_tilde(xi, g):

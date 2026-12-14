@@ -570,7 +570,7 @@ function clearDemoSub() {
 }
 
 // ---------- worker ----------
-let loadTimer = null;
+let loadTimer = null, runGen = 0;
 function startWorker() {
  pyReady = false; setButtons();
  if (!pyWaitRes) pyWait = new Promise((r, j) => { pyWaitRes = r; pyWaitRej = j; });
@@ -580,36 +580,55 @@ function startWorker() {
   if (pyReady) { clearInterval(loadTimer); return; }
   const t = (Date.now() - t0) / 1000;
   setStatus(`背景載入 Python（擬合用）：${stage}（${t.toFixed(0)} 秒）`);
-  if (t > 150 && !warned) { warned = true; $('runInfo').innerHTML = `Python 載入超過 150 秒還沒好，目前卡在「${esc(stage)}」。可能是網路慢或 cdn.jsdelivr.net 被擋。<button class="sm" id="retryPy">重新載入</button>`; $('retryPy').onclick = () => { worker.terminate(); $('runInfo').textContent = ''; startWorker(); }; }
+  if (t > 150 && !warned) {
+   warned = true;
+   $('runInfo').innerHTML = `Python 載入超過 150 秒還沒好，目前卡在「${esc(stage)}」。可能是網路慢或 cdn.jsdelivr.net 被擋。<button class="sm" id="retryPy">重新載入</button>`;
+   $('retryPy').onclick = () => {
+    if (worker) worker.terminate(); worker = null; pyReady = false;
+    for (const k in pending) { pending[k].rej({error:'重新載入中'}); delete pending[k]; }
+    if (pyWaitRej) { pyWaitRej({error:'重新載入中'}); pyWaitRes = pyWaitRej = null; }
+    $('runInfo').textContent = ''; startWorker();
+   };
+  }
  }, 1000);
  worker = new Worker('worker.js');
- const pyFail = (msg) => { clearInterval(loadTimer); setStatus(msg); if (pyWaitRej) { pyWaitRej({error: msg}); pyWaitRes = pyWaitRej = null; } worker = null; };
- worker.onerror = (e) => pyFail('Python 載入失敗：' + (e.message || '背景執行緒錯誤'));
- worker.onmessage = (ev) => {
+ const w = worker;
+ const pyFail = (msg) => {
+  if (worker !== w) return;
+  clearInterval(loadTimer); setStatus(msg);
+  if (pyWaitRej) { pyWaitRej({error: msg}); pyWaitRes = pyWaitRej = null; }
+  worker = null;
+ };
+ w.onerror = (e) => pyFail('Python 載入失敗：' + (e.message || '背景執行緒錯誤'));
+ w.onmessage = (ev) => {
+  if (worker !== w) return;
   const m = ev.data;
   if (m.type === 'status') { stage = m.text; $('prog').style.width = (m.step*25)+'%'; }
-  else if (m.type === 'ready') { afterReady(); }
+  else if (m.type === 'ready') { afterReady(w); }
   else if (m.type === 'fatal') pyFail('Python 載入失敗：' + m.error);
   else if (m.type === 'progress') { const p = m.data; if (p.msg) { const t = `${progLabel}（${p.elapsed.toFixed(0)} 秒）：${p.msg}`; if (progEl) progEl.textContent = '計算中… ' + t; else if (uiMode === 'auto') $('autoInfo').textContent = t; else $('runInfo').textContent = t; } else if (progEl) { progEl.textContent = `${progLabel}… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; } else $('runInfo').textContent = `計算中… 模型評估 ${p.calls} 次，${p.elapsed.toFixed(1)} 秒`; }
   else if (pending[m.id]) { const {res, rej} = pending[m.id]; delete pending[m.id]; m.type === 'error' ? rej(m) : res(m.data); }
  };
 }
-function rawCall(cmd, args) { return new Promise((res, rej) => { const id = ++seq; pending[id] = {res, rej}; worker.postMessage({id, cmd, args}); }); }
+function rawCall(cmd, args) { return new Promise((res, rej) => { if (!worker) return rej({error:'Python 尚未啟動'}); const id = ++seq; pending[id] = {res, rej}; worker.postMessage({id, cmd, args}); }); }
 // 需要 Python 的呼叫：沒啟動就啟動，等它載好（含補送已上傳的檔案）再送
 function ensurePy() { if (!worker) startWorker(); return pyWait; }
 async function call(cmd, args) {
  if (!pyReady) { $('runInfo').textContent = '等 Python 載入（第一次約 10–30 秒，之後瀏覽器會快取）…'; await ensurePy(); }
  return rawCall(cmd, args);
 }
-async function afterReady() {
- // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去
- for (const f of uploaded.mats) { try { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); } catch(e) {} }
- if (uploaded.R) { try { const d = await pyLoadReflection(uploaded.R); if (!dataInfo) dataInfo = d; } catch(e) {} }
- if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); await rawCall('load_transmission', [p, uploaded.T.unit || 'auto', uploaded.T.x_unit || 'auto']); } catch(e) {} }
+async function afterReady(w) {
+ // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去；若期間 worker 已被停掉重啟則立刻退出
+ if (worker !== w) return;
+ for (const f of uploaded.mats) { try { const p = await rawCall('upload', f); if (worker !== w) return; await rawCall('register_material', [f.stem, p]); } catch(e) {} if (worker !== w) return; }
+ if (uploaded.R) { try { const d = await pyLoadReflection(uploaded.R); if (worker !== w) return; if (!dataInfo) dataInfo = d; } catch(e) {} if (worker !== w) return; }
+ if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); if (worker !== w) return; await rawCall('load_transmission', [p, uploaded.T.unit || 'auto', uploaded.T.x_unit || 'auto']); } catch(e) {} if (worker !== w) return; }
  for (const s of msList) {
-  try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
+  try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (worker !== w) return; if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
+  if (worker !== w) return;
  }
- try { materials = [...new Set([...materials, ...await rawCall('materials', [])])].sort(); } catch(e) {}
+ try { const ms = await rawCall('materials', []); if (worker !== w) return; materials = [...new Set([...materials, ...ms])].sort(); } catch(e) {}
+ if (worker !== w) return;
  pyReady = true; $('prog').style.width = '0';
  setStatus('Python 已就緒（可以擬合）');
  if (pyWaitRes) { pyWaitRes(); pyWaitRes = pyWaitRej = null; }
@@ -647,6 +666,10 @@ function setButtons(){
  $('autoWhy').textContent = ok ? (pyReady ? '' : 'Python 還在背景載入（第一次約 10–30 秒）；現在按下會等它載完，預覽不受影響') : !ready ? '材料庫載入中…' : busy ? '計算中…' : photoBusy ? '照片還在讀，讀完會自動載入' :
   Object.keys(photoBuf).length ? '照片的 Ψ／Δ 還沒湊齊，見上方「1 · 資料」的提示' : uploaded.T ? '只有穿透 T。Auto fit 需要反射 Ψ／Δ，請再上傳反射資料或拍 Ψ／Δ 的圖' : '請先在「1 · 資料」上傳反射 Ψ／Δ（檔案或照片）'; $('btnSim').disabled = !ok; $('btnStop').disabled = !busy;
  $('demo').disabled = !ready || busy;
+ $('undo').disabled = busy || !undoModel;
+ $('resetModel').disabled = busy;
+ if ($('fR')) $('fR').disabled = busy;
+ if ($('fT')) $('fT').disabled = busy;
  $('btnMulti').disabled = !(ok && msList.length); $('btnGen').disabled = !ready || busy;
  refreshAdv();
 }
@@ -1027,6 +1050,7 @@ function buildConfig(m) {
 
 // ---------- 執行 ----------
 async function run(kind, opt = {}) {
+ const myRun = ++runGen;
  const {job, refs} = buildConfig();
  if (opt.maxIter) job.model.fit.max_iter = opt.maxIter;
  busy = true; setButtons(); $('runInfo').textContent = kind === 'fit' ? '擬合中…' : '計算中…';
@@ -1034,6 +1058,7 @@ async function run(kind, opt = {}) {
  try {
   const r = kind === 'fit' ? await call('fit', {cfg: JSON.stringify(job)})
    : await jsOrPy(() => { if (!jsData.R) throw new EFCore.Unsupported('no js data'); return EFCore.simulate(job, jsData.R, jsData.T); }, 'simulate', [JSON.stringify(job)]);
+  if (myRun !== runGen) return;
   r.kind = kind; r.max_iter = job.model.fit.max_iter; lastRes = r; multiRes = null; $('msView').hidden = true;
   if (kind === 'fit') {
    undoModel = JSON.parse(JSON.stringify(model));
@@ -1049,15 +1074,18 @@ async function run(kind, opt = {}) {
    : `模型計算完成（${((performance.now()-t0)/1000).toFixed(2)} 秒${r.engine === 'js' ? '，JS 核心' : ''}）`;
   showResult();
  } catch(e) {
-  $('runInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`;
+  if (myRun === runGen) $('runInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`;
+ } finally {
+  if (myRun === runGen) { busy = false; setButtons(); }
  }
- busy = false; setButtons();
 }
 $('btnFit').onclick = () => { autoGen++; run('fit'); };
 $('btnSim').onclick = () => run('sim');
 $('btnStop').onclick = () => {
- autoGen++;
- if (worker) worker.terminate(); worker = null; pyReady = false; for (const k in pending) { pending[k].rej({error:'已停止'}); delete pending[k]; }
+ autoGen++; runGen++;
+ if (worker) worker.terminate(); worker = null; pyReady = false;
+ for (const k in pending) { pending[k].rej({error:'已停止'}); delete pending[k]; }
+ if (pyWaitRej) { pyWaitRej({error:'已停止'}); pyWaitRes = pyWaitRej = null; }
  progLabel = 'Auto fit'; progEl = null;
  busy = false; setButtons(); $('runInfo').textContent = '已停止，重新啟動 Python（數秒）…'; startWorker();
 };
@@ -1134,24 +1162,33 @@ function showRange() {
 function enzShapes() { return enzIn().map(z => ({type:'line', xref:'x', yref:'paper', x0: xUnit === 'eV' ? z.eV : z.nm, x1: xUnit === 'eV' ? z.eV : z.nm, y0:0, y1:1, line:{color:'#c92a2a', width:1.5, dash:'dash'}})); }
 function enzNotes() { return enzIn().map(z => ({xref:'x', yref:'paper', x: xUnit === 'eV' ? z.eV : z.nm, y:1.01, yanchor:'bottom', xanchor:'left', xshift:3, showarrow:false, font:{size:11, color:'#c92a2a'}, text:`ENZ ${z.nm.toFixed(0)} nm`})); }
 // 用模型算每層膜 ε₁(E)，在 0.3–8 eV 找 ε₁ = 0 的點（量測範圍外的是模型外插）
+let enzGen = 0;
 async function computeEnz() {
- enz = [];
- const r = lastRes; if (!r || !ready) { showEnz(); return; }
+ const myEnz = ++enzGen;
+ const r = lastRes; if (!r || !ready) { enz = []; showEnz(); return; }
  const {job} = buildConfig(), n = job.model.layers.length;
  const E = []; for (let e = 0.3; e <= 8.0001; e += 0.002) E.push(+e.toFixed(4));
- const wl = r.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
+ const wl = r.wavelength;
+ let lo = Infinity, hi = -Infinity;
+ for (let i = 0; i < wl.length; i++) { if (wl[i] < lo) lo = wl[i]; if (wl[i] > hi) hi = wl[i]; }
+ const found = [];
  for (let i = 1; i < n - 1; i++) {
   const spec = EFCore.resolveMaterialSpec(job.model.layers, i);
   let d; try { d = await jsOrPy(() => EFCore.materialEps(spec, E), 'material_eps', [JSON.stringify(spec), JSON.stringify(E)]); } catch(e) { continue; }
+  if (myEnz !== enzGen) return;
   const e1 = d.e1, name = model.layers[i] && model.layers[i].name || 'L' + i;
   for (let k = 1; k < E.length; k++) {
    const a = e1[k-1], b = e1[k];
    if (a == null || b == null || !isFinite(a) || !isFinite(b) || (a > 0) === (b > 0) || a === b) continue;
    const eV = E[k-1] + (E[k] - E[k-1]) * a / (a - b), nm = HC / eV;
-   enz.push({name, nm, eV, inRange: nm >= lo && nm <= hi, dir: a < b ? '負→正' : '正→負'});
+   found.push({name, nm, eV, inRange: nm >= lo && nm <= hi, dir: a < b ? '負→正' : '正→負'});
   }
  }
- showEnz(); draw();
+ if (myEnz !== enzGen) return;
+ const changed = JSON.stringify(found) !== JSON.stringify(enz);
+ enz = found;
+ showEnz();
+ if (changed) draw();
 }
 function showEnz() {
  if (!lastRes) { $('enzInfo').textContent = ''; return; }
@@ -2118,20 +2155,21 @@ function drawEps() {
  svg.innerHTML = g;
  syncEpsEdit(L, +$('epsLayer').value);
 }
+let epsDragRaf = 0;
 $('epsSvg').addEventListener('pointerdown', (e) => {
  const h = e.target.closest('.h'); if (!h || !eps.data) return;
  const L = model.layers[+$('epsLayer').value], j = +h.dataset.j, o = L.osc && L.osc[j];
  const s = epsScale(), r = $('epsSvg').getBoundingClientRect();
  const y0 = s.iy(e.clientY - r.top);
  const gEv0 = o ? (o.type === 'drude_rt' ? 0.6582119569 / Math.max(num(o.tau.v, 5), 1e-3) : (o.br ? num(o.br.v, 0.5) * drdK(o) : 0.5)) : 0.5;
- eps.drag = {kind:h.dataset.h, j: h.dataset.h === 'e1' ? undefined : j, L, o, y0, amp0: o && o.amp ? num(o.amp.v, 1) : 0, rho0: o && o.rho ? num(o.rho.v, 1e-4) : 1e-4, tau0: o && o.tau ? num(o.tau.v, 5) : 5, e10: num(L.e1.v, 1),
+ eps.drag = {kind:h.dataset.h, j: h.dataset.h === 'e1' ? undefined : j, L, o, s, r, y0, amp0: o && o.amp ? num(o.amp.v, 1) : 0, rho0: o && o.rho ? num(o.rho.v, 1e-4) : 1e-4, tau0: o && o.tau ? num(o.tau.v, 5) : 5, e10: num(L.e1.v, 1),
   peak0: o && eps.data.parts[j] ? at(eps.data.parts[j], o.en ? num(o.en.v, 3) : Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, gEv0))) : 1,
   E0: s.ix(e.clientX - r.left), br0: o && o.br ? num(o.br.v, 0.5) : 0};
  $('epsSvg').setPointerCapture(e.pointerId); e.preventDefault();
 });
 $('epsSvg').addEventListener('pointermove', (e) => {
  const D = eps.drag; if (!D) return;
- const s = epsScale(), r = $('epsSvg').getBoundingClientRect();
+ const s = D.s, r = D.r;
  const E = Math.min(EGRID[EGRID.length-1], Math.max(EGRID[0], s.ix(e.clientX - r.left))), y = s.iy(e.clientY - r.top);
  const r4 = (v) => +v.toPrecision(4);
  if (D.kind === 'peak') { D.o.en.v = r4(E); if (Math.abs(D.peak0) > 1e-6) D.o.amp.v = r4(Math.max(1e-3, D.amp0 * y / D.peak0)); }
@@ -2147,9 +2185,9 @@ $('epsSvg').addEventListener('pointermove', (e) => {
  }
  else if (D.kind === 'br') D.o.br.v = r4(Math.max(0.01, 2 * (E - num(D.o.en.v, 3))));
  else if (D.kind === 'e1') D.L.e1.v = r4(D.e10 + (y - D.y0));
- refreshEps();
+ if (!epsDragRaf) epsDragRaf = requestAnimationFrame(() => { epsDragRaf = 0; if (eps.drag) refreshEps(); });
 });
-const endDrag = () => { if (eps.drag) { eps.drag = null; renderLayers(); save(); refreshEps(); livePreview(); } };
+const endDrag = () => { if (epsDragRaf) { cancelAnimationFrame(epsDragRaf); epsDragRaf = 0; } if (eps.drag) { eps.drag = null; renderLayers(); save(); refreshEps(); livePreview(); } };
 $('epsSvg').addEventListener('pointerup', endDrag);
 $('epsSvg').addEventListener('pointercancel', endDrag);
 new ResizeObserver(() => { if (tab === 'eps') drawEps(); }).observe($('epsSvg'));
@@ -2518,13 +2556,13 @@ async function autoB(extra) {
    `<div id="applyNote"></div>` +
    `<div class="scroll"><table><tr><th></th><th>候選</th><th class="num">厚度 nm</th><th class="num">MSE</th><th class="num">參數數</th><th class="num">最大相關</th></tr>` +
    autoCands.map((c, i) => { const eg = candEg(c); return `<tr data-ci="${i}"><td><button class="sm" data-cand="${i}">套用</button></td><td>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}${c.recommended ? ' <span class="tag">建議</span>' : ''}${c.rejected && !c.note ? '（MSE 改善不夠或相關太高，未採用）' : ''}${c.note ? `<div class="note" style="margin:0">${esc(c.note)}</div>` : ''}</td><td class="num">${c.thickness == null ? '—' : fmt(c.thickness)}</td><td class="num">${fmt(c.mse)}</td><td class="num">${c.n_param ?? '—'}</td><td class="num" style="${(c.max_corr||0) > 0.95 ? 'color:var(--bad)' : ''}">${c.max_corr == null ? '—' : Math.min(c.max_corr, 1).toFixed(3)}</td></tr>`; }).join('') + `</table></div>`;
- } catch(e) { $('autoInfo').textContent = '逐步建模失敗：' + (e.error || e); }
- busy = false; setButtons();
+  } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = '逐步建模失敗：' + (e.error || e); }
+  finally { if (myGen === autoGen) { busy = false; setButtons(); } }
  if (bestIdx >= 0 && myGen === autoGen) await applyCandidate(bestIdx, {auto: true, gen: myGen});
 }
 $('autoInfo').addEventListener('click', async (e) => {
  const go = e.target.closest('[data-apply]');
- if (go) { if (go.dataset.apply === 'man') { setMode('man'); window.scrollTo({top: 0, behavior: 'smooth'}); } else if (go.dataset.apply === 'undo') { $('undo').click(); if ($('applyNote')) $('applyNote').innerHTML = '已復原到套用前的模型。'; document.querySelectorAll('.cand.applied, tr.applied').forEach(x => x.classList.remove('applied')); } return; }
+ if (go) { if (go.dataset.apply === 'man') { setMode('man'); window.scrollTo({top: 0, behavior: 'smooth'}); } else if (go.dataset.apply === 'undo') { if (busy) return; $('undo').click(); if ($('applyNote')) $('applyNote').innerHTML = '已復原到套用前的模型。'; document.querySelectorAll('.cand.applied, tr.applied').forEach(x => x.classList.remove('applied')); } return; }
  const b = e.target.closest('button[data-cand]'); if (!b || busy) return;
  await applyCandidate(+b.dataset.cand, {auto: false});
 });
@@ -2701,8 +2739,8 @@ async function autoQ() {
    `<div id="extraCands"></div>` +
    `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
    (best.advice ? `<div>${esc(best.advice)}</div>` : '');
- } catch(e) { $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }
- busy = false; setButtons();
+ } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }
+ finally { if (myGen === autoGen) { busy = false; setButtons(); } }
  if (best && myGen === autoGen) {
   await applyCandidate(0, {auto: true, gen: myGen});
   await runQuickAltFits(myGen);
