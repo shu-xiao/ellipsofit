@@ -812,11 +812,12 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
     e1_0, base = 2.0, drude_lorentz_start(n_lorentz, float(E.min()), float(E.max()))
     tag = f'Drude + {n_lorentz} Lorentz'
     trials = []
+    ds, Ts = _subsample(data, T)
     grid = _thk_grid([3, 6, 10, 15, 20, 30, 45, 70, 100, 150, 220, 320, 450], o)
     for k, th in enumerate(grid):
         say(f'{tag}：厚度起點 {th} nm（{k+1}/{len(grid)}）')
         try:
-            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), data, T, max_iter=12, coarse=True)
+            r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), ds, Ts, max_iter=12, coarse=True)
             trials.append((r.mse, r))
         except Exception:
             continue

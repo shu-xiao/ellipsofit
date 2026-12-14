@@ -97,7 +97,8 @@ def _profile_scan(f, param, values, base_params, max_iter, progress):
     for i, v in enumerate(values):
         if progress:
             progress(f'Profile {param}：{i + 1}/{len(values)}')
-        rows += f.uniqueness_fit(param, [v], max_iter=max_iter, base_params=base_params)
+        rows += f.uniqueness_fit(param, [v], max_iter=max_iter, base_params=base_params,
+                                 compute_stats=False)
     chi2, npts = [], 0
     for r in rows:
         c, npts = _chi2(f, r['params'])
@@ -264,7 +265,8 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
                 use_base = None
         elif not continuation:
             use_base = None
-        r = f.uniqueness_fit(name, [d], max_iter=max_iter, base_params=use_base)[0]
+        r = f.uniqueness_fit(name, [d], max_iter=max_iter, base_params=use_base,
+                             compute_stats=False)[0]
         if continuation:
             base = r['params']
         mse.append(r['mse'])
