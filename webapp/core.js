@@ -5,8 +5,7 @@
 (function (root) {
 'use strict';
 
-const HC = 1239.841984;          // units.HC_eVnm（GenOsc 用）
-const HC_EPS = 1239.84193;       // webapi.material_eps 用的值
+const HC = 1239.841984;          // units.HC_eVnm（λ ↔ E 換算一律用這個值）
 const CM1_TO_EV = HC * 1e-7;
 const EPS64 = 2.220446049250313e-16;
 
@@ -369,7 +368,7 @@ function nComplex(spec, wl) {
 }
 // webapi.material_eps：ε = ñ²（ε2 < 0 時會被 ñ 的分支修正共軛，與 Python 相同）
 function materialEps(spec, E) {
-  const wl = E.map((e) => HC_EPS / e);
+  const wl = E.map((e) => HC / e);
   const sq = (s) => nComplex(s, wl).map((n) => mul(n, n));
   const eps = sq(spec);
   const parts = [];
@@ -541,7 +540,7 @@ function parseReflection(text) {
 // WVASE .dat 的單位行（io.wvase_unit / io.to_nm）：nm、eV、Å、µm、cm⁻¹
 const UNIT_TO_NM = {nm: (x) => x, a: (x) => x / 10, 'å': (x) => x / 10, angstrom: (x) => x / 10, angstroms: (x) => x / 10, ang: (x) => x / 10,
   um: (x) => x * 1000, 'µm': (x) => x * 1000, 'μm': (x) => x * 1000, micron: (x) => x * 1000, microns: (x) => x * 1000,
-  ev: (x) => 1239.841984 / x, 'cm-1': (x) => 1e7 / x, '1/cm': (x) => 1e7 / x, 'cm^-1': (x) => 1e7 / x, 'cm⁻¹': (x) => 1e7 / x,
+  ev: (x) => HC / x, 'cm-1': (x) => 1e7 / x, '1/cm': (x) => 1e7 / x, 'cm^-1': (x) => 1e7 / x, 'cm⁻¹': (x) => 1e7 / x,
   wavenumber: (x) => 1e7 / x, wavenumbers: (x) => 1e7 / x};
 const FILE_TAGS = new Set(['r', 't', 'rt', 'e', 'dpole', 'pt', 'st']);
 function wvaseUnit(lines) {

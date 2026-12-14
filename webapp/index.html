@@ -932,7 +932,7 @@ function drawData() { draw(); }
 // 只畫膜層：不畫環境（index 0）和基板（最後一層）
 function filmsNk(d) { const nk = d.nk || []; if (!nk.length) return []; const sub = model.layers.length - 1; return nk.filter(L => L.index > 0 && L.index < sub); }
 // ---------- 橫軸單位（nm / eV）與 ENZ ----------
-const HC = 1239.84198;
+const HC = EFCore.HC;   // units.HC_eVnm（和 core.js、Python 同一個值）
 let xUnit = (() => { try { return localStorage.getItem('ef_xunit') || 'nm'; } catch(e) { return 'nm'; } })();
 const toX = (wl) => xUnit === 'eV' ? wl.map(w => HC / w) : wl;
 function syncXUnit() { document.querySelectorAll('[data-xu]').forEach(b => { const on = b.dataset.xu === xUnit; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); }); }
