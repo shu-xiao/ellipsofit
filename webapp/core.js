@@ -864,14 +864,15 @@ function classifyDataFile(name, text) {
   const hasPsiDel = PSI_HEAD.test(h) || DEL_HEAD.test(h);
   if (hasPsiDel) return 'R';
   if (T_HEAD_RE.test(h) || T_NAME_RE.test(stemOf(name))) return 'T';
-  // 檢查前幾行純數值欄數：2 欄（且不是 Ψ/Δ 分開檔）通常是簡易 (λ, T) 檔
-  const numCols = [];
+  // 檢查前幾行純數值：無標頭與檔名提示時，僅在「兩欄、檔名無入射角、且第 2 欄全落在 0–1.05（分數穿透率）」才自動歸為 T；
+  // 避免把忘記寫 psi/del 的兩欄橢偏檔（例如 S1_70.dat，數值 10–360°）誤當成穿透 T
+  const numRows = [];
   for (const raw of lines.slice(0, 40)) {
     const s = raw.split('%')[0].split('#')[0].trim(); if (!s) continue;
     const p = s.replace(/^[,;]+|[,;]+$/g, '').split(/[\s,;]+/).map(Number);
-    if (p.length >= 2 && p.every(isFinite)) { numCols.push(p.length); if (numCols.length >= 3) break; }
+    if (p.length >= 2 && p.every(isFinite)) { numRows.push(p); if (numRows.length >= 5) break; }
   }
-  if (numCols.length >= 2 && numCols.every((n) => n === 2)) return 'T';
+  if (numRows.length >= 2 && numRows.every((r) => r.length === 2) && !anglesFromText(stemOf(name)).length && numRows.every((r) => r[1] >= -0.05 && r[1] <= 1.05)) return 'T';
   return 'R';
 }
 const T_PERCENT_HEADER_RE = /(%T\b|T\s*%|T\s*\(\s*%\s*\)|\(\s*%\s*T?\s*\)|\bpercent\b|百分比)/i;

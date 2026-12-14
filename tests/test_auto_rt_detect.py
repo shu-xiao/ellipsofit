@@ -20,6 +20,8 @@ def test_classify_data_file_r_t_and_split():
         ('wide.dat', 'nm\tPsi_70\tDel_70\n400\t20\t100\n500\t22\t110\n', 'R'),
         ('S1_psi_70.dat', '400\t20\n500\t22\n', 'psi'),
         ('S1_del_70.dat', '400\t100\n500\t110\n', 'delta'),
+        # 忘記標 psi/del 的兩欄橢偏檔（S3.3）：不應誤判為 T
+        ('S1_70.dat', '400\t20.5\n500\t22.1\n600\t25.0\n', 'R'),
     ]
     script = (
         "const fs = require('fs'); global.self = global;\n"
