@@ -101,6 +101,7 @@ body.m-auto .manual,body.m-man .autoonly{display:none!important}
 .flowDoc{max-width:1600px;margin:0 auto 32px;padding:0 20px}.flowBody{max-width:960px;font-size:14px;line-height:1.6}.flowBody h3{font-size:15px;margin:16px 0 6px}.flowBody li{margin:4px 0}
 button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 #autoPanel .grid2>div[hidden]{display:none}
+.warn{background:light-dark(#fffbeb,#2b2108);border:1px solid light-dark(#f59e0b,#b45309);color:light-dark(#92400e,#fde68a);border-radius:8px;padding:7px 10px;font-size:13px;line-height:1.45;margin:0 0 8px}
 body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;background:var(--bg);padding:8px 0 6px;border-top:1px solid var(--line);margin-top:8px}
 </style>
 </head>
@@ -181,10 +182,11 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
     <label for="autoBackThk" style="margin:0">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:5em;padding:3px 6px;min-height:0"></div>
    <div id="globSlot"></div>
   </div>
-  <div id="autoCta"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
+  <div id="autoCta"><div id="autoWarn" class="warn" role="status" hidden></div><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
   <p class="note" id="autoRange" style="margin:6px 0 0"></p>
  </section>
  <div id="manAct">
+  <div id="manWarn" class="warn manual" role="status" hidden></div>
   <div class="row">
    <button class="primary manual" id="btnFit" disabled>開始擬合</button>
    <button class="manual" id="btnSim" disabled>只計算模型</button>
@@ -205,7 +207,7 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   <textarea id="modelText" hidden aria-label="模型 JSON"></textarea>
   <div id="autoInfo" class="note autoonly"></div>
  </section>
- <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">擬合範圍、穿透權重、Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
+ <details id="advAll" class="advAll"><summary class="advHead">進階功能<span class="note" style="margin:0 0 0 8px;font-size:13px;font-weight:400">擬合範圍、穿透權重、迭代次數、Global fit、Profile、逐點 n,k、厚度掃描、報告、多樣品、紀錄</span></summary>
  <details class="panel adv" id="rangeBox" open>
   <summary>擬合範圍與穿透權重（Range Select、T weight）</summary>
   <div class="grid2">
@@ -214,6 +216,19 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
    <div><label for="tWeight">穿透 T 的權重 %（相對於反射 Ψ/Δ）</label><input type="number" id="tWeight" value="100" min="0" step="any"></div>
   </div>
   <p class="note">預設 300–2000 nm；載入資料時取資料範圍和 300–2000 nm 的交集。超出範圍的點不參與擬合，在圖上是灰底。穿透權重 100% 是和反射同等看待，200% 是 T 的殘差加倍，0% 是 T 不參與（但仍會畫出）。手動建模和 Auto fit 都用這裡的設定。</p>
+ </details>
+ <details class="panel adv" id="iterBox">
+  <summary>Auto fit 預設迭代次數（Quick / Full）</summary>
+  <div class="grid2">
+   <div><label for="iterQuickCoarse">Quick 粗掃次數（預設 10）</label><input type="number" id="iterQuickCoarse" value="10" min="3" max="60" step="1"></div>
+   <div><label for="iterQuick">Quick 精修次數（預設 60）</label><input type="number" id="iterQuick" value="60" min="5" max="300" step="1"></div>
+   <div><label for="iterFullCoarse">Full 粗掃次數（預設 12）</label><input type="number" id="iterFullCoarse" value="12" min="3" max="60" step="1"></div>
+   <div><label for="iterFull">Full 精修次數（預設 60）</label><input type="number" id="iterFull" value="60" min="5" max="300" step="1"></div>
+   <div><label for="iterApply">套用後完整擬合（預設 32）</label><input type="number" id="iterApply" value="32" min="5" max="300" step="1"></div>
+  </div>
+  <div class="row" style="margin-top:8px"><button class="sm" id="iterReset">還原預設次數</button><span class="note" id="iterNote" style="margin:0"></span></div>
+  <div id="iterWarn" class="warn" role="status" style="margin:8px 0 0" hidden></div>
+  <p class="note">調低跑較快，調高讓難收斂的模型多跑幾步；系統內建防卡死保護（粗掃 3–60、精修 5–300，上限固定不需自行調整）。手動建模的迭代數改上方「3 · 擬合設定」。</p>
  </details>
  <details class="panel adv" id="globBox" open>
   <summary>Global fit（多起點全域搜尋）</summary>
@@ -376,7 +391,7 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   <h3>Quick（直接一次擬合，幾秒）</h3>
   <ol>
    <li><b>起始模型：</b>依「薄膜材料類別」選固定的少參數模型。金屬：e1 offset + Drude + 2 Lorentz；半導體：e1 offset + UV pole（只擬強度）+ 1 個 Tauc-Lorentz；絕緣體：e1 offset + UV pole。基板預設不透明，有穿透數據才算背面。</li>
-   <li><b>厚度起點：</b>有填大約厚度就試它的 ½ 到 2 倍（5 個點），厚度範圍是它的 1/10 到 10 倍。沒填就試 1 到 200 nm 的 8 個點（金屬 1 到 100 nm），厚度範圍 0.1 到 1000 nm。每個起點短擬合 10 次。</li>
+   <li><b>厚度起點：</b>有填大約厚度就試它的 ½ 到 2 倍（5 個點），厚度範圍是它的 1/10 到 10 倍。沒填就試 1 到 200 nm 的 8 個點（金屬 1 到 100 nm），厚度範圍 0.1 到 1000 nm。每個起點預設短擬合 10 次（可在「進階功能 → Auto fit 預設迭代次數」調整）。</li>
    <li><b>完整擬合：</b>最好的起點把厚度和色散參數全部一起擬合（不分步），拿掉振幅接近 0 的振盪器。</li>
    <li><b>變體比較：</b>e1 offset 放開或固定為 1、厚度放開或固定在大約厚度、加或不加 UV pole，依 AIC 排序，第一個是建議。</li>
    <li><b>燈號：</b>ε2 &lt; 0、參數撞邊界、參數相關太高、厚度偏離大約厚度、金屬厚度超過約 100 nm、有別的解差不多好，會給黃燈或紅燈。</li>
@@ -392,8 +407,8 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   </ul>
   <p><b>要跑的步驟（關掉比較快）：</b>「完整厚度掃描」關掉只試 5 個起點；有填大約厚度時只試它的 0.6、1、1.6 倍。「逐點 n,k 用全部波長」沒勾時，金屬的由簡入繁最多取 40 個波長（逐點 n,k 通常佔一半以上的時間）；介電、金屬、自動判斷照舊用全部波長，因為它們靠逐點 ε 放振盪器。「最後試加振盪器」關掉就跳過試加 Gaussian、多一個 Lorentz 和拿掉 Drude。</p>
   <h3>套用候選</h3>
-  <p>按「套用」會把候選的厚度和振盪器寫進手動模型，圖上先顯示候選的結果，接著在背景跑一次完整擬合：照「擬合設定」的引擎，迭代最多 32 次，厚度上限 1000 nm（候選更厚時是它的 2 倍）；有勾「Global fit 開」會先跑多起點。跑完更新結果、±90% 和相關係數；按「復原到套用前」可以退回。</p>
-  <p class="note">Auto fit 裡的每一次擬合最多 32 次迭代。手動「開始擬合」照「擬合設定」。</p>
+  <p>Auto fit 完成後會自動套用建議模型並立即顯示曲線，也可隨時改點其他候選的「套用」：把候選的厚度和振盪器寫進手動模型，並在背景跑一次完整擬合（照「擬合設定」的引擎，預設 32 次迭代，厚度上限 1000 nm、候選更厚時取 2 倍；有勾「Global fit 開」會先跑多起點）。Quick 模式在殘差偏高時還會於背景續測表面粗糙層 EMA、補振盪器等進階變體。跑完更新結果、±90% 和相關係數；按「復原到套用前」可以退回。</p>
+  <p class="note">Auto fit 的預設迭代次數（Quick 粗掃 10／精修 60、Full 粗掃 12／精修 60、套用後 32）可在「進階功能 → Auto fit 預設迭代次數」調整或一鍵還原；系統內建防卡死保護（粗掃 3–60、精修 5–300）。手動「開始擬合」照「擬合設定」。</p>
  </div>
  </details>
 </section>
@@ -1008,6 +1023,7 @@ function showRange() {
  const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
  const n = wl.filter((w) => w >= a && w <= b).length;
  el.textContent = `擬合範圍（Range Select）：${+a.toFixed(1)}–${+b.toFixed(1)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍或穿透權重：進階功能 →「擬合範圍與穿透權重」。';
+ if (typeof syncSlowWarn === 'function') syncSlowWarn();
 }
 ['wmin', 'wmax'].forEach((id) => $(id).addEventListener('change', () => { showRange(); drawData(); }));
 function enzShapes() { return enzIn().map(z => ({type:'line', xref:'x', yref:'paper', x0: xUnit === 'eV' ? z.eV : z.nm, x1: xUnit === 'eV' ? z.eV : z.nm, y0:0, y1:1, line:{color:'#c92a2a', width:1.5, dash:'dash'}})); }
@@ -1221,6 +1237,7 @@ function syncGlobHint() {
    ? `<span title="${g === 'off' ? '關閉：套用結果後的完整擬合只從目前數值出發' : '套用結果後的完整擬合會先跑 ' + what}">${g === 'off' ? '（套用後的完整擬合用）' : what}</span>`
    : (g === 'off' ? '關閉：擬合只從目前數值出發（一般擬合）' : `下一次擬合會先跑 ${what}`)) + `　<a href="#globBox" id="globGo">設定</a>`;
  $('globGo').onclick = (e) => { e.preventDefault(); $('advAll').open = true; $('globBox').open = true; $('globBox').scrollIntoView({behavior: 'smooth', block: 'center'}); };
+ if (typeof syncSlowWarn === 'function') syncSlowWarn();
 }
 // 開關：打開時用目前方式；原本關閉就套建議值
 $('globOn').onchange = () => {
@@ -1800,7 +1817,7 @@ async function autoA(final = true) {
   model = top[0].m; renderLayers(); save();
   busy = false; setButtons();
   info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
-  await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
+  await run('fit', {undo: start, maxIter: getAutoIter().apply});
   $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
  } catch(e) {
   info('Auto fit 失敗：' + (e.error || e.message || e));
@@ -1839,6 +1856,7 @@ function syncAutoMode() {
  }
  $('autoLibList').innerHTML = materials.filter(x => x !== 'air').map(x => `<option value="${esc(x)}">`).join('');
  fillAutoLayers(); syncAutoSub();
+ if (typeof syncSlowWarn === 'function') syncSlowWarn();
 }
 // 基板下拉選單 ↔ 模型最後一層
 function syncAutoSub() {
@@ -1873,7 +1891,7 @@ document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(
 setMode(uiMode);
 // Full 模式「要跑的步驟」記在瀏覽器裡
 try { const st = JSON.parse(localStorage.getItem('ef_fullSteps') || 'null'); if (st) for (const id of ['stScan', 'stPbpAll', 'stExtras']) if (id in st) $(id).checked = !!st[id]; } catch(e) {}
-for (const id of ['stScan', 'stPbpAll', 'stExtras']) $(id).onchange = () => { try { localStorage.setItem('ef_fullSteps', JSON.stringify({stScan: $('stScan').checked, stPbpAll: $('stPbpAll').checked, stExtras: $('stExtras').checked})); } catch(e) {} };
+for (const id of ['stScan', 'stPbpAll', 'stExtras']) $(id).onchange = () => { try { localStorage.setItem('ef_fullSteps', JSON.stringify({stScan: $('stScan').checked, stPbpAll: $('stPbpAll').checked, stExtras: $('stExtras').checked})); } catch(e) {} if (typeof syncSlowWarn === 'function') syncSlowWarn(); };
 const autoCands = [];
 function oscToLayer(L, c) {
  const B = {amp:[0, 1e4], en:[0.05, 30], br:[0.01, 20], Eg:[0.1, 10]};
@@ -1921,7 +1939,7 @@ async function applyCandidate(ci, opt = {}) {
  if (myGen !== autoGen) return false;
  if (note) note.innerHTML = `${verb}「${esc(c.label)}」：右邊先顯示這個候選的結果${c.mse != null ? `（Auto fit 的 MSE ${fmt(c.mse)}）` : ''}。完整擬合在背景跑，跑完會自動更新…`;
  const before = lastRes;
- await run('fit', {undo: start, maxIter: AUTO_MAX_ITER});
+ await run('fit', {undo: start, maxIter: getAutoIter().apply});
  if (myGen !== autoGen) return false;
  const ok = !!(lastRes && lastRes !== before && lastRes.kind === 'fit');
  if (note) note.innerHTML = ok
@@ -1980,7 +1998,8 @@ async function autoB(extra) {
  try {
   const tg = parseFloat($('autoThk').value);
   const steps = {thickness_guess: tg > 0 ? tg : null, scan: $('stScan').checked, pbp_points: $('stPbpAll').checked ? null : 'auto', extras: $('stExtras').checked};
-  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps})});
+  const it = getAutoIter();
+  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps, max_iter: it.full, coarse_iter: it.fullCoarse})});
   if (myGen !== autoGen) return;
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
@@ -2003,7 +2022,135 @@ $('autoInfo').addEventListener('click', async (e) => {
  await applyCandidate(+b.dataset.cand, {auto: false});
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
-const AUTO_MAX_ITER = 32;   // Auto fit：套用後的完整擬合最多 32 次迭代（手動「開始擬合」照擬合設定）
+const AUTO_ITER_DEF = {quickCoarse: 10, quick: 60, fullCoarse: 12, full: 60, apply: 32};
+const AUTO_ITER_BOUNDS = {
+ quickCoarse: [3, 60], quick: [5, 300],
+ fullCoarse: [3, 60], full: [5, 300], apply: [5, 300]
+};
+const AUTO_ITER_IDS = [
+ ['quickCoarse', 'iterQuickCoarse'], ['quick', 'iterQuick'],
+ ['fullCoarse', 'iterFullCoarse'], ['full', 'iterFull'], ['apply', 'iterApply']
+];
+function clampIter(v, key) {
+ const [lo, hi] = AUTO_ITER_BOUNDS[key], def = AUTO_ITER_DEF[key];
+ const n = Math.round(+v);
+ if (!isFinite(n) || v === '' || v === null || v === undefined) return def;
+ return Math.min(hi, Math.max(lo, n));
+}
+function getAutoIter(syncNote = false, mutate = true) {
+ const out = {}, clamped = [];
+ for (const [k, id] of AUTO_ITER_IDS) {
+  const el = $(id), raw = el ? el.value : AUTO_ITER_DEF[k];
+  const v = clampIter(raw, k);
+  if (mutate && el && String(el.value) !== String(v)) { if (raw !== '' && isFinite(+raw)) clamped.push(k); el.value = v; }
+  out[k] = v;
+ }
+ if (syncNote && $('iterNote')) $('iterNote').textContent = clamped.length ? '已夾回允許範圍（粗掃 3–60、精修 5–300）' : '';
+ return out;
+}
+function saveAutoIter(syncNote = false) {
+ const v = getAutoIter(syncNote);
+ try { localStorage.setItem('ef_autoIter', JSON.stringify(v)); } catch(e) {}
+ return v;
+}
+try {
+ const sv = JSON.parse(localStorage.getItem('ef_autoIter') || 'null');
+ if (sv) for (const [k, id] of AUTO_ITER_IDS) if (k in sv) $(id).value = clampIter(sv[k], k);
+} catch(e) {}
+for (const [, id] of AUTO_ITER_IDS) {
+ $(id).addEventListener('change', () => { saveAutoIter(true); syncSlowWarn(); });
+ $(id).addEventListener('input', () => syncSlowWarn());
+}
+$('iterReset').onclick = () => {
+ for (const [k, id] of AUTO_ITER_IDS) $(id).value = AUTO_ITER_DEF[k];
+ saveAutoIter(false);
+ $('iterNote').textContent = '已還原預設次數（Quick 10/60、Full 12/60、套用後 32）';
+ syncSlowWarn();
+};
+function activeDataPts() {
+ if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length) return {nWl: 0, nPts: 0};
+ const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
+ const a = num($('wmin').value, lo), b = num($('wmax').value, hi);
+ const nWl = wl.filter((w) => w >= a && w <= b).length;
+ const nAng = (dataInfo.angles && dataInfo.angles.length) || 1;
+ return {nWl, nPts: nWl * nAng};
+}
+function globalStartInfo() {
+ const g = $('glob').value;
+ if (g === 'off') return {g, starts: 0, N: 0};
+ let N = 0; try { N = nFree(); } catch(e) {}
+ const raw = Math.max(1, Math.round(num($('guess').value, g === 'grid' ? 3 : 20)));
+ const starts = g === 'grid' ? Math.pow(raw, Math.max(0, N)) : raw;
+ return {g, starts, N};
+}
+function slowReasons(scope) {
+ const out = [];
+ const it = getAutoIter(false, false);
+ const {nWl, nPts} = activeDataPts();
+ const gl = globalStartInfo();
+ const fmtStarts = (s) => s > 1e6 ? '超過一百萬' : s.toLocaleString();
+ const addGlobalWarn = (isAuto) => {
+  if (gl.g === 'off') return;
+  if (gl.g === 'grid' && gl.starts > 100) {
+   out.push(`Global fit（Grid）共 ${fmtStarts(gl.starts)} 個起點，會跑非常久（建議改用 Random 或按「套用建議值」）`);
+  } else if (gl.g === 'random' && gl.starts >= 80) {
+   out.push(`Global fit（Random）設了 ${gl.starts} 個起點，預計耗時較久`);
+  } else if (isAuto && gl.starts > 40) {
+   out.push(`已開啟 Global fit（${fmtStarts(gl.starts)} 個起點），套用後的背景完整擬合會明顯變慢`);
+  }
+ };
+ if (scope === 'quick') {
+  if (it.quickCoarse > 25) out.push(`Quick 粗掃設為 ${it.quickCoarse} 次（預設 10），會對多個厚度起點各跑一次`);
+  if (it.quick > 100) out.push(`Quick 精修設為 ${it.quick} 次（預設 60），執行時間會明顯拉長`);
+  if (it.apply > 100) out.push(`套用後完整擬合設為 ${it.apply} 次（預設 32），背景精修會較久`);
+  if (nPts > 1500 && (it.quick > 80 || it.quickCoarse > 15)) out.push(`資料點數較多（${nPts} 點）且迭代偏高`);
+  addGlobalWarn(true);
+ } else if (scope === 'full') {
+  const tg = parseFloat($('autoThk').value) > 0, mat = $('autoMat').value;
+  if (it.fullCoarse > 25) out.push(`Full 粗掃設為 ${it.fullCoarse} 次（預設 12），會大幅拉長厚度掃描時間`);
+  if (it.full > 100) out.push(`Full 精修設為 ${it.full} 次（預設 60），多輪逐步建模可能需數分鐘`);
+  if (it.apply > 100) out.push(`套用後完整擬合設為 ${it.apply} 次（預設 32），背景精修會較久`);
+  if ($('stPbpAll').checked && (nWl === 0 || nWl > 80)) out.push(`已勾選「逐點 n,k 用全部波長」${nWl > 80 ? `（${nWl} 點）` : ''}，逐點反演會花較久時間`);
+  if (!tg && $('stScan').checked) {
+   if (mat === 'semiconductor') out.push('Full 半導體模式會同時試介電與金屬兩條路線，通常需數十秒至數分鐘（填大約厚度或改用 Quick 會快很多）');
+   else out.push('Full 含完整厚度掃描，通常需數十秒至數分鐘（有大約厚度可先填入，或改用 Quick）');
+  } else if (mat === 'semiconductor' && $('stExtras').checked) {
+   out.push('Full 半導體模式會跑兩條路線並試加振盪器，通常需數十秒');
+  }
+  addGlobalWarn(true);
+ } else if (scope === 'man') {
+  addGlobalWarn(false);
+  const mx = Math.round(num($('maxit').value, 50));
+  if (mx > 150) out.push(`最大迭代數設為 ${mx}（預設 50），難收斂時可能跑較久`);
+  else if (gl.g !== 'off' && gl.starts > 30 && mx > 80) out.push(`Global fit（${fmtStarts(gl.starts)} 個起點）搭配最大迭代 ${mx}，預計耗時較久`);
+  if (nPts > 2000 && mx > 80) out.push(`資料點數較多（${nPts} 點）且最大迭代 ${mx}`);
+ } else if (scope === 'iter') {
+  if (it.quickCoarse > 25) out.push(`Quick 粗掃 ${it.quickCoarse} 次（預設 10）`);
+  if (it.quick > 100) out.push(`Quick 精修 ${it.quick} 次（預設 60）`);
+  if (it.fullCoarse > 25) out.push(`Full 粗掃 ${it.fullCoarse} 次（預設 12）`);
+  if (it.full > 100) out.push(`Full 精修 ${it.full} 次（預設 60）`);
+  if (it.apply > 100) out.push(`套用後完整擬合 ${it.apply} 次（預設 32）`);
+ }
+ return out;
+}
+var slowWarnReady = false;
+function syncSlowWarn() {
+ if (!slowWarnReady) return;
+ const setBanner = (id, prefix, reasons, suffix = '') => {
+  const el = $(id); if (!el) return;
+  if (!reasons.length) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = `${prefix}${reasons.join('；')}${suffix}`;
+ };
+ const scope = autoSpeed === 'Q' ? 'quick' : 'full';
+ setBanner('autoWarn', '⏱ 預計耗時較久：', slowReasons(scope), '（執行期間可按「停止」中止）');
+ setBanner('manWarn', '⏱ 預計耗時較久：', slowReasons('man'), '（執行期間可按「停止」中止）');
+ setBanner('iterWarn', '⏱ 迭代次數偏高，可能花較久時間：', slowReasons('iter'), '。可隨時按「還原預設次數」。');
+}
+$('maxit').addEventListener('change', syncSlowWarn);
+$('maxit').addEventListener('input', syncSlowWarn);
+slowWarnReady = true;
+syncSlowWarn();
 function quickToLayer(L, c) {
  // 完整擬合的厚度上限和 Quick 一樣是 1000 nm（候選本身更厚時放寬到它的 2 倍，起點才不會超出範圍）
  const tmax = Math.max(1000, 2 * (+c.thickness || 0));
@@ -2028,7 +2175,8 @@ async function autoQ() {
  const film = +$('autoLayer').value || 1;
  autoBaseModel = clone(model);
  const {job} = buildConfig();
- const opts = {film, material: $('autoMat').value, thickness: $('autoThk').value, egap: $('autoEg').value, library: $('autoLib').value.trim()};
+ const it = getAutoIter();
+ const opts = {film, material: $('autoMat').value, thickness: $('autoThk').value, egap: $('autoEg').value, library: $('autoLib').value.trim(), max_iter: it.quick, coarse_iter: it.quickCoarse};
  busy = true; setButtons();
  let best = null;
  try {

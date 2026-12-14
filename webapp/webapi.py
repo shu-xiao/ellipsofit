@@ -316,9 +316,14 @@ def staged(cfg_json: str, opts_json: str, progress=None) -> str:
         if progress is not None:
             progress(json.dumps({'msg': msg, 'elapsed': time.time() - t0}))
 
+    def opt_int(k):
+        v = opts.get(k)
+        return int(float(v)) if v not in (None, '') else None
+
     out = staged_autofit(cfg['model'], d, T, film_index=int(opts.get('film', 1)),
                          kind=opts.get('kind', 'drude_lorentz'), progress=say,
-                         n_lorentz=int(opts.get('n_lorentz', 2)), opts=opts.get('steps'))
+                         n_lorentz=int(opts.get('n_lorentz', 2)), opts=opts.get('steps'),
+                         max_iter=opt_int('max_iter'), coarse_iter=opt_int('coarse_iter'))
     out['elapsed'] = time.time() - t0
     return json.dumps(_clean(out))
 
@@ -340,11 +345,16 @@ def quick(cfg_json: str, opts_json: str, progress=None) -> str:
         v = opts.get(k)
         return float(v) if v not in (None, '') else None
 
+    def opt_int(k):
+        v = opts.get(k)
+        return int(float(v)) if v not in (None, '') else None
+
     out = quick_autofit(cfg['model'], d, T, film_index=int(opts.get('film', 1)),
                         material=opts.get('material', 'metal'),
                         thickness_guess=opt_num('thickness'), egap=opt_num('egap'),
                         library_material=opts.get('library') or None,
-                        variants=bool(opts.get('variants', True)), progress=say)
+                        variants=bool(opts.get('variants', True)), progress=say,
+                        max_iter=opt_int('max_iter'), coarse_iter=opt_int('coarse_iter'))
     return json.dumps(_clean(out))
 
 
@@ -364,12 +374,16 @@ def quick_extra(cfg_json: str, opts_json: str, progress=None) -> str:
         v = opts.get(k)
         return float(v) if v not in (None, '') else None
 
+    def opt_int(k):
+        v = opts.get(k)
+        return int(float(v)) if v not in (None, '') else None
+
     out = quick_extra_variants(cfg['model'], d, T, opts.get('base'),
                                film_index=int(opts.get('film', 1)),
                                material=opts.get('material', 'metal'),
                                thickness_guess=opt_num('thickness'),
                                substrate_opaque=opts.get('substrate_opaque'),
-                               progress=say)
+                               progress=say, max_iter=opt_int('max_iter'))
     return json.dumps(_clean(out))
 
 
