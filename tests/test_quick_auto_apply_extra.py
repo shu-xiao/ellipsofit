@@ -211,5 +211,8 @@ def test_webapi_worker_desktop_and_html_auto_apply_wiring():
     assert "'quick_extra'" in desktop_src
     html = (WEB / 'index.html').read_text(encoding='utf-8')
     assert 'applyCandidate(0, {auto: true' in html
+    assert 'runQuickAltFits(' in html
+    assert 'bgAltNote' in html
     assert 'runQuickExtra(' in html
     assert 'bgExtraNote' in html
+    assert (ROOT / 'docs' / 'AI_GUIDE.md').exists()
