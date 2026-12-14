@@ -216,14 +216,16 @@ body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;backg
   <p class="note">預設 300–2000 nm；載入資料時取資料範圍和 300–2000 nm 的交集。超出範圍的點不參與擬合，在圖上是灰底。穿透權重 100% 是和反射同等看待，200% 是 T 的殘差加倍，0% 是 T 不參與（但仍會畫出）。手動建模和 Auto fit 都用這裡的設定。</p>
  </details>
  <details class="panel adv" id="iterBox">
-  <summary>Auto fit 迭代次數上限（Quick / Full）</summary>
+  <summary>Auto fit 預設迭代次數（Quick / Full）</summary>
   <div class="grid2">
-   <div><label for="iterQuick">Quick 單次上限（5–300）</label><input type="number" id="iterQuick" value="60" min="5" max="300" step="1"></div>
-   <div><label for="iterFull">Full 單次上限（5–300）</label><input type="number" id="iterFull" value="60" min="5" max="300" step="1"></div>
-   <div><label for="iterApply">套用後完整擬合上限（5–300）</label><input type="number" id="iterApply" value="32" min="5" max="300" step="1"></div>
+   <div><label for="iterQuickCoarse">Quick 粗掃次數（3–60）</label><input type="number" id="iterQuickCoarse" value="10" min="3" max="60" step="1"></div>
+   <div><label for="iterQuick">Quick 精修次數（5–300）</label><input type="number" id="iterQuick" value="60" min="5" max="300" step="1"></div>
+   <div><label for="iterFullCoarse">Full 粗掃次數（3–60）</label><input type="number" id="iterFullCoarse" value="12" min="3" max="60" step="1"></div>
+   <div><label for="iterFull">Full 精修次數（5–300）</label><input type="number" id="iterFull" value="60" min="5" max="300" step="1"></div>
+   <div><label for="iterApply">套用後完整擬合（5–300）</label><input type="number" id="iterApply" value="32" min="5" max="300" step="1"></div>
   </div>
   <div class="row" style="margin-top:8px"><button class="sm" id="iterReset">還原預設次數</button><span class="note" id="iterNote" style="margin:0"></span></div>
-  <p class="note">預設：Quick 60、Full 60、套用後完整擬合 32（安全上限 300 次）。調低跑較快，調高讓難收斂的模型多跑幾步；手動建模的迭代數改上方「3 · 擬合設定」。</p>
+  <p class="note">預設：Quick 粗掃 10／精修 60、Full 粗掃 12／精修 60、套用後完整擬合 32（粗掃上限 60、精修上限 300）。調低跑較快，調高讓難收斂的模型多跑幾步；手動建模的迭代數改上方「3 · 擬合設定」。</p>
  </details>
  <details class="panel adv" id="globBox" open>
   <summary>Global fit（多起點全域搜尋）</summary>
@@ -1990,7 +1992,8 @@ async function autoB(extra) {
  try {
   const tg = parseFloat($('autoThk').value);
   const steps = {thickness_guess: tg > 0 ? tg : null, scan: $('stScan').checked, pbp_points: $('stPbpAll').checked ? null : 'auto', extras: $('stExtras').checked};
-  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps, max_iter: getAutoIter().full})});
+  const it = getAutoIter();
+  const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps, max_iter: it.full, coarse_iter: it.fullCoarse})});
   if (myGen !== autoGen) return;
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
@@ -2013,23 +2016,30 @@ $('autoInfo').addEventListener('click', async (e) => {
  await applyCandidate(+b.dataset.cand, {auto: false});
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
-const AUTO_ITER_DEF = {quick: 60, full: 60, apply: 32};
-const AUTO_ITER_MIN = 5, AUTO_ITER_MAX = 300;
-function clampIter(v, def) {
+const AUTO_ITER_DEF = {quickCoarse: 10, quick: 60, fullCoarse: 12, full: 60, apply: 32};
+const AUTO_ITER_BOUNDS = {
+ quickCoarse: [3, 60], quick: [5, 300],
+ fullCoarse: [3, 60], full: [5, 300], apply: [5, 300]
+};
+const AUTO_ITER_IDS = [
+ ['quickCoarse', 'iterQuickCoarse'], ['quick', 'iterQuick'],
+ ['fullCoarse', 'iterFullCoarse'], ['full', 'iterFull'], ['apply', 'iterApply']
+];
+function clampIter(v, key) {
+ const [lo, hi] = AUTO_ITER_BOUNDS[key], def = AUTO_ITER_DEF[key];
  const n = Math.round(+v);
  if (!isFinite(n) || v === '' || v === null || v === undefined) return def;
- return Math.min(AUTO_ITER_MAX, Math.max(AUTO_ITER_MIN, n));
+ return Math.min(hi, Math.max(lo, n));
 }
 function getAutoIter(syncNote = false) {
- const ids = [['quick', 'iterQuick'], ['full', 'iterFull'], ['apply', 'iterApply']];
  const out = {}, clamped = [];
- for (const [k, id] of ids) {
+ for (const [k, id] of AUTO_ITER_IDS) {
   const el = $(id), raw = el ? el.value : AUTO_ITER_DEF[k];
-  const v = clampIter(raw, AUTO_ITER_DEF[k]);
-  if (el && String(el.value) !== String(v)) { if (raw !== '' && isFinite(+raw)) clamped.push(`${k}=${v}`); el.value = v; }
+  const v = clampIter(raw, k);
+  if (el && String(el.value) !== String(v)) { if (raw !== '' && isFinite(+raw)) clamped.push(k); el.value = v; }
   out[k] = v;
  }
- if (syncNote && $('iterNote')) $('iterNote').textContent = clamped.length ? `已套用範圍上限（${AUTO_ITER_MIN}–${AUTO_ITER_MAX}）` : '';
+ if (syncNote && $('iterNote')) $('iterNote').textContent = clamped.length ? '已夾回允許範圍（粗掃 3–60、精修 5–300）' : '';
  return out;
 }
 function saveAutoIter(syncNote = false) {
@@ -2039,19 +2049,13 @@ function saveAutoIter(syncNote = false) {
 }
 try {
  const sv = JSON.parse(localStorage.getItem('ef_autoIter') || 'null');
- if (sv) {
-  $('iterQuick').value = clampIter(sv.quick, AUTO_ITER_DEF.quick);
-  $('iterFull').value = clampIter(sv.full, AUTO_ITER_DEF.full);
-  $('iterApply').value = clampIter(sv.apply, AUTO_ITER_DEF.apply);
- }
+ if (sv) for (const [k, id] of AUTO_ITER_IDS) if (k in sv) $(id).value = clampIter(sv[k], k);
 } catch(e) {}
-for (const id of ['iterQuick', 'iterFull', 'iterApply']) $(id).addEventListener('change', () => saveAutoIter(true));
+for (const [, id] of AUTO_ITER_IDS) $(id).addEventListener('change', () => saveAutoIter(true));
 $('iterReset').onclick = () => {
- $('iterQuick').value = AUTO_ITER_DEF.quick;
- $('iterFull').value = AUTO_ITER_DEF.full;
- $('iterApply').value = AUTO_ITER_DEF.apply;
+ for (const [k, id] of AUTO_ITER_IDS) $(id).value = AUTO_ITER_DEF[k];
  saveAutoIter(false);
- $('iterNote').textContent = `已還原預設次數（Quick ${AUTO_ITER_DEF.quick}、Full ${AUTO_ITER_DEF.full}、套用後 ${AUTO_ITER_DEF.apply}）`;
+ $('iterNote').textContent = '已還原預設次數（Quick 10/60、Full 12/60、套用後 32）';
 };
 function quickToLayer(L, c) {
  // 完整擬合的厚度上限和 Quick 一樣是 1000 nm（候選本身更厚時放寬到它的 2 倍，起點才不會超出範圍）
@@ -2077,7 +2081,8 @@ async function autoQ() {
  const film = +$('autoLayer').value || 1;
  autoBaseModel = clone(model);
  const {job} = buildConfig();
- const opts = {film, material: $('autoMat').value, thickness: $('autoThk').value, egap: $('autoEg').value, library: $('autoLib').value.trim(), max_iter: getAutoIter().quick};
+ const it = getAutoIter();
+ const opts = {film, material: $('autoMat').value, thickness: $('autoThk').value, egap: $('autoEg').value, library: $('autoLib').value.trim(), max_iter: it.quick, coarse_iter: it.quickCoarse};
  busy = true; setButtons();
  let best = null;
  try {

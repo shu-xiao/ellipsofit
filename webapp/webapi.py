@@ -323,7 +323,7 @@ def staged(cfg_json: str, opts_json: str, progress=None) -> str:
     out = staged_autofit(cfg['model'], d, T, film_index=int(opts.get('film', 1)),
                          kind=opts.get('kind', 'drude_lorentz'), progress=say,
                          n_lorentz=int(opts.get('n_lorentz', 2)), opts=opts.get('steps'),
-                         max_iter=opt_int('max_iter'))
+                         max_iter=opt_int('max_iter'), coarse_iter=opt_int('coarse_iter'))
     out['elapsed'] = time.time() - t0
     return json.dumps(_clean(out))
 
@@ -354,7 +354,7 @@ def quick(cfg_json: str, opts_json: str, progress=None) -> str:
                         thickness_guess=opt_num('thickness'), egap=opt_num('egap'),
                         library_material=opts.get('library') or None,
                         variants=bool(opts.get('variants', True)), progress=say,
-                        max_iter=opt_int('max_iter'))
+                        max_iter=opt_int('max_iter'), coarse_iter=opt_int('coarse_iter'))
     return json.dumps(_clean(out))
 
 
