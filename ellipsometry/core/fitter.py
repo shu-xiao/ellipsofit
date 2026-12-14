@@ -31,9 +31,9 @@ from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
                         numerical_jacobian, wvase_statistics)
 from .dispersion import (
-    DispersionModel, MaterialLibrary, create_dispersion,
+    DispersionModel, MaterialLibrary, create_dispersion, ema_ref_target,
     GenOsc, DrudeLorentz, Lorentz, Cauchy, Sellmeier, Drude,
-    TaucLorentz, Gaussian, PolynomialNK, Pointwise, Constant,
+    TaucLorentz, Gaussian, PolynomialNK, Pointwise, Constant, EMA,
 )
 
 
@@ -240,22 +240,78 @@ def _matches_wildcard(concrete: str, pattern: str) -> bool:
 # 從 lmfit Parameters 還原 Layer 列表
 # =============================================================================
 
-def material_fit_layers(mapping: dict) -> set:
-    """哪些層的材料參數在 fit（需要每次迭代重建材料）"""
-    return {li for (li, path) in mapping.values() if path is not None}
+def _ema_deps(config: dict) -> dict[int, list[tuple[str, int]]]:
+    """掃描每層的 EMA 耦合依賴：{li: [('material_a', target_idx), ...]}"""
+    layers = config['layers']
+    n = len(layers)
+    deps: dict[int, list[tuple[str, int]]] = {}
+    for li, ld in enumerate(layers):
+        mat = ld.get('material')
+        if not isinstance(mat, dict) or str(mat.get('model', '')).lower() != 'ema':
+            continue
+        pairs = []
+        for field_name in ('material_a', 'material_b'):
+            target = ema_ref_target(mat.get(field_name, 'air'), li, n)
+            if target is not None:
+                pairs.append((field_name, target))
+        if pairs:
+            deps[li] = pairs
+    return deps
+
+
+def _topo_order(n_layers: int, deps: dict[int, list[tuple[str, int]]]) -> list[int]:
+    """依 EMA 耦合依賴排序：被參照的層先建立；偵測循環參照"""
+    state = [0] * n_layers   # 0=未訪、1=訪問中、2=已完成
+    order: list[int] = []
+
+    def visit(i: int):
+        if state[i] == 2:
+            return
+        if state[i] == 1:
+            raise ValueError(f'EMA 耦合層形成循環參照（L{i}）')
+        state[i] = 1
+        for _, target in deps.get(i, ()):
+            visit(target)
+        state[i] = 2
+        order.append(i)
+
+    for idx in range(n_layers):
+        visit(idx)
+    return order
+
+
+def material_fit_layers(mapping: dict, config: Optional[dict] = None) -> set:
+    """哪些層的材料參數在 fit（或經由 EMA 耦合到動態層，需要隨迭代更新）"""
+    dynamic = {li for (li, path) in mapping.values() if path is not None}
+    if config is None:
+        return dynamic
+    deps = _ema_deps(config)
+    changed = True
+    while changed:
+        changed = False
+        for li, pairs in deps.items():
+            if li not in dynamic and any(target in dynamic for _, target in pairs):
+                dynamic.add(li)
+                changed = True
+    return dynamic
 
 
 def build_static_materials(config: dict, mapping: dict) -> dict:
-    """預先建好「材料參數不擬合」的層的材料物件（只建一次，可快取 nk）
+    """預先建好「材料參數不擬合、且未耦合到動態層」的材料物件（只建一次，可快取 nk）
 
     回傳 {layer_idx: DispersionModel}，並把物件標記 cache_nk=True。
     """
-    dynamic = material_fit_layers(mapping)
-    static = {}
-    for li, ld in enumerate(config['layers']):
+    dynamic = material_fit_layers(mapping, config)
+    deps = _ema_deps(config)
+    layers = config['layers']
+    n = len(layers)
+    static: dict[int, DispersionModel] = {}
+    for li in _topo_order(n, deps):
         if li in dynamic:
             continue
-        mat = create_dispersion(ld['material'])
+        ld = layers[li]
+        resolver = (lambda ref, i=li: static[ema_ref_target(ref, i, n)]) if li in deps else None
+        mat = create_dispersion(ld['material'], layer_resolver=resolver)
         try:
             mat.cache_nk = True
         except AttributeError:
@@ -283,6 +339,10 @@ def _bind_direct_setter(mat: DispersionModel, path: str):
             if pole is not None and hasattr(pole, tokens[2]):
                 return (pole, tokens[2])
         return None
+    if isinstance(mat, EMA):
+        if len(tokens) == 1 and tokens[0] in ('fraction', 'depolarization'):
+            return (mat, tokens[0])
+        return None
     if isinstance(mat, (Constant, Cauchy, Drude)):
         if len(tokens) == 1 and isinstance(tokens[0], str) and hasattr(mat, tokens[0]):
             return (mat, tokens[0])
@@ -293,25 +353,33 @@ class _LayerUpdater:
     """免 deepcopy 的就地層堆疊更新器（供 Fitter 熱迴圈重複使用）
 
     - 靜態材料層直接沿用 static_materials，厚度變更只改 Layer.thickness_nm。
-    - 動態材料層若所有擬合路徑皆可綁定至模型屬性（GenOsc / Constant / Cauchy / Drude），
+    - 動態材料層若所有擬合路徑皆可綁定至模型屬性（GenOsc / EMA / Constant / Cauchy / Drude），
       每次殘差評估只做就地 setattr，免 deepcopy 也免重建 DispersionModel。
+    - 耦合 EMA 層直接持有目標層的 DispersionModel 參照，底層就地更新時自動連動；
+      若目標層走重建路徑，重建後亦同步刷新 EMA 的成分參照。
     - 其他動態模型保留一份工作用 dict 並預解析路徑容器，免 deepcopy 與重複字串解析，
       更新數值後再呼叫 create_dispersion。
     """
 
     def __init__(self, config: dict, mapping: dict, static_materials: dict):
-        self._layers: list[Layer] = []
+        layers_cfg = config['layers']
+        n = len(layers_cfg)
+        deps = _ema_deps(config)
+        self._layers: list[Optional[Layer]] = [None] * n
         self._thk_bindings: list[tuple[str, Layer]] = []
         self._attr_bindings: list[tuple[str, Any, str]] = []
         self._dict_bindings: list[tuple[str, Any, Any]] = []
         self._rebuild_layers: list[tuple[Layer, dict]] = []
+        self._ema_links: list[tuple[EMA, str, Layer]] = []
 
         per_layer_paths: dict[int, list[tuple[str, str]]] = {}
         for pname, (li, path) in mapping.items():
             if path is not None:
                 per_layer_paths.setdefault(li, []).append((pname, path))
 
-        for li, ld in enumerate(config['layers']):
+        rebuilt_indices: set[int] = set()
+        for li in _topo_order(n, deps):
+            ld = layers_cfg[li]
             thk = ld['thickness']
             if isinstance(thk, str) and thk.lower() == 'infinite':
                 thk = np.inf
@@ -323,18 +391,24 @@ class _LayerUpdater:
                     thickness_nm=float(thk),
                     coherent=ld.get('coherent', True),
                 )
-                self._layers.append(layer)
+                self._layers[li] = layer
                 continue
 
             work_ld = copy.deepcopy(ld)
-            mat = create_dispersion(work_ld['material'])
+            resolver = (lambda ref, i=li: self._layers[ema_ref_target(ref, i, n)].material) if li in deps else None
+            mat = create_dispersion(work_ld['material'], layer_resolver=resolver)
             layer = Layer(
                 name=work_ld.get('name', f'layer{li}'),
                 material=mat,
                 thickness_nm=float(thk),
                 coherent=work_ld.get('coherent', True),
             )
-            self._layers.append(layer)
+            self._layers[li] = layer
+
+            if isinstance(mat, EMA) and li in deps:
+                for field_name, target in deps[li]:
+                    if target in rebuilt_indices:
+                        self._ema_links.append((mat, field_name, self._layers[target]))
 
             pitems = per_layer_paths.get(li, [])
             bound = [(pname, _bind_direct_setter(mat, path)) for pname, path in pitems]
@@ -350,6 +424,7 @@ class _LayerUpdater:
                         cur = cur[tok]
                     self._dict_bindings.append((pname, cur, tokens[-1]))
                 self._rebuild_layers.append((layer, work_ld['material']))
+                rebuilt_indices.add(li)
 
         for pname, (li, path) in mapping.items():
             if path is None:
@@ -365,6 +440,8 @@ class _LayerUpdater:
                 container[key] = float(params[pname].value)
             for layer, mat_spec in self._rebuild_layers:
                 layer.material = create_dispersion(mat_spec)
+            for ema_obj, field_name, target_layer in self._ema_links:
+                setattr(ema_obj, field_name, target_layer.material)
         return self._layers
 
 
@@ -374,11 +451,14 @@ def build_layers_from_params(config: dict, params: lmfit.Parameters,
     """套用 lmfit 當前參數值到 config 上，重建 Layer 物件列表
 
     static_materials : {layer_idx: DispersionModel}，給定時這些層直接沿用材料物件，
-        只有材料參數在 fit 的層才會 deepcopy + 重建（省時，且讓 nk 快取有效）。
+        只有材料參數在 fit（或耦合到動態層）的層才會 deepcopy + 重建（省時，且讓 nk 快取有效）。
     """
     static_materials = static_materials or {}
+    layers_cfg = config['layers']
+    n = len(layers_cfg)
+    deps = _ema_deps(config)
     layer_dicts = []
-    for li, ld in enumerate(config['layers']):
+    for li, ld in enumerate(layers_cfg):
         if li in static_materials:
             layer_dicts.append(dict(ld))            # 淺拷貝：只會改 thickness
         else:
@@ -392,22 +472,24 @@ def build_layers_from_params(config: dict, params: lmfit.Parameters,
         else:
             _set_path(layer_dicts[li]['material']['params'], path, val)
 
-    # 建 Layer 物件
-    layers = []
-    for li, ld in enumerate(layer_dicts):
+    # 依耦合依賴順序建 Layer 物件
+    layers: list[Optional[Layer]] = [None] * n
+    for li in _topo_order(n, deps):
+        ld = layer_dicts[li]
         if li in static_materials:
             material = static_materials[li]
         else:
-            material = create_dispersion(ld['material'])
+            resolver = (lambda ref, i=li: layers[ema_ref_target(ref, i, n)].material) if li in deps else None
+            material = create_dispersion(ld['material'], layer_resolver=resolver)
         thickness = ld['thickness']
         if isinstance(thickness, str) and thickness.lower() == 'infinite':
             thickness = np.inf
-        layers.append(Layer(
+        layers[li] = Layer(
             name=ld.get('name', f'layer{li}'),
             material=material,
             thickness_nm=float(thickness),
             coherent=ld.get('coherent', True),
-        ))
+        )
     return layers
 
 

@@ -35,7 +35,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.signal import find_peaks, peak_widths
 
-from .dispersion import create_dispersion
+from .dispersion import create_dispersion, resolve_material_spec
 from .fitter import (Fitter, _delta_residual, _sincos_magnitude,
                      model_option_values)
 from .io import EllipsometryData, TransmissionData
@@ -509,9 +509,9 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
     if len(layers_cfg) < 3 or not (1 <= idx <= len(layers_cfg) - 2) or not films_coherent or has_nonideal:
         return _point_by_point_fallback(cfg, idx, data, thk, nk0, order, say=say)
 
-    # 迴圈外預計算固定層複數折射率（僅算 order 中需要的波長）
+    # 迴圈外預計算固定層複數折射率（僅算 order 中需要的波長；展開 EMA 耦合參照）
     wl_ord = wl[order]
-    nk_ord = [None if li == idx else create_dispersion(ld['material']).n_complex(wl_ord)
+    nk_ord = [None if li == idx else create_dispersion(resolve_material_spec(layers_cfg, li)).n_complex(wl_ord)
               for li, ld in enumerate(layers_cfg)]
 
     films_d = [float(ld['thickness']) for ld in layers_cfg[1:-1]]

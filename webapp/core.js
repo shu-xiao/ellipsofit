@@ -8,6 +8,8 @@
 const HC = 1239.841984;          // units.HC_eVnm（λ ↔ E 換算一律用這個值）
 const CM1_TO_EV = HC * 1e-7;
 const EPS64 = 2.220446049250313e-16;
+const HBAR_EV_S = 6.582119569e-16;
+const EPS0_SI = 8.854187817e-12;
 
 class Unsupported extends Error {}
 
@@ -237,6 +239,14 @@ function genoscTerm(o, E, egapDefault) {
     const [wp2, g] = drudeParams(o);
     return E.map((e) => div(C(-wp2), C(e * e, g * e)));
   }
+  if (t === 'drude_rt') {
+    const rho = +(o.rho || 0), tau = +(o.tau || 0);
+    if (!(rho > 0 && tau > 0)) return E.map(() => C(0, 0));
+    const rhoSI = rho * 0.01, tauSI = tau * 1e-15;
+    const g = HBAR_EV_S / tauSI;
+    const wp2 = (HBAR_EV_S * HBAR_EV_S) / (EPS0_SI * rhoSI * tauSI);
+    return E.map((e) => div(C(-wp2), C(e * e, g * e)));
+  }
   if (t === 'tauc_lorentz') return taucLorentz(E, v('amp'), v('en'), v('br'), v('Eg') > 0 ? v('Eg') : egapDefault);
   if (t === 'cody_lorentz') {
     const Eg = v('Eg') > 0 ? v('Eg') : egapDefault;
@@ -320,6 +330,68 @@ function parseCsvTable(text) {
 function loadLibrary(json) { for (const [name, t] of Object.entries(json)) registerTable(name, t.wl, t.n, t.k); }
 function materialNames() { return ['air', ...Object.keys(library)].sort(); }
 
+// 兩成分有效介質近似（Bruggeman / Maxwell-Garnett / Linear，對齊 dispersion.ema_epsilon）
+const EMA_ALIASES = {bruggeman: 'bruggeman', bema: 'bruggeman', maxwell_garnett: 'maxwell_garnett', 'maxwell-garnett': 'maxwell_garnett', mg: 'maxwell_garnett', linear: 'linear'};
+function emaEpsilon(epsA, epsB, fraction = 0.5, emaType = 'bruggeman', depolarization = 1 / 3) {
+  const kind = EMA_ALIASES[String(emaType || 'bruggeman').trim().toLowerCase()];
+  if (!kind) throw new Error('未知 EMA 類型: ' + emaType);
+  const f = +fraction, q = +depolarization;
+  if (f === 0) return epsA.map((x) => C(x.re, x.im));
+  if (f === 1) return epsB.map((x) => C(x.re, x.im));
+  if (kind === 'linear') return epsA.map((ea, i) => add(scl(ea, 1 - f), scl(epsB[i], f)));
+  if (kind === 'maxwell_garnett') {
+    if (q <= 0) return epsA.map((ea, i) => add(scl(ea, 1 - f), scl(epsB[i], f)));
+    return epsA.map((ea, i) => {
+      const diff = sub(epsB[i], ea);
+      const num = mul(ea, add(ea, scl(diff, q + f * (1 - q))));
+      const den = add(ea, scl(diff, q * (1 - f)));
+      return div(num, den);
+    });
+  }
+  if (q <= 0) return epsA.map((ea, i) => add(scl(ea, 1 - f), scl(epsB[i], f)));
+  if (q >= 1) return epsA.map((ea, i) => div(mul(ea, epsB[i]), add(scl(ea, f), scl(epsB[i], 1 - f))));
+  const inv2 = 0.5 / (1 - q), c4 = 4 * q * (1 - q);
+  return epsA.map((ea, i) => {
+    const eb = epsB[i];
+    const B = add(scl(ea, 1 - f - q), scl(eb, f - q));
+    const s = csqrt(add(mul(B, B), scl(mul(ea, eb), c4)));
+    const r1 = scl(add(B, s), inv2), r2 = scl(sub(B, s), inv2);
+    const scale = Math.max(cabs(ea) + cabs(eb), 1);
+    if (Math.abs(r1.im - r2.im) <= 1e-13 * scale) {
+      const d = 1e-9 * scale, eap = C(ea.re, ea.im + d), ebp = C(eb.re, eb.im + d);
+      const Bp = add(scl(eap, 1 - f - q), scl(ebp, f - q));
+      const sp = csqrt(add(mul(Bp, Bp), scl(mul(eap, ebp), c4)));
+      const rp1 = scl(add(Bp, sp), inv2), rp2 = scl(sub(Bp, sp), inv2);
+      const rp = rp1.im >= rp2.im ? rp1 : rp2;
+      return cabs(sub(r1, rp)) <= cabs(sub(r2, rp)) ? r1 : r2;
+    }
+    return r1.im >= r2.im ? r1 : r2;
+  });
+}
+function emaRefTarget(ref, layerIdx, nLayers) {
+  let tok = null;
+  if (typeof ref === 'string') { const low = ref.trim().toLowerCase(); if (low === 'below' || low === 'above') tok = low; }
+  else if (ref && typeof ref === 'object' && 'ref' in ref) tok = String(ref.ref).trim().toLowerCase();
+  if (!tok) return null;
+  const target = tok === 'below' ? layerIdx + 1 : layerIdx - 1;
+  if (target < 0 || target >= nLayers) throw new Error(`層 L${layerIdx} 的 EMA 耦合參照 "${tok}" 超出膜層範圍`);
+  return target;
+}
+function resolveMaterialSpec(layers, index, seen) {
+  const s = seen ? new Set(seen) : new Set();
+  if (s.has(index)) throw new Error(`EMA 耦合層形成循環參照（L${index}）`);
+  s.add(index);
+  const spec = layers[index].material;
+  if (!spec || typeof spec !== 'object' || String(spec.model || '').toLowerCase() !== 'ema') return spec;
+  const out = Object.assign({}, spec);
+  for (const key of ['material_a', 'material_b']) {
+    const val = key in out ? out[key] : 'air';
+    const target = emaRefTarget(val, index, layers.length);
+    if (target != null) out[key] = resolveMaterialSpec(layers, target, s);
+  }
+  return out;
+}
+
 // 材料規格（config 的 material 欄位）→ 在波長 wl（nm）上的複數 ε
 function epsilonOf(spec, wl) {
   if (typeof spec === 'string') {
@@ -360,6 +432,18 @@ function epsilonOf(spec, wl) {
       term.forEach((t, i) => { eps[i] = add(eps[i], t); });
     }
     return eps;
+  }
+  if (model === 'ema') {
+    const ma = spec.material_a ?? 'air', mb = spec.material_b ?? 'air';
+    if ((typeof ma === 'string' && /^(below|above)$/i.test(ma.trim())) || (typeof mb === 'string' && /^(below|above)$/i.test(mb.trim()))) {
+      throw new Error('EMA 耦合參照 "below"/"above" 需先透過 resolveMaterialSpec 解析');
+    }
+    const ea = nComplex(ma, wl).map((n) => mul(n, n));
+    const eb = nComplex(mb, wl).map((n) => mul(n, n));
+    const f = p.fraction ?? spec.fraction ?? 0.5;
+    const q = p.depolarization ?? spec.depolarization ?? (1 / 3);
+    const kind = spec.ema_type ?? p.ema_type ?? 'bruggeman';
+    return emaEpsilon(ea, eb, f, kind, q);
   }
   throw new Unsupported('JS 核心還不支援材料模型 ' + model);
 }
@@ -483,7 +567,7 @@ function coherentFull(ns, ds, th0, wl, wantT) {
 function calculate(layers, wl, aois, opt = {}) {
   const nBack = opt.nBack ?? 0, firstFrac = opt.firstFrac ?? 1, wantT = !!opt.wantT, thkuni = +(opt.thkuni || 0);
   if (layers.slice(1, -1).some((L) => !L.coherent)) throw new Unsupported('JS 核心只支援相干膜層');
-  const nk = layers.map((L) => nComplex(L.material, wl));
+  const nk = layers.map((L, i) => nComplex(resolveMaterialSpec(layers, i), wl));
   const sub = layers[layers.length - 1], finite = isFinite(sub.thickness);
   const Nw = wl.length, Na = aois.length;
   // 厚度不均（tmm_calc._calculate_nonideal：5 點高斯取樣，強度量加權）
@@ -957,7 +1041,18 @@ const PD = (() => {
           }
         } else {
           const om = rest.match(OSCK);
-          if (!om || +om[1] >= L.oscs.length) { rows.push({key: n, layer: i, label: rest, unit: '', fn: (R) => R.other[rest], deps: [n], param: n}); continue; }
+          if (!om || +om[1] >= L.oscs.length) {
+            const mat = layers[i].material, isEma = mat && typeof mat === 'object' && String(mat.model || '').toLowerCase() === 'ema';
+            if (isEma && rest === 'fraction') {
+              if (mode === 'wvase') rows.push({key: n, layer: i, label: 'EMA Fraction', unit: '', fn: (R) => f0(R.other.fraction), deps: [n], param: n});
+              else rows.push({key: n, layer: i, label: 'EMA 體積分率', unit: '%', fn: (R) => f0(R.other.fraction) * 100, deps: [n]});
+            } else if (isEma && rest === 'depolarization') {
+              rows.push({key: n, layer: i, label: mode === 'wvase' ? 'Depolarization q' : '去極化因子 q', unit: '', fn: (R) => +(R.other.depolarization ?? (1 / 3)), deps: [n], param: n});
+            } else {
+              rows.push({key: n, layer: i, label: rest, unit: '', fn: (R) => R.other[rest], deps: [n], param: n});
+            }
+            continue;
+          }
           const j = +om[1], k = om[2], o = L.oscs[j], t = String(o.type || '').toLowerCase();
           if (mode === 'wvase') rows.push({key: n, layer: i, label: `osc${j + 1} ${oscTag(o)} ${pname(t, k)}`, unit: wvaseUnit(o, k), fn: (R) => f0(R.oscs[j][k]), deps: [n], param: n});
           else if (!done.has('osc' + j)) {
@@ -1021,6 +1116,6 @@ const PD = (() => {
   return {paramRows, wvaseUnit, oscTag, resolveLayer};
 })();
 
-root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps,
+root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps, emaEpsilon, resolveMaterialSpec,
   calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, SPLIT_HEADER_HINT, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);

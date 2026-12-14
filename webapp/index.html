@@ -101,6 +101,7 @@ body.m-auto .manual,body.m-man .autoonly{display:none!important}
 .flowDoc{max-width:1600px;margin:0 auto 32px;padding:0 20px}.flowBody{max-width:960px;font-size:14px;line-height:1.6}.flowBody h3{font-size:15px;margin:16px 0 6px}.flowBody li{margin:4px 0}
 button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 #autoPanel .grid2>div[hidden]{display:none}
+body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;background:var(--bg);padding:8px 0 6px;border-top:1px solid var(--line);margin-top:8px}
 </style>
 </head>
 <body>
@@ -114,6 +115,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 </nav>
 <main>
 <aside>
+ <div class="asideMain">
  <section class="panel">
   <h2>1 · 資料</h2>
   <div class="srcbox"><h3>A · 上傳數據檔（.dat）</h3>
@@ -143,7 +145,7 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <p class="note manual">入射角選擇與角度偏移在下方「進階」選單。</p>
  </section>
  <section class="panel manual">
-  <h2>2 · 模型 <span class="row"><button class="sm" id="addLayer">＋ 加一層膜</button></span></h2>
+  <h2>2 · 模型 <span class="row"><button class="sm" id="addRough" title="在最頂層膜上方插入 50% 頂層膜 + 50% 空隙（Bruggeman EMA）表面粗糙層">＋ 表面粗糙層</button><button class="sm" id="addLayer">＋ 加一層膜</button></span></h2>
   <p class="note" style="margin-top:-4px">由上到下：薄膜 → 基板（環境預設空氣，在進階選單改）。勾選 ✓ 的參數會被擬合。</p>
   <div id="layers"></div>
   <div class="file" style="margin-top:8px"><label for="fMat">上傳材料檔（.mat / .csv）</label><input type="file" id="fMat" accept=".mat,.csv" multiple></div>
@@ -179,10 +181,10 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
     <label for="autoBackThk" style="margin:0">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:5em;padding:3px 6px;min-height:0"></div>
    <div id="globSlot"></div>
   </div>
-  <div style="margin-top:8px"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
+  <div id="autoCta"><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
   <p class="note" id="autoRange" style="margin:6px 0 0"></p>
  </section>
- <section class="panel" style="border:0">
+ <div id="manAct">
   <div class="row">
    <button class="primary manual" id="btnFit" disabled>開始擬合</button>
    <button class="manual" id="btnSim" disabled>只計算模型</button>
@@ -191,7 +193,10 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
   <div class="row" id="globRow" style="margin:6px 0 0;gap:8px;align-items:center"><label class="row" style="margin:0;font-weight:600"><input type="checkbox" id="globOn"> Global fit 開</label><span class="note" id="globHint" style="margin:0"></span></div>
   <div class="bar"><i id="prog"></i></div>
   <div id="runInfo" class="note"></div>
-  <div class="row manual" style="margin-top:10px">
+ </div>
+ </div>
+ <section class="panel" style="border:0;padding-top:6px">
+  <div class="row manual">
    <button class="sm" id="undo" disabled>復原擬合前的值</button>
    <button class="sm" id="copyModel">複製模型 JSON</button>
    <button class="sm" id="pasteModel">貼上模型 JSON</button>
@@ -401,11 +406,11 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const OSC = {
- lorentz:['amp','en','br'], gaussian:['amp','en','br'], harmonic:['amp','en','br'], drude:['amp','br'],
+ lorentz:['amp','en','br'], gaussian:['amp','en','br'], harmonic:['amp','en','br'], drude:['amp','br'], drude_rt:['rho','tau'],
  tauc_lorentz:['amp','en','br','Eg'], cody_lorentz:['amp','en','br','Eg','Ep','Et','Eu'],
  tolo:['amp','elo','blo','en','br'], cpm0:['amp','en','br'], tanguy:['amp','Eg','br','R','lng']
 };
-const OSC_DEF = {amp:[5,0,100],en:[3,0.1,10],br:[0.5,0.01,5],Eg:[1.5,0.1,6],Ep:[1,0.01,5],Et:[0.1,0,2],Eu:[0.05,0.001,1],elo:[0.12,0.01,1],blo:[0.01,0.001,1],R:[0.01,0,1],lng:[1,0,10]};
+const OSC_DEF = {amp:[5,0,100],en:[3,0.1,10],br:[0.5,0.01,5],rho:[1e-4,1e-8,100],tau:[5,0.01,1000],Eg:[1.5,0.1,6],Ep:[1,0.01,5],Et:[0.1,0,2],Eu:[0.05,0.001,1],elo:[0.12,0.01,1],blo:[0.01,0.001,1],R:[0.01,0,1],lng:[1,0,10]};
 const P = (v, fit=false, min='', max='') => ({v, fit, min, max});
 // 存檔版本：2 = Pole 強度用 WVASE 的 A（eV²，ε₁ = A/(En² − E²)）。
 // 舊版（沒有版本）的 UV pole 強度是 A/En²，載入時乘 En² 換成 A；IR pole 在 0 eV，A 和舊值一樣不用換。
@@ -709,6 +714,13 @@ function matSelect(L, i) {
  }
  return `<select data-p="layers.${i}.material" data-f="raw" aria-label="材料">${opts}</select>`;
 }
+function emaMatSelect(L, i, field, label) {
+ const cur = L[field] || (field === 'matA' ? 'below' : 'air');
+ const opt = (v, t) => `<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(t)}</option>`;
+ const special = `<optgroup label="耦合／空隙">${opt('below','耦合下方相鄰層（srough）')}${opt('above','耦合上方相鄰層')}${opt('air','空氣／空隙 void (n=1, k=0)')}</optgroup>`;
+ const lib = `<optgroup label="材料庫">${materials.filter(m => m !== 'air').map(m => opt(m, m)).join('')}</optgroup>`;
+ return `<select data-p="layers.${i}.${field}" data-f="raw" aria-label="${esc(label)}">${special}${lib}</select>`;
+}
 function renderLayers() {
  const n = model.layers.length;
  $('ambBox').innerHTML = matSelect(model.layers[0], 0).replace('<select', '<select id="amb"');
@@ -718,16 +730,30 @@ function renderLayers() {
   const kindSel = role === 'film' || role === 'substrate' ? `<select data-p="layers.${i}.kind" data-f="kind" aria-label="材料模型">
     <option value="lib" ${L.kind==='lib'?'selected':''}>材料庫</option>
     <option value="cauchy" ${L.kind==='cauchy'?'selected':''}>Cauchy</option>
-    <option value="genosc" ${L.kind==='genosc'?'selected':''}>多振盪器</option></select>` : '';
+    <option value="genosc" ${L.kind==='genosc'?'selected':''}>多振盪器</option>${role==='film'?`<option value="ema" ${L.kind==='ema'?'selected':''}>EMA 混合／粗糙層</option>`:''}</select>` : '';
   if (L.kind === 'lib') body += `<div><label>材料</label>${matSelect(L, i)}</div>`;
   if (role === 'film') body += head + prmRow('厚度 nm（0 = 自動）', 'thk', L.thk, `layers.${i}.thk`);
   if (L.kind === 'cauchy') { if (role!=='film') body += head; body += ['A','B','C'].map(k => prmRow(k + (k==='A'?'':' µm'+(k==='B'?'²':'⁴')), k, L[k], `layers.${i}.${k}`)).join(''); }
+  if (L.kind === 'ema') {
+   const et = L.emaType || 'bruggeman';
+   body += `<div class="grid2" style="margin:6px 0 4px">
+    <div><label>EMA 類型</label><select data-p="layers.${i}.emaType" data-f="raw" aria-label="EMA 類型">
+     <option value="bruggeman" ${et==='bruggeman'?'selected':''}>Bruggeman（預設）</option>
+     <option value="maxwell_garnett" ${et==='maxwell_garnett'?'selected':''}>Maxwell-Garnett</option>
+     <option value="linear" ${et==='linear'?'selected':''}>Linear（線性 ε）</option></select></div>
+    <div><label>材料 A（宿主）</label>${emaMatSelect(L, i, 'matA', 'EMA 材料 A')}</div>
+    <div><label>材料 B（夾雜／空隙）</label>${emaMatSelect(L, i, 'matB', 'EMA 材料 B')}</div></div>`;
+   if (role !== 'film') body += head;
+   body += prmRow('材料 B 分率 f (0–1)', 'frac', L.frac, `layers.${i}.frac`);
+   if (et !== 'linear') body += prmRow('去極化因子 q (0–1)', 'depol', L.depol, `layers.${i}.depol`);
+   if ((L.matA || 'below') === 'below' && (L.matB || 'air') === 'air') body += `<p class="note" style="margin:4px 0 0">表面粗糙層：自動連動下方膜層，建議固定 f = 0.5 與 q = 1/3，只擬合厚度。</p>`;
+  }
   if (L.kind === 'genosc') {
    if (role!=='film') body += head;
    body += prmRow('ε₁ offset', 'e1', L.e1, `layers.${i}.e1`);
    body += prmRow('UV pole（Pole #1）位置 eV', 'uvE', L.uvE, `layers.${i}.uvE`) + prmRow('UV pole 強度 A eV²', 'uvA', L.uvA, `layers.${i}.uvA`);
    body += prmRow('IR pole（Pole #2，0 eV）強度 A eV²', 'irA', L.irA, `layers.${i}.irA`);
-   body += L.osc.map((o, j) => `<div class="osc"><div class="row"><select data-p="layers.${i}.osc.${j}.type" data-f="otype" aria-label="振盪器類型">${Object.keys(OSC).map(t=>`<option ${t===o.type?'selected':''}>${t}</option>`).join('')}</select>
+   body += L.osc.map((o, j) => `<div class="osc"><div class="row"><select data-p="layers.${i}.osc.${j}.type" data-f="otype" aria-label="振盪器類型">${Object.keys(OSC).map(t=>`<option value="${t}" ${t===o.type?'selected':''}>${t==='drude_rt'?'drude_rt (ρ, τ)':t}</option>`).join('')}</select>
      ${styleSel(o, `layers.${i}.osc.${j}.style`)}<button class="sm danger" data-act="delosc" data-i="${i}" data-j="${j}">刪除</button></div>
      ${OSC[o.type].map(k => prmRow(oscPrmLabel(o, k), k, o[k], `layers.${i}.osc.${j}.${k}`)).join('')}</div>`).join('');
    body += `<button class="sm" data-act="addosc" data-i="${i}" style="margin-top:6px">＋ 振盪器</button>`;
@@ -744,6 +770,7 @@ function renderLayers() {
  $('mo').innerHTML = head + prmRow('厚度不均 %', 'thkuni', mo.thkuni, 'mo.thkuni') +
   `<div style="margin-top:6px"><label for="back">背面光束數（0 = 只算前表面，inf = 全部；只對有限厚度基板）</label><input type="text" id="back" value="${esc(mo.back)}" data-p="mo.back" data-f="raw"></div>`;
  try { syncAutoSub(); } catch(e) {}   // Auto 面板的基板／厚度跟著模型走（否則勾背面反射會用面板上的舊值覆寫模型）
+ try { refreshAdv(); } catch(e) {}    // 匯出 e1e2 / 逐點 / 厚度掃描的膜層清單同步更新
 }
 // WVASE GenOsc 振幅 style（手冊 Vol2 8-9、8-10）：照抄 WVASE 的 Amp/En/Br 時要選同一個 style，ε 才一致
 const STYLE_OSC = {lorentz: 'Lor', gaussian: 'Gau', harmonic: 'Har', tolo: 'ToLo', drude: 'Drd'};
@@ -770,10 +797,15 @@ function newKind(L, kind) {
  L.kind = kind;
  if (kind === 'cauchy' && !L.A) Object.assign(L, {A:P(1.5,true,1,4), B:P(0.005,true,-0.1,0.3), C:P(0,false,-0.01,0.01)});
  if (kind === 'genosc' && !L.osc) Object.assign(L, {e1:P(1,true,0,10), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:dlOsc()}); 
+ if (kind === 'ema' && !L.frac) Object.assign(L, {emaType:'bruggeman', matA:'below', matB:'air', frac:P(0.5,false,0,1), depol:P(+(1/3).toPrecision(6),false,0,1)});
  if (kind === 'lib' && !L.material) L.material = materials.includes('Si') ? 'Si' : materials[0];
 }
-function newOsc(type){ const o = {type}; for (const k of OSC[type]) { const d = OSC_DEF[k]; o[k] = P(d[0], ['amp','en','br'].includes(k), d[1], d[2]); }
+function roughLayer() {
+ return {kind:'ema', name:'表面粗糙層', thk:P(2,true,0,100), emaType:'bruggeman', matA:'below', matB:'air', frac:P(0.5,false,0,1), depol:P(+(1/3).toPrecision(6),false,0,1)};
+}
+function newOsc(type){ const o = {type}; for (const k of OSC[type]) { const d = OSC_DEF[k]; o[k] = P(d[0], ['amp','en','br','rho','tau'].includes(k), d[1], d[2]); }
  if (type === 'drude') { o.amp = P(30, true, 0, 1e4); o.br = P(0.5, true, 0.001, 20); }
+ if (type === 'drude_rt') { o.rho = P(1e-4, true, 1e-8, 100); o.tau = P(5, true, 0.01, 1000); }
  return o; }
 document.querySelector('aside').addEventListener('change', (e) => {
  if (e.target.id === 'fImg') return;
@@ -782,7 +814,7 @@ document.querySelector('aside').addEventListener('change', (e) => {
  if (f === 'kind') { newKind(getRef(path.replace(/\.kind$/, '')), t.value); renderLayers(); }
  else if (f === 'otype') { const ks = path.split('.'); const L = model.layers[+ks[1]]; L.osc[+ks[3]] = newOsc(t.value); renderLayers(); }
  else if (f === 'ostyle') setRef(path, t.value === '' ? null : +t.value);
- else if (f === 'raw') { setRef(path, t.value); if (/\.name$/.test(path)) autoPreset(getRef(path.replace(/\.name$/, ''))); }
+ else if (f === 'raw') { setRef(path, t.value); if (/\.name$/.test(path)) autoPreset(getRef(path.replace(/\.name$/, ''))); if (/\.(emaType|matA|matB)$/.test(path)) renderLayers(); }
  else { const p = getRef(path); p[f] = f === 'fit' ? t.checked : (t.value === '' ? '' : +t.value); }
  save(); if (tab === 'eps') { epsLayers(); refreshEps(); }
  if (/^(layers|mo)\./.test(path)) livePreview();
@@ -813,6 +845,7 @@ document.querySelector('aside').addEventListener('click', (e) => {
  renderLayers(); save(); if (tab === 'eps') { epsLayers(); refreshEps(); }
 });
 $('addLayer').onclick = () => { model.layers.splice(model.layers.length-1, 0, dlFilm('膜'+(model.layers.length-1))); renderLayers(); save(); };
+$('addRough').onclick = () => { model.layers.splice(1, 0, roughLayer()); renderLayers(); save(); if (tab === 'eps') { epsLayers(); refreshEps(); } livePreview(); };
 
 // ---------- 模型 → ellipsofit config ----------
 const num = (x, d) => (x === '' || x === null || x === undefined || isNaN(+x)) ? d : +x;
@@ -829,6 +862,12 @@ function buildConfig(m) {
   else if (L.kind === 'cauchy') {
    out.material = {model:'cauchy', params:{A:num(L.A.v,1.5), B:num(L.B.v,0), C:num(L.C.v,0)}, fit, bounds:bnd};
    reg('A', L.A, 1, 10); reg('B', L.B); reg('C', L.C);
+  } else if (L.kind === 'ema') {
+   const et = L.emaType || 'bruggeman';
+   out.material = {model:'ema', ema_type:et, material_a:L.matA || 'below', material_b:L.matB || 'air',
+    params:{fraction:num(L.frac && L.frac.v, 0.5), depolarization:num(L.depol && L.depol.v, 1/3)}, fit, bounds:bnd};
+   if (L.frac) reg('fraction', L.frac, 0, 1);
+   if (et !== 'linear' && L.depol) reg('depolarization', L.depol, 0, 1);
   } else {
    const oscs = L.osc.map(o => { const r = {type:o.type}; for (const k of OSC[o.type]) r[k] = num(o[k].v, 0); if (o.style != null && o.style !== '') r.style = +o.style; return r; });
    const poles = {};
@@ -979,7 +1018,7 @@ async function computeEnz() {
  const E = []; for (let e = 0.3; e <= 8.0001; e += 0.002) E.push(+e.toFixed(4));
  const wl = r.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
  for (let i = 1; i < n - 1; i++) {
-  const spec = job.model.layers[i].material;
+  const spec = EFCore.resolveMaterialSpec(job.model.layers, i);
   let d; try { d = await jsOrPy(() => EFCore.materialEps(spec, E), 'material_eps', [JSON.stringify(spec), JSON.stringify(E)]); } catch(e) { continue; }
   const e1 = d.e1, name = model.layers[i] && model.layers[i].name || 'L' + i;
   for (let k = 1; k < E.length; k++) {
@@ -1216,7 +1255,7 @@ async function e1e2Export() {
  const i = +$('e12Layer').value, L = model.layers[i];
  if (!L || !(i > 0 && i < model.layers.length - 1)) throw new Error('沒有可匯出的膜層');
  const wl = e1e2Grid(num($('e12W0').value, 300), num($('e12W1').value, 2000), num($('e12DW').value, 10));
- const spec = buildConfig().job.model.layers[i].material;
+ const spec = EFCore.resolveMaterialSpec(buildConfig().job.model.layers, i);
  const nk = await jsOrPy(() => { const z = EFCore.nComplex(spec, wl); return {n: z.map(c => c.re), k: z.map(c => c.im)}; }, 'material_nk', [JSON.stringify(spec), JSON.stringify(wl)]);
  const e1 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : n * n - nk.k[j] * nk.k[j]), e2 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : 2 * n * nk.k[j]);
  const name = (L.name || 'L' + i).replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || 'film';
@@ -1526,8 +1565,8 @@ async function photoTRows(raw, unit, src) {
 // ---------- ε1 ε2 編輯（拖曳振盪器）----------
 // Drude 的 Br 在 Drd.5/6 是 cm⁻¹：換成 eV 才能放在能量軸上
 const drdK = (o) => (+o.style >= 5 ? EFCore.HC * 1e-7 : 1);
-const OSC_LABEL = {lorentz:'Lorentz', gaussian:'Gaussian', harmonic:'Harmonic', drude:'Drude', tauc_lorentz:'Tauc-Lorentz', cody_lorentz:'Cody-Lorentz', tolo:'TOLO', cpm0:'CPM0', tanguy:'Tanguy'};
-const PRM_LABEL = {amp:'Amp', en:'En (eV)', br:'Br (eV)', Eg:'Eg (eV)', Ep:'Ep (eV)', Et:'Et (eV)', Eu:'Eu (eV)', elo:'Elo (eV)', blo:'Blo (eV)', R:'R', lng:'lng'};
+const OSC_LABEL = {lorentz:'Lorentz', gaussian:'Gaussian', harmonic:'Harmonic', drude:'Drude', drude_rt:'Drude (ρ, τ)', tauc_lorentz:'Tauc-Lorentz', cody_lorentz:'Cody-Lorentz', tolo:'TOLO', cpm0:'CPM0', tanguy:'Tanguy'};
+const PRM_LABEL = {amp:'Amp', en:'En (eV)', br:'Br (eV)', rho:'ρ (Ω·cm)', tau:'τ (fs)', Eg:'Eg (eV)', Ep:'Ep (eV)', Et:'Et (eV)', Eu:'Eu (eV)', elo:'Elo (eV)', blo:'Blo (eV)', R:'R', lng:'lng'};
 // 下方數值表：可直接輸入；拖曳時即時更新
 function epsEditRows(L, i) {
  const inp = (path, p, lab) => `<label style="display:inline-flex;gap:4px;align-items:center;margin-right:8px">${lab}<input type="number" step="any" data-ep="${path}" value="${esc(p.v)}" aria-label="${esc(lab)}"></label>`;
@@ -1555,7 +1594,7 @@ const EGRID = Array.from({length: 296}, (_, i) => +(0.6 + i*0.02).toFixed(3));
 const eps = {data:null, busy:false, queued:false, drag:null};
 function epsLayers() {
  const n = model.layers.length;
- const opts = model.layers.map((L, i) => i === 0 ? '' : `<option value="${i}">${esc(i === n-1 ? '基板' : (L.name || 'L'+i))}（${L.kind === 'genosc' ? '多振盪器' : L.kind === 'cauchy' ? 'Cauchy' : esc(L.material)}）</option>`).join('');
+ const opts = model.layers.map((L, i) => i === 0 ? '' : `<option value="${i}">${esc(i === n-1 ? '基板' : (L.name || 'L'+i))}（${L.kind === 'genosc' ? '多振盪器' : L.kind === 'cauchy' ? 'Cauchy' : L.kind === 'ema' ? 'EMA' : esc(L.material)}）</option>`).join('');
  const cur = $('epsLayer').value; $('epsLayer').innerHTML = opts;
  const firstOsc = model.layers.findIndex((L, i) => i > 0 && L.kind === 'genosc');
  $('epsLayer').value = cur && model.layers[+cur] ? cur : String(firstOsc > 0 ? firstOsc : 1);
@@ -1566,7 +1605,7 @@ async function refreshEps() {
  const i = +$('epsLayer').value; if (!(i > 0)) return;
  const {job} = buildConfig();
  eps.busy = true;
- const spec = job.model.layers[i].material;
+ const spec = EFCore.resolveMaterialSpec(job.model.layers, i);
  try { eps.data = await jsOrPy(() => EFCore.materialEps(spec, EGRID), 'material_eps', [JSON.stringify(spec), JSON.stringify(EGRID)]); $('epsMsg').textContent = ''; drawEps(); }
  catch(e) { $('epsMsg').textContent = '算不出這個材料：' + (e.error || e); }
  eps.busy = false;
@@ -1598,13 +1637,18 @@ function drawEps() {
   (d.parts || []).forEach((p, j) => {
    const o = L.osc[j]; if (!p || !o) return;
    if (!o.en) {
-    if (o.type !== 'drude') return;
-    // Drude：沒有中心能量。三角形放在 E = Br（夾在圖內），左右拖改 Br、上下拖改 Amp
+    if (o.type !== 'drude' && o.type !== 'drude_rt') return;
+    // Drude / drude_rt：沒有中心能量。三角形放在 E = Γ（夾在圖內），左右拖改 Br / τ、上下拖改 Amp / ρ
     g += `<path d="${path(p)}" fill="none" stroke="#7048e8" stroke-width="1" stroke-dasharray="4 3" opacity=".8"/>`;
-    const Eh = Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, num(o.br.v, 0.5) * drdK(o))), hx = s.x(Eh), hy = s.y(at(p, Eh));
-    const lab = `osc${j+1} Drude`, right = hx > s.W - 170;
-    g += `<path class="h" data-h="drude" data-j="${j}" d="M${hx},${hy-11}L${hx+10},${hy+7}L${hx-10},${hy+7}Z" fill="#7048e8" stroke="#fff" stroke-width="2"><title>${lab}：左右拖改 Br、上下拖改 Amp</title></path><text x="${hx+(right?-14:14)}" y="${hy-10}" text-anchor="${right?'end':'start'}">${lab}</text>`;
-    if (eps.drag && eps.drag.j === j) g += `<text class="val" x="${hx+(right?-14:14)}" y="${hy+8}" text-anchor="${right?'end':'start'}">Amp ${+(+o.amp.v).toPrecision(4)} · Br ${+(+o.br.v).toPrecision(3)} ${drdK(o) === 1 ? 'eV' : 'cm⁻¹'}</text>`;
+    const gEv = o.type === 'drude_rt' ? 0.6582119569 / Math.max(num(o.tau.v, 5), 1e-3) : num(o.br.v, 0.5) * drdK(o);
+    const Eh = Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, gEv)), hx = s.x(Eh), hy = s.y(at(p, Eh));
+    const lab = `osc${j+1} ${o.type === 'drude_rt' ? 'Drude(ρ,τ)' : 'Drude'}`, right = hx > s.W - 170;
+    const tip = o.type === 'drude_rt' ? `${lab}：左右拖改 τ、上下拖改 ρ` : `${lab}：左右拖改 Br、上下拖改 Amp`;
+    g += `<path class="h" data-h="drude" data-j="${j}" d="M${hx},${hy-11}L${hx+10},${hy+7}L${hx-10},${hy+7}Z" fill="#7048e8" stroke="#fff" stroke-width="2"><title>${tip}</title></path><text x="${hx+(right?-14:14)}" y="${hy-10}" text-anchor="${right?'end':'start'}">${lab}</text>`;
+    if (eps.drag && eps.drag.j === j) {
+     const txt = o.type === 'drude_rt' ? `ρ ${+(+o.rho.v).toPrecision(4)} Ω·cm · τ ${+(+o.tau.v).toPrecision(3)} fs` : `Amp ${+(+o.amp.v).toPrecision(4)} · Br ${+(+o.br.v).toPrecision(3)} ${drdK(o) === 1 ? 'eV' : 'cm⁻¹'}`;
+     g += `<text class="val" x="${hx+(right?-14:14)}" y="${hy+8}" text-anchor="${right?'end':'start'}">${txt}</text>`;
+    }
     return;
    }
    g += `<path d="${path(p)}" fill="none" stroke="#e8590c" stroke-width="1" stroke-dasharray="4 3" opacity=".7"/>`;
@@ -1631,8 +1675,9 @@ $('epsSvg').addEventListener('pointerdown', (e) => {
  const L = model.layers[+$('epsLayer').value], j = +h.dataset.j, o = L.osc && L.osc[j];
  const s = epsScale(), r = $('epsSvg').getBoundingClientRect();
  const y0 = s.iy(e.clientY - r.top);
- eps.drag = {kind:h.dataset.h, j: h.dataset.h === 'e1' ? undefined : j, L, o, y0, amp0: o ? num(o.amp.v, 1) : 0, e10: num(L.e1.v, 1),
-  peak0: o && eps.data.parts[j] ? at(eps.data.parts[j], o.en ? num(o.en.v, 3) : Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, num(o.br.v, 0.5) * drdK(o)))) : 1,
+ const gEv0 = o ? (o.type === 'drude_rt' ? 0.6582119569 / Math.max(num(o.tau.v, 5), 1e-3) : (o.br ? num(o.br.v, 0.5) * drdK(o) : 0.5)) : 0.5;
+ eps.drag = {kind:h.dataset.h, j: h.dataset.h === 'e1' ? undefined : j, L, o, y0, amp0: o && o.amp ? num(o.amp.v, 1) : 0, rho0: o && o.rho ? num(o.rho.v, 1e-4) : 1e-4, tau0: o && o.tau ? num(o.tau.v, 5) : 5, e10: num(L.e1.v, 1),
+  peak0: o && eps.data.parts[j] ? at(eps.data.parts[j], o.en ? num(o.en.v, 3) : Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, gEv0))) : 1,
   E0: s.ix(e.clientX - r.left), br0: o && o.br ? num(o.br.v, 0.5) : 0};
  $('epsSvg').setPointerCapture(e.pointerId); e.preventDefault();
 });
@@ -1643,9 +1688,14 @@ $('epsSvg').addEventListener('pointermove', (e) => {
  const r4 = (v) => +v.toPrecision(4);
  if (D.kind === 'peak') { D.o.en.v = r4(E); if (Math.abs(D.peak0) > 1e-6) D.o.amp.v = r4(Math.max(1e-3, D.amp0 * y / D.peak0)); }
  else if (D.kind === 'drude') {
-  // Br 用倍率：往右拖 0.5 eV 變兩倍（Drude 的 Br 常小於圖的範圍，直接對應位置會卡在邊界）
-  D.o.br.v = r4(Math.min(20 / drdK(D.o), Math.max(0.001 / drdK(D.o), D.br0 * Math.pow(2, (E - D.E0) / 0.5))));
-  if (Math.abs(D.peak0) > 1e-6) D.o.amp.v = r4(Math.max(1e-3, D.amp0 * y / D.peak0));
+  if (D.o.type === 'drude_rt') {
+   D.o.tau.v = r4(Math.min(1000, Math.max(0.01, D.tau0 * Math.pow(2, -(E - D.E0) / 0.5))));
+   if (Math.abs(D.peak0) > 1e-6 && y > 0) D.o.rho.v = r4(Math.min(100, Math.max(1e-8, D.rho0 * D.peak0 / y)));
+  } else {
+   // Br 用倍率：往右拖 0.5 eV 變兩倍（Drude 的 Br 常小於圖的範圍，直接對應位置會卡在邊界）
+   D.o.br.v = r4(Math.min(20 / drdK(D.o), Math.max(0.001 / drdK(D.o), D.br0 * Math.pow(2, (E - D.E0) / 0.5))));
+   if (Math.abs(D.peak0) > 1e-6) D.o.amp.v = r4(Math.max(1e-3, D.amp0 * y / D.peak0));
+  }
  }
  else if (D.kind === 'br') D.o.br.v = r4(Math.max(0.01, 2 * (E - num(D.o.en.v, 3))));
  else if (D.kind === 'e1') D.L.e1.v = r4(D.e10 + (y - D.y0));

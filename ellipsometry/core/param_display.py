@@ -326,7 +326,21 @@ def _rows(layers: list, vary: list, mode: str) -> list:
             else:
                 j, k = _osc_of(rest)
                 if j is None or j >= len(L['oscs']):
-                    rows.append(_Row(n, i, rest, '', lambda R, rr=rest: R['other'].get(rr), [n], param=n))
+                    mat = layers[i].get('material')
+                    is_ema = isinstance(mat, dict) and str(mat.get('model', '')).lower() == 'ema'
+                    if is_ema and rest == 'fraction':
+                        if mode == 'wvase':
+                            rows.append(_Row(n, i, 'EMA Fraction', '',
+                                             lambda R: float(R['other'].get('fraction', 0.0)), [n], param=n))
+                        else:
+                            rows.append(_Row(n, i, 'EMA 體積分率', '%',
+                                             lambda R: float(R['other'].get('fraction', 0.0)) * 100.0, [n]))
+                    elif is_ema and rest == 'depolarization':
+                        lab = 'Depolarization q' if mode == 'wvase' else '去極化因子 q'
+                        rows.append(_Row(n, i, lab, '',
+                                         lambda R: float(R['other'].get('depolarization', 1.0 / 3.0)), [n], param=n))
+                    else:
+                        rows.append(_Row(n, i, rest, '', lambda R, rr=rest: R['other'].get(rr), [n], param=n))
                     continue
                 o = L['oscs'][j]
                 t = o.get('type', '').lower()
