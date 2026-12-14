@@ -614,12 +614,37 @@ function calculate(layers, wl, aois, opt = {}) {
 // ---------------------------------------------------------------------------
 const isNum = (s) => s.trim() !== '' && isFinite(Number(s));
 function argsort(a) { return a.map((_, i) => i).sort((x, y) => a[x] - a[y]); }
-function parseReflection(text) {
+const X_EV_HEADER_RE = /(?:^|[\s,;(\[_/])ev(?:$|[\s,;)\]_/])|(?:energy|photon|hnu|hv)[_\s]*ev\b/i;
+const X_NM_HEADER_RE = /(?:^|[\s,;(\[_/])nm(?:$|[\s,;)\]_/])|wavelength[_\s]*nm\b/i;
+function normalizeXUnit(u) {
+  const s = String(u || 'auto').trim().toLowerCase();
+  if (!['auto', 'nm', 'ev'].includes(s)) throw new Error('不支援的橫軸單位：' + u);
+  return s;
+}
+function headerXUnit(lines) {
+  const nonComment = [], comments = [];
+  for (const raw of lines.slice(0, 20)) {
+    const s = raw.trim(); if (!s) continue;
+    if (s[0] === '%' || s[0] === '#') { comments.push(s.replace(/^[%#]+\s*/, '')); continue; }
+    const toks = s.split('%')[0].trim().replace(/,/g, ' ').split(/\s+/);
+    if (toks.length >= 2 && isNum(toks[0]) && isNum(toks[1])) break;
+    nonComment.push(s);
+  }
+  for (const group of [nonComment, comments]) {
+    for (const body of group) {
+      if (X_EV_HEADER_RE.test(body) && !X_NM_HEADER_RE.test(body)) return 'ev';
+      if (X_NM_HEADER_RE.test(body)) return 'nm';
+    }
+  }
+  return 'nm';
+}
+function parseReflection(text, xUnit = 'auto') {
+  const xu = normalizeXUnit(xUnit);
   const lines = text.split(/\r?\n/);
   const head = lines.slice(0, 50).join('\n');
-  if (/(VASEmethod|RTmethod)\[/.test(head)) return readWvaseReal(lines);
-  if (/AOI\s*=\s*([\d.]+)/i.test(head)) return readWvaseLong(lines);
-  return readWvaseWide(lines);
+  if (/(VASEmethod|RTmethod)\[/.test(head)) return readWvaseReal(lines, xu);
+  if (/AOI\s*=\s*([\d.]+)/i.test(head)) return readWvaseLong(lines, xu);
+  return readWvaseWide(lines, xu);
 }
 // WVASE .dat 的單位行（io.wvase_unit / io.to_nm）：nm、eV、Å、µm、cm⁻¹
 const UNIT_TO_NM = {nm: (x) => x, a: (x) => x / 10, 'å': (x) => x / 10, angstrom: (x) => x / 10, angstroms: (x) => x / 10, ang: (x) => x / 10,
@@ -642,7 +667,7 @@ function toNm(x, unit) {
   if (unit !== 'nm' && !(x > 0)) throw new Error(`單位是 ${unit} 時，第一欄不能有 0 或負值`);
   return UNIT_TO_NM[unit](x);
 }
-function readWvaseReal(lines) {
+function readWvaseReal(lines, xUnit = 'auto') {
   const rows = [], dpol = [];
   for (let line of lines) {
     line = line.trim(); if (!line) continue;
@@ -657,7 +682,7 @@ function readWvaseReal(lines) {
     rows.push(vals);
   }
   if (!rows.length) throw new Error('找不到任何數據行');
-  const unit = wvaseUnit(lines);
+  const unit = xUnit === 'auto' ? wvaseUnit(lines) : xUnit;
   if (unit !== 'nm') { for (const r of rows) r[0] = toNm(r[0], unit); for (const v of dpol) v[0] = toNm(v[0], unit); }
   const ncol = Math.min(...rows.map((r) => r.length));
   const aois = [...new Set(rows.map((r) => r[1]))].sort((a, b) => a - b);
@@ -681,9 +706,9 @@ function readWvaseReal(lines) {
     let bi = 0; ref.forEach((w, i) => { if (Math.abs(w - v[0]) < Math.abs(ref[bi] - v[0])) bi = i; });
     if (Math.abs(ref[bi] - v[0]) < 1e-6) { dp[bi][j] = v[2]; sdp[bi][j] = v.length > 3 ? v[3] : NaN; }
   }
-  return {wavelength: ref, angles: aois, psi, delta, sigma_psi: sp, sigma_delta: sd, depol: dp, sigma_depol: sdp};
+  return {wavelength: ref, angles: aois, psi, delta, sigma_psi: sp, sigma_delta: sd, depol: dp, sigma_depol: sdp, x_unit: unit, is_wvase: true};
 }
-function readWvaseLong(lines) {
+function readWvaseLong(lines, xUnit = 'auto') {
   const secs = []; let cur = null;
   for (const line of lines) {
     const m = /AOI\s*=\s*([\d.]+)/i.exec(line);
@@ -694,13 +719,17 @@ function readWvaseLong(lines) {
     cur.rows.push(p.map(Number));
   }
   if (!secs.length) throw new Error('找不到任何 "AOI = xxx" 區段');
-  const ref = secs[0].rows.map((r) => r[0]), Nw = ref.length;
+  const resolvedX = xUnit === 'auto' ? headerXUnit(lines) : xUnit;
+  let ref = secs[0].rows.map((r) => r[0]), Nw = ref.length;
   for (const s of secs.slice(1)) if (s.rows.length !== Nw || s.rows.some((r, i) => Math.abs(r[0] - ref[i]) > 1e-6)) throw new Error(`AOI=${s.aoi}° 與第一段的波長不一致`);
-  const col = (k) => ref.map((_, i) => secs.map((s) => s.rows[i][k]));
+  let ord = ref.map((_, i) => i);
+  if (resolvedX !== 'nm') { ref = ref.map((x) => toNm(x, resolvedX)); ord = argsort(ref); ref = ord.map((i) => ref[i]); }
+  const col = (k) => ord.map((i) => secs.map((s) => s.rows[i][k]));
   const sig = secs[0].rows[0].length >= 5;
-  return {wavelength: ref, angles: secs.map((s) => s.aoi), psi: col(1), delta: col(2), sigma_psi: sig ? col(3) : null, sigma_delta: sig ? col(4) : null, depol: null};
+  return {wavelength: ref, angles: secs.map((s) => s.aoi), psi: col(1), delta: col(2), sigma_psi: sig ? col(3) : null, sigma_delta: sig ? col(4) : null, depol: null, x_unit: resolvedX, is_wvase: false};
 }
-function readWvaseWide(lines) {
+function readWvaseWide(lines, xUnit = 'auto') {
+  const resolvedX = xUnit === 'auto' ? headerXUnit(lines) : xUnit;
   const body = lines.map((l) => l.split('%')[0].trim()).filter((l) => l && l[0] !== '#');
   const header = body[0].split(/\s+/);
   if (header.every(isNum)) throw new Error('寬格式必須有 header（例如 Psi_65, Del_65）');
@@ -713,9 +742,11 @@ function readWvaseWide(lines) {
   const angles = Object.keys(cols.psi).map(Number).sort((a, b) => a - b);
   if (!angles.length) throw new Error('寬格式 header 找不到 Psi_xx 欄');
   const rows = body.slice(1).map((l) => l.split(/\s+/).map(Number)).filter((r) => r.length === header.length && r.every(isFinite));
-  const g = (k) => rows.map((r) => angles.map((a) => r[cols[k][a]]));
+  let wl = rows.map((r) => r[0]), ord = wl.map((_, i) => i);
+  if (resolvedX !== 'nm') { wl = wl.map((x) => toNm(x, resolvedX)); ord = argsort(wl); wl = ord.map((i) => wl[i]); }
+  const g = (k) => ord.map((i) => angles.map((a) => rows[i][cols[k][a]]));
   const sig = angles.every((a) => cols.sigma_psi[a] != null && cols.sigma_delta[a] != null);
-  return {wavelength: rows.map((r) => r[0]), angles, psi: g('psi'), delta: g('delta'), sigma_psi: sig ? g('sigma_psi') : null, sigma_delta: sig ? g('sigma_delta') : null, depol: null};
+  return {wavelength: wl, angles, psi: g('psi'), delta: g('delta'), sigma_psi: sig ? g('sigma_psi') : null, sigma_delta: sig ? g('sigma_delta') : null, depol: null, x_unit: resolvedX, is_wvase: false};
 }
 // Ψ、Δ 分開的檔（io.read_psi_delta）：可沒有 header，用檔名含 psi / del 分辨
 const PSI_NAME = /psi|Ψ|ψ/i, DEL_NAME = /(?<!mo)del|Δ|δ/i;
@@ -758,15 +789,17 @@ function numericRows(text) {
   if (n < 2) throw new Error('每行至少要有 2 欄（波長、數值）');
   return {header, rows: rows.map((r) => r.slice(0, n))};
 }
-function splitTable(text, name, angles) {
+function splitTable(text, name, angles, xUnit = 'auto') {
+  const resolvedX = xUnit === 'auto' ? headerXUnit(text.split(/\r?\n/)) : xUnit;
   const {header, rows} = numericRows(text), ncol = rows[0].length;
+  if (resolvedX !== 'nm') for (const r of rows) r[0] = toNm(r[0], resolvedX);
   const byWl = (g) => argsort(g.map((r) => r[0])).map((i) => g[i]);
   if (ncol >= 3) {
     const u = [...new Set(rows.map((r) => r[1]))].sort((a, b) => a - b);
     if (u.length >= 1 && u.length <= 12 && rows.length >= 2 * u.length && u.every((x) => x >= 5 && x < 90)) {
       const out = new Map();
       for (const a of u) { const g = byWl(rows.filter((r) => r[1] === a)); out.set(a, [g.map((r) => r[0]), g.map((r) => r[2]), ncol >= 4 ? g.map((r) => r[3]) : null]); }
-      return out;
+      return {map: out, xUnit: resolvedX};
     }
   }
   const hint = angles && angles.length ? angles : (anglesFromText(header).length ? anglesFromText(header) : anglesFromText(stemOf(name)));
@@ -776,15 +809,18 @@ function splitTable(text, name, angles) {
   if (k === n) hint.forEach((a, j) => out.set(+a, [wl, g.map((r) => r[1 + j]), null]));
   else if (k === 2 * n) hint.forEach((a, j) => out.set(+a, [wl, g.map((r) => r[1 + 2 * j]), g.map((r) => r[2 + 2 * j])]));
   else throw new Error(`${name}：有 ${k} 個數值欄，但角度是 ${hint.join(', ')}（${n} 個），對不起來`);
-  return out;
+  return {map: out, xUnit: resolvedX};
 }
-// files: [{name, text}]；opts: {angles, wvaseDelta(預設 true)}
+// files: [{name, text}]；opts: {angles, wvaseDelta(預設 true), xUnit('auto'|'nm'|'ev')}
 function parsePsiDelta(files, opts = {}) {
-  const P = new Map(), D = new Map();
+  const xu = normalizeXUnit(opts.xUnit || opts.x_unit || 'auto');
+  const P = new Map(), D = new Map(), units = new Set();
   for (const f of files) {
     const kind = f.kind || classifyPsiDelta(f.name, f.text);
     if (!kind) throw new Error(`${f.name}：檔名和 header 都看不出是 Ψ 還是 Δ。${SPLIT_HEADER_HINT}`);
-    for (const [a, v] of splitTable(f.text, f.name, opts.angles)) (kind === 'psi' ? P : D).set(a, v);
+    const res = splitTable(f.text, f.name, opts.angles, xu);
+    units.add(res.xUnit);
+    for (const [a, v] of res.map) (kind === 'psi' ? P : D).set(a, v);
   }
   if (!P.size || !D.size) throw new Error(`需要 Ψ 和 Δ 各至少一個檔（現在 Ψ ${P.size ? '有' : '沒有'}、Δ ${D.size ? '有' : '沒有'}）`);
   const angs = [...P.keys()].filter((a) => D.has(a)).sort((a, b) => a - b);
@@ -801,7 +837,7 @@ function parsePsiDelta(files, opts = {}) {
   const M = (k, f = (x) => x) => wl.map((_, i) => cols.map((c) => f(c[k][i])));
   const sig = cols.every((c) => c[2] && c[3]);
   return {wavelength: wl, angles: angs, psi: M(0), delta: M(1, (x) => wv ? (((180 - x + 180) % 360) + 360) % 360 - 180 : x),
-    sigma_psi: sig ? M(2) : null, sigma_delta: sig ? M(3) : null, depol: null};
+    sigma_psi: sig ? M(2) : null, sigma_delta: sig ? M(3) : null, depol: null, x_unit: units.has('ev') ? 'ev' : 'nm', is_wvase: false};
 }
 const T_PERCENT_HEADER_RE = /(%T\b|T\s*%|T\s*\(\s*%\s*\)|\(\s*%\s*T?\s*\)|\bpercent\b|百分比)/i;
 function headerMentionsPercent(lines) {
@@ -816,8 +852,9 @@ function headerMentionsPercent(lines) {
   }
   return false;
 }
-function parseTransmission(text, unit = 'auto') {
+function parseTransmission(text, unit = 'auto', xUnit = 'auto') {
   if (!['auto', 'fraction', 'percent'].includes(unit)) throw new Error('不支援的穿透率單位：' + unit);
+  const xu = normalizeXUnit(xUnit);
   const lines = text.split(/\r?\n/), rows = [];
   if (/RTmethod\[/.test(lines.slice(0, 5).join('\n'))) {
     for (const line of lines) {
@@ -827,27 +864,35 @@ function parseTransmission(text, unit = 'auto') {
       rows.push(v);
     }
     if (!rows.length) throw new Error('找不到穿透數據');
-    const unitWl = wvaseUnit(lines); if (unitWl !== 'nm') for (const r of rows) r[0] = toNm(r[0], unitWl);
+    const unitWl = xu === 'auto' ? wvaseUnit(lines) : xu;
+    if (unitWl !== 'nm') for (const r of rows) r[0] = toNm(r[0], unitWl);
     const s = argsort(rows.map((r) => r[0])), four = rows[0].length >= 4;
     let wl = s.map((i) => rows[i][0]), T = s.map((i) => rows[i][four ? 2 : 1]);
     let sig = four ? s.map((i) => rows[i][3]) : null;          // 逐點 σ_T（WVASE pT 第 4 欄）
     // WVASE pT/sT/uT 依手冊 Vol4 p.13 一律為 0–1 分數，auto 不自動除以 100
     const resolved = unit === 'auto' ? 'fraction' : unit;
     if (resolved === 'percent') { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
-    return {wavelength: wl, T, sigma_T: sig, unit: resolved, is_wvase: true};
+    return {wavelength: wl, T, sigma_T: sig, unit: resolved, x_unit: unitWl, is_wvase: true};
   }
-  // 簡易格式：% / # 註解，可有 header，兩欄 nm T（或三欄含 σ）
+  // 簡易格式：% / # 註解，可有 header，兩欄 nm T（或三欄含 σ）；標頭明示 eV 時自動換算成 nm（預設 nm）
   for (const line of lines) {
     const s = line.trim(); if (!s || s[0] === '%' || s[0] === '#') continue;
     const p = s.split('%')[0].trim().split(/\s+/).map(Number); if (p.length < 2 || !p.every(isFinite)) continue;
     rows.push(p);
   }
   if (!rows.length) throw new Error('穿透檔需至少 2 欄 (nm, T)');
+  const resolvedX = xu === 'auto' ? headerXUnit(lines) : xu;
+  let wl = rows.map((r) => r[0]);
   let T = rows.map((r) => r[1]);
   let sig = rows.every((r) => r.length >= 3) ? rows.map((r) => r[2]) : null;   // 第 3 欄 σ_T
+  if (resolvedX !== 'nm') {
+    wl = wl.map((x) => toNm(x, resolvedX));
+    const ord = argsort(wl);
+    wl = ord.map((i) => wl[i]); T = ord.map((i) => T[i]); if (sig) sig = ord.map((i) => sig[i]);
+  }
   const resolved = unit === 'auto' ? ((headerMentionsPercent(lines) || Math.max(...T) > 1.5) ? 'percent' : 'fraction') : unit;
   if (resolved === 'percent') { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
-  return {wavelength: rows.map((r) => r[0]), T, sigma_T: sig, unit: resolved, is_wvase: false};
+  return {wavelength: wl, T, sigma_T: sig, unit: resolved, x_unit: resolvedX, is_wvase: false};
 }
 
 // ---------------------------------------------------------------------------

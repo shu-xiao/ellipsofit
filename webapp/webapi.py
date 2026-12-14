@@ -75,32 +75,34 @@ _patch_list_available()
 
 def _data_json(d: EllipsometryData):
     return {'wavelength': d.wavelength, 'angles': d.angles, 'psi': d.psi, 'delta': d.delta,
-            'depol': d.depol}
+            'depol': d.depol, 'x_unit': d.x_unit}
 
 
-def load_reflection(path: str) -> str:
-    d = read_reflection(path)
+def load_reflection(path: str, x_unit: str = 'auto') -> str:
+    d = read_reflection(path, x_unit=x_unit)
     _DATA['R'] = d
     _RAW.pop('R', None)
     return json.dumps(_clean(_data_json(d)))
 
 
 def load_reflection_split(files_json: str, opts_json: str = '{}') -> str:
-    """Ψ、Δ 分開的檔：files = [{path, kind: 'psi'|'delta'}]；opts = {angles, wvase_delta}"""
+    """Ψ、Δ 分開的檔：files = [{path, kind: 'psi'|'delta'}]；opts = {angles, wvase_delta, x_unit}"""
     files, opts = json.loads(files_json), json.loads(opts_json or '{}')
     d = read_psi_delta([f['path'] for f in files if f['kind'] == 'psi'],
                        [f['path'] for f in files if f['kind'] == 'delta'],
-                       angles=opts.get('angles') or None, wvase_delta=opts.get('wvase_delta', True))
+                       angles=opts.get('angles') or None,
+                       wvase_delta=opts.get('wvase_delta', True),
+                       x_unit=opts.get('x_unit', 'auto'))
     _DATA['R'] = d
     _RAW.pop('R', None)
     return json.dumps(_clean(_data_json(d)))
 
 
-def load_transmission(path: str, unit: str = 'auto') -> str:
-    t = read_transmission(path, unit=unit)
+def load_transmission(path: str, unit: str = 'auto', x_unit: str = 'auto') -> str:
+    t = read_transmission(path, unit=unit, x_unit=x_unit)
     _DATA['T'] = t
     _RAW.pop('T', None)
-    return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T, 'unit': t.unit}))
+    return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T, 'unit': t.unit, 'x_unit': t.x_unit}))
 
 
 def clear_transmission() -> str:

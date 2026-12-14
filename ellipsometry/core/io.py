@@ -79,6 +79,7 @@ class EllipsometryData:
     # WVASE %Depolarization 資料型別（單位 %，(Nw, Nangle)），沒有則為 None
     depol: Optional[np.ndarray] = None
     sigma_depol: Optional[np.ndarray] = None
+    x_unit: str = 'nm'              # 原檔橫軸單位（'nm'、'ev'、'um' 等，已換算為 nm）
 
     @property
     def n_wavelength(self) -> int:
@@ -117,6 +118,7 @@ class TransmissionData:
     angle: float = 0.0
     source: str = ''
     unit: str = 'fraction'          # 'fraction' (0–1) 或 'percent' (原檔為 0–100%，已除以 100)
+    x_unit: str = 'nm'              # 原檔橫軸單位（'nm'、'ev'、'um' 等，已換算為 nm）
 
     def crop_wavelength(self, w_min: float, w_max: float) -> 'TransmissionData':
         mask = (self.wavelength >= w_min) & (self.wavelength <= w_max)
@@ -167,7 +169,8 @@ def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> Transmiss
 # 主要 API
 # =============================================================================
 
-def read_reflection(path: str | Path, format: str = 'auto') -> EllipsometryData:
+def read_reflection(path: str | Path, format: str = 'auto',
+                    x_unit: str = 'auto') -> EllipsometryData:
     """讀反射 ellipsometry 資料
 
     Parameters
@@ -175,11 +178,14 @@ def read_reflection(path: str | Path, format: str = 'auto') -> EllipsometryData:
     path : str or Path
     format : 'auto' / 'wvase_long' / 'wvase_wide' / 'generic'
         'auto' 會嘗試自動偵測
+    x_unit : 'auto' / 'nm' / 'eV'
+        橫軸單位。'auto' 時 WVASE 檔依單位行、簡易檔看標頭是否明示 eV，否則預設 nm。
 
     Returns
     -------
     EllipsometryData
     """
+    x_unit = _normalize_x_unit(x_unit)
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f'找不到檔案：{path}')
@@ -188,17 +194,17 @@ def read_reflection(path: str | Path, format: str = 'auto') -> EllipsometryData:
         format = _detect_format(path)
 
     if format == 'wvase_real':
-        return _read_wvase_real(path)
+        return _read_wvase_real(path, x_unit=x_unit)
     if format == 'wvase_long':
-        return _read_wvase_long(path)
+        return _read_wvase_long(path, x_unit=x_unit)
     if format == 'wvase_wide':
-        return _read_wvase_wide(path)
+        return _read_wvase_wide(path, x_unit=x_unit)
     if format == 'generic':
         # 嘗試先當寬格式再退回長格式
         try:
-            return _read_wvase_wide(path)
+            return _read_wvase_wide(path, x_unit=x_unit)
         except Exception:
-            return _read_wvase_long(path)
+            return _read_wvase_long(path, x_unit=x_unit)
     raise ValueError(f'不支援的格式: {format}')
 
 
@@ -229,20 +235,69 @@ def _header_mentions_percent(lines: list[str]) -> bool:
     return False
 
 
-def read_transmission(path: str | Path, unit: str = 'auto') -> TransmissionData:
+_X_EV_HEADER_RE = re.compile(
+    r'(?:^|[\s,;(\[_/])ev(?:$|[\s,;)\]_/])|(?:energy|photon|hnu|hv)[_\s]*ev\b',
+    re.IGNORECASE,
+)
+_X_NM_HEADER_RE = re.compile(
+    r'(?:^|[\s,;(\[_/])nm(?:$|[\s,;)\]_/])|wavelength[_\s]*nm\b',
+    re.IGNORECASE,
+)
+
+
+def _normalize_x_unit(x_unit: str) -> str:
+    u = str(x_unit or 'auto').strip().lower()
+    if u not in ('auto', 'nm', 'ev'):
+        raise ValueError(f'不支援的橫軸單位設定：{x_unit!r}（可用 auto / nm / eV）')
+    return u
+
+
+def _header_x_unit(lines: list[str]) -> str:
+    """從簡易文字檔前 20 行（數據行之前）偵測橫軸單位：明示 eV 回傳 'ev'，否則一律預設 'nm'。"""
+    non_comment = []
+    comments = []
+    for raw in lines[:20]:
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith(('%', '#')):
+            comments.append(re.sub(r'^[%#]+\s*', '', s))
+            continue
+        toks = s.split('%')[0].strip().replace(',', ' ').split()
+        if len(toks) >= 2:
+            try:
+                float(toks[0]); float(toks[1])
+                break
+            except ValueError:
+                pass
+        non_comment.append(s)
+    for group in (non_comment, comments):
+        for body in group:
+            if _X_EV_HEADER_RE.search(body) and not _X_NM_HEADER_RE.search(body):
+                return 'ev'
+            if _X_NM_HEADER_RE.search(body):
+                return 'nm'
+    return 'nm'
+
+
+def read_transmission(path: str | Path, unit: str = 'auto',
+                      x_unit: str = 'auto') -> TransmissionData:
     """讀穿透資料
 
     支援兩種格式：
-        簡易：兩欄 nm,T（或三欄含 σ）
+        簡易：兩欄 nm,T（或三欄含 σ）；標頭明示 eV 時自動換算成 nm（預設 nm）
         WVASE 真實：開頭 't' + RTmethod[...]，欄位
             <pT>  <nm>  <AOI>  <T>  <σ_T>
 
     unit : 'auto' | 'fraction' | 'percent'
         - WVASE 真實 pT 檔依手冊（Vol4 p.13）為 0–1 絕對穿透率，auto 時一律視為 fraction（不除以 100）。
         - 簡易兩欄檔在 auto 時若標頭明示 %（例如 %T、T(%)、(%)）或最大值 > 1.5 則視為 percent（除以 100）。
+    x_unit : 'auto' | 'nm' | 'eV'
+        橫軸單位。'auto' 時 WVASE 檔依單位行、簡易檔看標頭是否明示 eV，否則預設 nm。
     """
     if unit not in ('auto', 'fraction', 'percent'):
         raise ValueError(f'不支援的穿透率單位設定：{unit!r}（可用 auto / fraction / percent）')
+    x_unit = _normalize_x_unit(x_unit)
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f'找不到檔案：{path}')
@@ -253,7 +308,7 @@ def read_transmission(path: str | Path, unit: str = 'auto') -> TransmissionData:
     head = ''.join(head_lines[:5])
 
     if re.search(r'RTmethod\[', head):
-        return _read_transmission_wvase_real(path, unit=unit)
+        return _read_transmission_wvase_real(path, unit=unit, x_unit=x_unit)
 
     # 簡易格式：直接 pandas / numpy
     df = _fast_load(path)
@@ -263,6 +318,15 @@ def read_transmission(path: str | Path, unit: str = 'auto') -> TransmissionData:
     wavelength = df.iloc[:, 0].to_numpy(dtype=float)
     T = df.iloc[:, 1].to_numpy(dtype=float)
     sigma_T = df.iloc[:, 2].to_numpy(dtype=float) if df.shape[1] >= 3 else None
+
+    resolved_x = _header_x_unit(head_lines) if x_unit == 'auto' else x_unit
+    if resolved_x != 'nm':
+        wavelength = to_nm(wavelength, resolved_x)
+        order = np.argsort(wavelength)
+        wavelength = wavelength[order]
+        T = T[order]
+        if sigma_T is not None:
+            sigma_T = sigma_T[order]
 
     if unit == 'auto':
         is_pct = _header_mentions_percent(head_lines) or (T.size > 0 and float(np.nanmax(T)) > 1.5)
@@ -277,11 +341,12 @@ def read_transmission(path: str | Path, unit: str = 'auto') -> TransmissionData:
 
     return TransmissionData(
         wavelength=wavelength, T=T, sigma_T=sigma_T,
-        angle=0.0, source=str(path), unit=resolved,
+        angle=0.0, source=str(path), unit=resolved, x_unit=resolved_x,
     )
 
 
-def _read_transmission_wvase_real(path: Path, unit: str = 'auto') -> TransmissionData:
+def _read_transmission_wvase_real(path: Path, unit: str = 'auto',
+                                  x_unit: str = 'auto') -> TransmissionData:
     """WVASE 真實 T 檔：
         t
         RTmethod[...]
@@ -315,7 +380,8 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto') -> Transmissio
         raise ValueError(f'找不到數據於 {path}')
 
     # 預期欄位：nm AOI T σ_T  → 取 col 0=nm, 2=T, 3=σ_T（AOI=0 忽略）
-    wavelength = to_nm(arr[:, 0], wvase_unit(_header_lines(path)))
+    resolved_x = wvase_unit(_header_lines(path)) if x_unit == 'auto' else x_unit
+    wavelength = to_nm(arr[:, 0], resolved_x)
     if arr.shape[1] >= 4:
         T = arr[:, 2]
         sigma_T = arr[:, 3]
@@ -339,7 +405,7 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto') -> Transmissio
 
     return TransmissionData(
         wavelength=wavelength, T=T, sigma_T=sigma_T,
-        angle=0.0, source=str(path), unit=resolved,
+        angle=0.0, source=str(path), unit=resolved, x_unit=resolved_x,
     )
 
 
@@ -461,7 +527,7 @@ class _NumpyTable:
 # 內部：WVASE 長格式（多 AOI 區段）
 # =============================================================================
 
-def _read_wvase_long(path: Path) -> EllipsometryData:
+def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     """讀 WVASE 長格式：每個 AOI 一個區段，以 '% AOI = xx' 標記"""
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
         lines = f.readlines()
@@ -504,6 +570,7 @@ def _read_wvase_long(path: Path) -> EllipsometryData:
         parsed.append((aoi, rows))
 
     # 取共同波長（以第一段為基準，檢查所有段一致）
+    resolved_x = _header_x_unit(lines[:20]) if x_unit == 'auto' else x_unit
     ref_w = parsed[0][1][:, 0]
     for aoi, rows in parsed[1:]:
         if not np.allclose(rows[:, 0], ref_w, atol=1e-6):
@@ -519,11 +586,21 @@ def _read_wvase_long(path: Path) -> EllipsometryData:
         sigma_psi = np.column_stack([rows[:, 3] for _, rows in parsed])
         sigma_delta = np.column_stack([rows[:, 4] for _, rows in parsed])
 
+    if resolved_x != 'nm':
+        ref_w = to_nm(ref_w, resolved_x)
+        order = np.argsort(ref_w)
+        ref_w = ref_w[order]
+        psi = psi[order]
+        delta = delta[order]
+        if sigma_psi is not None:
+            sigma_psi = sigma_psi[order]
+            sigma_delta = sigma_delta[order]
+
     return EllipsometryData(
         wavelength=ref_w, angles=angles,
         psi=psi, delta=delta,
         sigma_psi=sigma_psi, sigma_delta=sigma_delta,
-        source=str(path),
+        source=str(path), x_unit=resolved_x,
     )
 
 
@@ -600,7 +677,7 @@ def _header_lines(path: Path, max_lines: int = 20) -> list:
 # 內部：WVASE 真實格式（VASEmethod[...] header + AOI 為欄位）
 # =============================================================================
 
-def _read_wvase_real(path: Path) -> EllipsometryData:
+def _read_wvase_real(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     """讀真實 WVASE 匯出格式
 
         r                                          ← 檔頭 'r' (反射) 或 't' (穿透)
@@ -656,7 +733,7 @@ def _read_wvase_real(path: Path) -> EllipsometryData:
     arr = np.array([r[:min(len(x) for x in rows)] for r in rows])
     if arr.shape[1] < 4:
         raise ValueError(f'欄位 < 4（需 nm AOI Psi Delta）: shape={arr.shape}')
-    unit = wvase_unit(_header_lines(path))
+    unit = wvase_unit(_header_lines(path)) if x_unit == 'auto' else x_unit
     if unit != 'nm':
         arr[:, 0] = to_nm(arr[:, 0], unit)
         for v in dpol_rows:
@@ -731,6 +808,7 @@ def _read_wvase_real(path: Path) -> EllipsometryData:
         sigma_psi=sigma_psi, sigma_delta=sigma_delta,
         source=str(path),
         depol=dp, sigma_depol=sdp,
+        x_unit=unit,
     )
 
 
@@ -838,8 +916,11 @@ _COLNAME_PATTERN = re.compile(
 )
 
 
-def _read_wvase_wide(path: Path) -> EllipsometryData:
+def _read_wvase_wide(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     """讀 WVASE 寬格式：欄名類似 Psi_65, Del_65, Psi_70, ..."""
+    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+        head_lines = [next(f, '') for _ in range(20)]
+    resolved_x = _header_x_unit(head_lines) if x_unit == 'auto' else x_unit
     df = _fast_load(path)
     # 若全部欄名都是整數（0, 1, 2...）代表沒有 header
     if not all(isinstance(c, str) for c in df.columns):
@@ -883,11 +964,21 @@ def _read_wvase_wide(path: Path) -> EllipsometryData:
     if set(cols['sigma_delta'].keys()) == set(angles):
         sigma_delta = np.column_stack([df[cols['sigma_delta'][a]].to_numpy() for a in angles])
 
+    if resolved_x != 'nm':
+        wavelength = to_nm(wavelength, resolved_x)
+        order = np.argsort(wavelength)
+        wavelength = wavelength[order]
+        psi = psi[order]
+        delta = delta[order]
+        if sigma_psi is not None:
+            sigma_psi = sigma_psi[order]
+            sigma_delta = sigma_delta[order]
+
     return EllipsometryData(
         wavelength=wavelength, angles=angles,
         psi=psi, delta=delta,
         sigma_psi=sigma_psi, sigma_delta=sigma_delta,
-        source=str(path),
+        source=str(path), x_unit=resolved_x,
     )
 
 
@@ -974,8 +1065,8 @@ def _is_angle_column(col: np.ndarray) -> bool:
     return 1 <= len(u) <= 12 and len(col) >= 2 * len(u) and np.all((u >= 5) & (u < 90))
 
 
-def _split_table(text: str, name: str, angles=None) -> dict:
-    """把一個 Ψ 或 Δ 檔讀成 {角度: (波長, 數值, σ 或 None)}
+def _split_table(text: str, name: str, angles=None, x_unit: str = 'auto') -> tuple:
+    """把一個 Ψ 或 Δ 檔讀成 ({角度: (波長, 數值, σ 或 None)}, resolved_x_unit)
 
     欄位猜法：
       波長, 角度, 值[, σ]     第 2 欄只有少數幾個 5–90 的值、每個重複很多次
@@ -983,7 +1074,11 @@ def _split_table(text: str, name: str, angles=None) -> dict:
       波長, 值1 … 值n        n 個角度
       波長, 值1, σ1 … 值n, σn 欄數 = 2n+1
     """
+    resolved_x = _header_x_unit(text.splitlines()[:20]) if x_unit == 'auto' else x_unit
     header, a = _numeric_rows(text)
+    if resolved_x != 'nm':
+        a = a.copy()
+        a[:, 0] = to_nm(a[:, 0], resolved_x)
     ncol = a.shape[1]
     if ncol >= 3 and _is_angle_column(a[:, 1]):
         out = {}
@@ -991,7 +1086,7 @@ def _split_table(text: str, name: str, angles=None) -> dict:
             g = a[a[:, 1] == ang]
             g = g[np.argsort(g[:, 0])]
             out[float(ang)] = (g[:, 0], g[:, 2], g[:, 3] if ncol >= 4 else None)
-        return out
+        return out, resolved_x
     hint = list(angles) if angles else (angles_from_text(header) or angles_from_text(Path(name).stem))
     k = ncol - 1
     a = a[np.argsort(a[:, 0])]
@@ -1000,24 +1095,31 @@ def _split_table(text: str, name: str, angles=None) -> dict:
         raise ValueError(f'{name}：看不出入射角。請把角度寫在檔名（例如 psi_70.dat）或在網頁填角度')
     n = len(hint)
     if k == n:
-        return {float(hint[j]): (wl, a[:, 1 + j], None) for j in range(n)}
+        return {float(hint[j]): (wl, a[:, 1 + j], None) for j in range(n)}, resolved_x
     if k == 2 * n:
-        return {float(hint[j]): (wl, a[:, 1 + 2 * j], a[:, 2 + 2 * j]) for j in range(n)}
+        return {float(hint[j]): (wl, a[:, 1 + 2 * j], a[:, 2 + 2 * j]) for j in range(n)}, resolved_x
     raise ValueError(f'{name}：有 {k} 個數值欄，但角度是 {hint}（{n} 個），對不起來')
 
 
-def read_psi_delta(psi_files, delta_files, angles=None, wvase_delta: bool = True) -> EllipsometryData:
+def read_psi_delta(psi_files, delta_files, angles=None, wvase_delta: bool = True,
+                   x_unit: str = 'auto') -> EllipsometryData:
     """讀 Ψ、Δ 分開存的檔案並合併
 
     psi_files, delta_files : 路徑，或 (名稱, 文字) tuple 的 list
     angles : 指定入射角（覆蓋 header / 檔名）
     wvase_delta : Δ 是 WVASE 慣例時轉成 tmm 慣例（Δ_tmm = 180° − Δ_WVASE），同 WVASE 原始檔
+    x_unit : 'auto' | 'nm' | 'eV'
     """
+    x_unit = _normalize_x_unit(x_unit)
+    resolved_units = set()
+
     def load(items):
         merged = {}
         for it in items:
             name, text = it if isinstance(it, tuple) else (str(it), Path(it).read_text(encoding='utf-8', errors='ignore'))
-            merged.update(_split_table(text, name, angles))
+            tbl, xu = _split_table(text, name, angles, x_unit=x_unit)
+            resolved_units.add(xu)
+            merged.update(tbl)
         return merged
 
     P, D = load(psi_files), load(delta_files)
@@ -1053,10 +1155,12 @@ def read_psi_delta(psi_files, delta_files, angles=None, wvase_delta: bool = True
         sigma_psi=np.column_stack(cols['sp']) if sig else None,
         sigma_delta=np.column_stack(cols['sd']) if sig else None,
         source=';'.join(str(x[0] if isinstance(x, tuple) else x) for x in list(psi_files) + list(delta_files)),
+        x_unit='ev' if 'ev' in resolved_units else 'nm',
     )
 
 
-def read_reflection_files(files, angles=None, wvase_delta: bool = True) -> EllipsometryData:
+def read_reflection_files(files, angles=None, wvase_delta: bool = True,
+                          x_unit: str = 'auto') -> EllipsometryData:
     """一或多個反射檔：一個就照舊讀；多個就用檔名分 Ψ／Δ 後合併"""
     files = list(files)
     def text_of(f):
@@ -1065,14 +1169,15 @@ def read_reflection_files(files, angles=None, wvase_delta: bool = True) -> Ellip
         except Exception:
             return None
     if len(files) == 1 and classify_psi_delta(str(files[0]), text_of(files[0])) is None:
-        return read_reflection(files[0])
+        return read_reflection(files[0], x_unit=x_unit)
     groups = {'psi': [], 'delta': []}
     for f in files:
         kind = classify_psi_delta(str(f), text_of(f))
         if kind is None:
             raise ValueError(f'{Path(f).name}：檔名和 header 都看不出是 Ψ 還是 Δ。{SPLIT_HEADER_HINT}')
         groups[kind].append(f)
-    return read_psi_delta(groups['psi'], groups['delta'], angles=angles, wvase_delta=wvase_delta)
+    return read_psi_delta(groups['psi'], groups['delta'], angles=angles,
+                          wvase_delta=wvase_delta, x_unit=x_unit)
 
 
 # =============================================================================
