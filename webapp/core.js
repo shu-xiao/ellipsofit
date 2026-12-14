@@ -577,7 +577,7 @@ function calculate(layers, wl, aois, opt = {}) {
     const w = u.map((x) => Math.exp(-0.5 * (2 * x) ** 2)), sw = w.reduce((a, b) => a + b, 0);
     axis = u.map((x, i) => [1 + thkuni / 100 * x, w[i] / sw]);
   }
-  const psi = [], delta = [], depol = [], T = wantT && finite ? new Array(Nw).fill(0) : null;
+  const psi = [], delta = [], depol = [], T = wantT ? new Array(Nw).fill(0) : null;
   for (let i = 0; i < Nw; i++) {
     const nAmb = nk[0][i], nSub = nk[nk.length - 1][i], fn = nk.slice(1, -1).map((a) => a[i]), nExit = C(1, 0);
     const pr = [], dr = [], dp = [];
@@ -597,11 +597,12 @@ function calculate(layers, wl, aois, opt = {}) {
     }
     psi.push(pr); delta.push(dr); depol.push(dp);
     if (T) {
+      const dSubT = finite ? sub.thickness : 1e6;
       for (const [scale, wt] of axis) {
         const fd = layers.slice(1, -1).map((L) => L.thickness * scale);
-        const o = sub.coherent
+        const o = (finite && sub.coherent)
           ? coherentFull([nAmb, ...fn, nSub, nExit], [Infinity, ...fd, sub.thickness, Infinity], 0, wl[i], true)
-          : incoherentSub(nAmb, fn, fd, nSub, sub.thickness, nExit, 0, wl[i], Infinity, 1, true);
+          : incoherentSub(nAmb, fn, fd, nSub, dSubT, nExit, 0, wl[i], Infinity, 1, true);
         T[i] += wt * o.T;
       }
     }
@@ -869,8 +870,8 @@ function parseTransmission(text, unit = 'auto', xUnit = 'auto') {
     const s = argsort(rows.map((r) => r[0])), four = rows[0].length >= 4;
     let wl = s.map((i) => rows[i][0]), T = s.map((i) => rows[i][four ? 2 : 1]);
     let sig = four ? s.map((i) => rows[i][3]) : null;          // 逐點 σ_T（WVASE pT 第 4 欄）
-    // WVASE pT/sT/uT 依手冊 Vol4 p.13 一律為 0–1 分數，auto 不自動除以 100
-    const resolved = unit === 'auto' ? 'fraction' : unit;
+    // WVASE pT/sT/uT 依手冊 Vol4 p.13 通常為 0–1 分數；但物理上分數不可能 > 1.5，超過代表 0–100%
+    const resolved = unit === 'auto' ? (Math.max(...T) > 1.5 ? 'percent' : 'fraction') : unit;
     if (resolved === 'percent') { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
     return {wavelength: wl, T, sigma_T: sig, unit: resolved, x_unit: unitWl, is_wvase: true};
   }

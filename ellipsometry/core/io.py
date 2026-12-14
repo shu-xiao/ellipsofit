@@ -396,8 +396,11 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto',
     if sigma_T is not None:
         sigma_T = sigma_T[s]
 
-    # WVASE pT/sT/uT 預設固定為 0–1 分數；只有明確指定 unit='percent' 才除以 100
-    resolved = 'fraction' if unit == 'auto' else unit
+    # WVASE pT/sT/uT 依手冊 Vol4 p.13 通常為 0–1 分數；但物理上分數不可能 > 1.5，超過代表 0–100%
+    if unit == 'auto':
+        resolved = 'percent' if (T.size > 0 and float(np.nanmax(T)) > 1.5) else 'fraction'
+    else:
+        resolved = unit
     if resolved == 'percent':
         T = T / 100.0
         if sigma_T is not None:
