@@ -371,6 +371,25 @@ const scenarios = {
     // S8.15 Auto 面板看得到擬合範圍
     const rng = await txt(p, '#autoRange');
     check('S8.15', 'Auto 面板顯示擬合範圍（Range Select）', /\d+.{0,3}\d+\s*nm/.test(rng), rng);
+    // S8.21 手動模式「＋ 表面粗糙層」一鍵插入 50% Bruggeman EMA，只勾厚度，且能匯出 e1e2
+    await p.click('[data-mode=man]'); await p.waitForTimeout(300);
+    await p.click('#addRough'); await p.waitForTimeout(400);
+    const roughInfo = await p.evaluate(() => {
+      const m = JSON.parse(localStorage.getItem('ef_model') || 'null');
+      const r = m && m.layers && m.layers[1];
+      const act = document.getElementById('manAct');
+      const sticky = act ? getComputedStyle(act).position : '';
+      return {
+        ok: !!(r && r.kind === 'ema' && r.emaType === 'bruggeman' && r.matA === 'below' && r.matB === 'air'
+          && r.thk && r.thk.fit === true && r.frac && r.frac.v === 0.5 && r.frac.fit === false),
+        sticky,
+      };
+    });
+    check('S8.21', '「＋ 表面粗糙層」插入 50% 耦合 Bruggeman EMA（只勾厚度）且主操作列 sticky',
+      roughInfo.ok && roughInfo.sticky === 'sticky', JSON.stringify(roughInfo));
+    // S8.22 振盪器選單包含 drude_rt (ρ, τ)
+    const hasDrudeRt = await p.evaluate(() => [...document.querySelectorAll('select[data-f=otype] option')].some(o => o.value === 'drude_rt'));
+    check('S8.22', 'GenOsc 振盪器選單支援 drude_rt (ρ, τ)', hasDrudeRt);
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },

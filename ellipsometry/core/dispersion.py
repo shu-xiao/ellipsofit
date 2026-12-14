@@ -382,6 +382,8 @@ def drude_rho_tau_to_omegap_gamma(rho_ohm_cm: float, tau_fs: float) -> tuple:
 
 def _drude_eps_rho_tau(E_eV: np.ndarray, rho_ohm_cm: float, tau_fs: float) -> np.ndarray:
     """Drude (ρ, τ) 形式直接算 ε（內部轉成 ωp/Γ 再算）"""
+    if rho_ohm_cm <= 0 or tau_fs <= 0:
+        return np.zeros_like(np.asarray(E_eV, dtype=float), dtype=complex)
     omega_p, gamma = drude_rho_tau_to_omegap_gamma(rho_ohm_cm, tau_fs)
     return _drude_eps(E_eV, omega_p, gamma)
 
@@ -858,16 +860,162 @@ def _osc_unpack(osc):
 
 
 # =============================================================================
+# 11. EMA — 有效介質近似（Bruggeman / Maxwell-Garnett / Linear，WVASE Vol.2 §7.8）
+# =============================================================================
+
+_EMA_ALIASES = {
+    'bruggeman': 'bruggeman', 'bema': 'bruggeman',
+    'maxwell_garnett': 'maxwell_garnett', 'maxwell-garnett': 'maxwell_garnett', 'mg': 'maxwell_garnett',
+    'linear': 'linear',
+}
+
+
+def ema_epsilon(eps_a: np.ndarray, eps_b: np.ndarray,
+                fraction: float = 0.5,
+                ema_type: str = 'bruggeman',
+                depolarization: float = 1.0 / 3.0) -> np.ndarray:
+    """兩成分有效介質近似（對齊 WVASE Vol.1 Eq. 2.68–2.70 / Vol.2 §7.8）
+
+    Parameters
+    ----------
+    eps_a : complex array
+        材料 A（宿主 / Material #1）的複數介電函數，體積分率 f_a = 1 − f。
+    eps_b : complex array
+        材料 B（夾雜 / 空隙 / Material #2）的複數介電函數，體積分率 f_b = fraction。
+    fraction : float
+        材料 B 的體積分率（0–1；預設 0.5 = 50% 粗糙層空隙）。
+    ema_type : str
+        'bruggeman'（對稱自洽，預設）、'maxwell_garnett'（A 為宿主）、'linear'（線性 ε）。
+    depolarization : float
+        去極化因子 q ∈ [0, 1]，預設 1/3（球形夾雜；q=0 平行極限、q=1 串聯極限）。
+    """
+    ea = np.asarray(eps_a, dtype=complex)
+    eb = np.asarray(eps_b, dtype=complex)
+    kind = _EMA_ALIASES.get(str(ema_type or 'bruggeman').strip().lower())
+    if kind is None:
+        raise ValueError(f'未知 EMA 類型: {ema_type}')
+    f = float(fraction)
+    q = float(depolarization)
+
+    if f == 0.0:
+        return ea.copy()
+    if f == 1.0:
+        return eb.copy()
+
+    if kind == 'linear':
+        return (1.0 - f) * ea + f * eb
+
+    if kind == 'maxwell_garnett':
+        # (ε - εa) / [εa + q(ε - εa)] = f · (εb - εa) / [εa + q(εb - εa)]
+        if q <= 0.0:
+            return (1.0 - f) * ea + f * eb
+        diff = eb - ea
+        num = ea * (ea + (q + f * (1.0 - q)) * diff)
+        den = ea + q * (1.0 - f) * diff
+        return num / den
+
+    # Bruggeman：(1-f)(εa-ε)/[ε+q(εa-ε)] + f(εb-ε)/[ε+q(εb-ε)] = 0
+    # 整理為二次式：(1-q)ε² - Bε - q εa εb = 0，B = (1-f-q)εa + (f-q)εb
+    if q <= 0.0:
+        return (1.0 - f) * ea + f * eb
+    if q >= 1.0:
+        return (ea * eb) / (f * ea + (1.0 - f) * eb)
+
+    B = (1.0 - f - q) * ea + (f - q) * eb
+    disc = B * B + 4.0 * q * (1.0 - q) * ea * eb
+    s = np.sqrt(disc)
+    inv2 = 0.5 / (1.0 - q)
+    r1 = (B + s) * inv2
+    r2 = (B - s) * inv2
+
+    # 物理分枝：對被動介質（Im εa, Im εb ≥ 0），Bruggeman 為 Herglotz 函數，
+    # 物理根滿足 Im(ε) ≥ 0，非物理根滿足 Im(ε) ≤ 0；
+    # 若兩成分皆為純實數（Im(r1) ≈ Im(r2) ≈ 0），對 ε 加極小 +iδ 判定物理分枝，
+    # 再回傳未擾動的精確實數根，避免多出殘餘虛部。
+    scale = np.maximum(np.abs(ea) + np.abs(eb), 1.0)
+    use_r1 = r1.imag >= r2.imag
+    real_tie = np.abs(r1.imag - r2.imag) <= 1e-13 * scale
+    if np.any(real_tie):
+        delta = 1e-9 * scale[real_tie]
+        eap = ea[real_tie] + 1j * delta
+        ebp = eb[real_tie] + 1j * delta
+        Bp = (1.0 - f - q) * eap + (f - q) * ebp
+        sp = np.sqrt(Bp * Bp + 4.0 * q * (1.0 - q) * eap * ebp)
+        rp1 = (Bp + sp) * inv2
+        rp2 = (Bp - sp) * inv2
+        rp = np.where(rp1.imag >= rp2.imag, rp1, rp2)
+        use_r1[real_tie] = np.abs(r1[real_tie] - rp) <= np.abs(r2[real_tie] - rp)
+    return np.where(use_r1, r1, r2)
+
+
+@dataclass
+class EMA(DispersionModel):
+    """兩成分有效介質近似（Bruggeman / Maxwell-Garnett / Linear）
+
+    可作為表面粗糙層（50% 下方薄膜 + 50% 空氣 void，對應 WVASE srough.mat）
+    或兩材料混合／界面互混層。當耦合至下方薄膜層時，material_a 直接指向該層
+    的 DispersionModel，底層參數變動時即時連動。
+    """
+    material_a: DispersionModel = field(default_factory=lambda: Constant(1.0, 0.0))
+    material_b: DispersionModel = field(default_factory=lambda: Constant(1.0, 0.0))
+    fraction: float = 0.5
+    ema_type: str = 'bruggeman'
+    depolarization: float = 1.0 / 3.0
+
+    def epsilon(self, wavelength_nm: np.ndarray) -> np.ndarray:
+        ea = self.material_a.n_complex(wavelength_nm) ** 2
+        eb = self.material_b.n_complex(wavelength_nm) ** 2
+        return ema_epsilon(ea, eb, self.fraction, self.ema_type, self.depolarization)
+
+
+def ema_ref_target(ref, layer_index: int, n_layers: int) -> Optional[int]:
+    """若 EMA 成分規格為耦合參照（'below' / 'above' / {'ref': ...}），回傳目標層索引，否則回傳 None"""
+    token = None
+    if isinstance(ref, str):
+        low = ref.strip().lower()
+        if low in ('below', 'above'):
+            token = low
+    elif isinstance(ref, dict) and 'ref' in ref:
+        token = str(ref['ref']).strip().lower()
+    if token is None:
+        return None
+    target = layer_index + 1 if token == 'below' else layer_index - 1
+    if not (0 <= target < n_layers):
+        raise ValueError(f'層 L{layer_index} 的 EMA 耦合參照 "{token}" 超出膜層範圍（共 {n_layers} 層）')
+    return target
+
+
+def resolve_material_spec(layers: list, index: int, _seen: Optional[set] = None):
+    """把第 index 層的材料規格展開成獨立可用的 spec（把 EMA 的 'below'/'above' 解析為具體材料）"""
+    seen = set() if _seen is None else set(_seen)
+    if index in seen:
+        raise ValueError(f'EMA 耦合層形成循環參照（L{index}）')
+    seen.add(index)
+    spec = layers[index]['material']
+    if not isinstance(spec, dict) or str(spec.get('model', '')).lower() != 'ema':
+        return spec
+    out = dict(spec)
+    for key in ('material_a', 'material_b'):
+        val = out.get(key, 'air')
+        target = ema_ref_target(val, index, len(layers))
+        if target is not None:
+            out[key] = resolve_material_spec(layers, target, seen)
+    return out
+
+
+# =============================================================================
 # 工廠函式：從 config dict 建模型
 # =============================================================================
 
-def create_dispersion(spec) -> DispersionModel:
+def create_dispersion(spec, *, layer_resolver=None) -> DispersionModel:
     """從 config 的 material 欄位建模型
 
     支援兩種寫法：
       1) 字串：'Si' / 'Au_JC' / ...  → 從 materials/ 載入 Pointwise
       2) dict：{'model': 'cauchy', 'params': {...}}
     """
+    if isinstance(spec, DispersionModel):
+        return spec
     if isinstance(spec, str):
         return MaterialLibrary.get(spec)
 
@@ -973,6 +1121,27 @@ def create_dispersion(spec) -> DispersionModel:
             Egap=layer.get('egap', 0.0),
             uv_pole=uv, ir_pole=ir,
             oscillators=oscs,
+        )
+    if model == 'ema':
+        def _resolve_sub(sub):
+            if isinstance(sub, str) and sub.strip().lower() in ('below', 'above'):
+                if layer_resolver is None:
+                    raise ValueError(f'EMA 耦合參照 "{sub}" 需要透過膜層堆疊解析')
+                return layer_resolver(sub.strip().lower())
+            if isinstance(sub, dict) and 'ref' in sub:
+                if layer_resolver is None:
+                    raise ValueError(f'EMA 耦合參照 "{sub["ref"]}" 需要透過膜層堆疊解析')
+                return layer_resolver(str(sub['ref']).strip().lower())
+            return create_dispersion(sub, layer_resolver=layer_resolver)
+
+        mat_a = _resolve_sub(spec.get('material_a', 'air'))
+        mat_b = _resolve_sub(spec.get('material_b', 'air'))
+        return EMA(
+            material_a=mat_a,
+            material_b=mat_b,
+            fraction=float(p.get('fraction', spec.get('fraction', 0.5))),
+            ema_type=str(spec.get('ema_type', p.get('ema_type', 'bruggeman'))),
+            depolarization=float(p.get('depolarization', spec.get('depolarization', 1.0 / 3.0))),
         )
     raise ValueError(f'未知色散模型: {model}')
 
