@@ -348,6 +348,31 @@ def quick(cfg_json: str, opts_json: str, progress=None) -> str:
     return json.dumps(_clean(out))
 
 
+def quick_extra(cfg_json: str, opts_json: str, progress=None) -> str:
+    """Quick auto fit 第二階段（背景條件變體）：表面粗糙層、補 1 個振盪器、背面反射／角度偏移診斷"""
+    from ellipsometry.core.autofit import quick_extra_variants
+    cfg = json.loads(cfg_json)
+    opts = json.loads(opts_json)
+    d, T = _prepare(cfg)
+    t0 = time.time()
+
+    def say(msg):
+        if progress is not None:
+            progress(json.dumps({'msg': msg, 'elapsed': time.time() - t0}))
+
+    def opt_num(k):
+        v = opts.get(k)
+        return float(v) if v not in (None, '') else None
+
+    out = quick_extra_variants(cfg['model'], d, T, opts.get('base'),
+                               film_index=int(opts.get('film', 1)),
+                               material=opts.get('material', 'metal'),
+                               thickness_guess=opt_num('thickness'),
+                               substrate_opaque=opts.get('substrate_opaque'),
+                               progress=say)
+    return json.dumps(_clean(out))
+
+
 # ---------------------------------------------------------------------------
 # 多樣品擬合
 # ---------------------------------------------------------------------------

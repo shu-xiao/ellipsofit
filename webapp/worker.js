@@ -146,6 +146,9 @@ self.onmessage = async (ev) => {
     } else if (cmd === 'quick') {
       const progress = (s) => post({type: 'progress', id, data: JSON.parse(s)});
       out = api.quick(args.cfg, args.opts, progress);
+    } else if (cmd === 'quick_extra') {
+      const progress = (s) => post({type: 'progress', id, data: JSON.parse(s)});
+      out = api.quick_extra(args.cfg, args.opts, progress);
     } else if (cmd === 'advanced') {
       const progress = (s) => post({type: 'progress', id, data: JSON.parse(s)});
       out = api.advanced(args.kind, args.cfg, args.opts, progress);
