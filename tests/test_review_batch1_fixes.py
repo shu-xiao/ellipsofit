@@ -81,9 +81,22 @@ def test_fast_load_hash_comments_and_csv(tmp_path):
     )
     df = _fast_load(p)
     assert len(df) == 2
+    assert df.shape == (2, 3)
     assert np.allclose(df.iloc[:, 0].to_numpy(), [400.0, 500.0])
     assert np.allclose(df.iloc[:, 1].to_numpy(), [30.1, 31.2])
     assert np.allclose(df.iloc[:, 2].to_numpy(), [120.2, 118.4])
+
+    # 同步驗證無 pandas（Pyodide）路徑 _NumpyTable
+    import ellipsometry.core.io as io_mod
+    orig_pd = io_mod.pd
+    try:
+        io_mod.pd = None
+        df_np = _fast_load(p)
+        assert len(df_np) == 2
+        assert df_np.shape == (2, 3)
+        assert np.allclose(df_np.iloc[:, 0].to_numpy(), [400.0, 500.0])
+    finally:
+        io_mod.pd = orig_pd
 
 
 def test_read_psi_delta_unwrap_and_independent_sigma():

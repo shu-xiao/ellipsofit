@@ -507,6 +507,9 @@ class _NumpyTable:
         self.shape = data.shape
         self.iloc = _NumpyTable._ILoc(self)
 
+    def __len__(self):
+        return len(self._data)
+
     def __getitem__(self, col):
         return _NumpyTable._Col(self._data[:, self.columns.index(col)])
 
