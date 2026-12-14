@@ -144,7 +144,7 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
  <section class="panel">
   <h2>1 · 資料</h2>
   <div class="srcbox"><h3>A · 上傳數據檔（.dat）</h3>
-  <div class="file"><label for="fR">反射 Ψ/Δ（橢偏儀匯出的 .dat，或 Ψ、Δ 分開的檔，可一次選多個）</label><input type="file" id="fR" accept=".dat,.txt,.csv" multiple></div>
+  <div class="file"><label for="fR">反射 Ψ/Δ（或一次選取 R 與 T，自動辨別）</label><input type="file" id="fR" accept=".dat,.txt,.csv" multiple></div>
   <div id="rXUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="rXUnitInfo" style="margin:0"></span><select id="rXUnit" aria-label="反射橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
   <div id="splitBox" hidden style="margin-top:6px">
    <p class="note" id="splitInfo" style="margin:0 0 4px"></p>
@@ -735,13 +735,35 @@ let splitBuf = {psi: [], delta: []};
 $('fR').onchange = async (e) => {
  const fs = [...e.target.files]; if (!fs.length) return;
  const files = await Promise.all(fs.map(readFile));
- // 先看檔名，檔名沒有 psi／del 就看 header 標示（不猜）
- const kinds = files.map((f) => EFCore.classifyPsiDelta(f.name, new TextDecoder().decode(f.bytes.slice(0, 4096))));
- files.forEach((f, i) => { f.kind = kinds[i]; });
- if (files.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; return setReflection(files[0]); }
- const bad = files.filter((f, i) => !kinds[i]);
+ const decHead = (f) => new TextDecoder().decode(f.bytes.slice(0, 4096));
+ const classified = files.map((f) => ({f, role: EFCore.classifyDataFile(f.name, decHead(f))}));
+ const tFiles = classified.filter((x) => x.role === 'T').map((x) => x.f);
+ const rItems = classified.filter((x) => x.role !== 'T');
+ // 先自動載入辨識到的穿透 T 檔
+ let loadedTName = '';
+ if (tFiles.length) {
+  const tf = tFiles[tFiles.length - 1];
+  try { await setTransmission(tf, 'auto', 'auto'); loadedTName = tf.name; setStatus('已自動辨識並載入穿透 T'); }
+  catch(err) { setStatus('T 讀檔失敗：' + (err.error || err)); }
+ }
+ // 若只上傳了 T 檔而沒有 R 檔，明確提示缺少反射 Ψ/Δ
+ if (!rItems.length) {
+  e.target.value = '';
+  if (!uploaded.R) {
+   $('dataInfo').innerHTML = `<span class="warn" style="display:block">已自動辨識並載入穿透 T（<b>${esc(loadedTName || tFiles[0].name)}</b>），目前還缺<b>反射 Ψ/Δ</b> 檔，請再上傳反射資料才能擬合。</span>`;
+  } else if (jsData.R) {
+   livePreview();
+  }
+  setButtons();
+  return;
+ }
+ const rFiles = rItems.map((x) => x.f);
+ const kinds = rItems.map((x) => (x.role === 'psi' || x.role === 'delta') ? x.role : null);
+ rFiles.forEach((f, i) => { f.kind = kinds[i]; });
+ if (rFiles.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; e.target.value = ''; return setReflection(rFiles[0]); }
+ const bad = rFiles.filter((f, i) => !kinds[i]);
  if (bad.length) { $('dataInfo').innerHTML = `<span class="err">${esc(bad.map((f) => f.name).join('、'))}：檔名和 header 都看不出是 Ψ 還是 Δ。${esc(EFCore.SPLIT_HEADER_HINT)}。Ψ、Δ 合在一個檔的話一次只選那一個檔。</span>`; return; }
- for (const k of ['psi', 'delta']) { const sel = files.filter((f, i) => kinds[i] === k); if (sel.length) splitBuf[k] = sel; }
+ for (const k of ['psi', 'delta']) { const sel = rFiles.filter((f, i) => kinds[i] === k); if (sel.length) splitBuf[k] = sel; }
  e.target.value = '';
  setReflectionSplit();
 };
@@ -803,8 +825,20 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
 }
 $('fT').onchange = async (e) => {
  const file = e.target.files[0]; if (!file) return;
- try { await setTransmission(await readFile(file), 'auto', 'auto'); setStatus('T 已載入'); if (jsData.R) livePreview(); }
- catch(err) { setStatus('T 讀檔失敗：' + (err.error||err)); }
+ const f = await readFile(file);
+ const role = EFCore.classifyDataFile(f.name, new TextDecoder().decode(f.bytes.slice(0, 4096)));
+ if (role === 'R') {
+  try { await setReflection(f); setStatus('偵測為反射 Ψ/Δ 檔，已自動載入為反射資料'); }
+  catch(err) { setStatus('讀檔失敗：' + (err.error || err)); }
+  return;
+ }
+ try {
+  await setTransmission(f, 'auto', 'auto');
+  setStatus('T 已載入');
+  if (!uploaded.R) $('dataInfo').innerHTML = `<span class="warn" style="display:block">已載入穿透 T（<b>${esc(f.name)}</b>），目前還缺<b>反射 Ψ/Δ</b> 檔，請再上傳反射資料才能擬合。</span>`;
+  else if (jsData.R) livePreview();
+  setButtons();
+ } catch(err) { setStatus('T 讀檔失敗：' + (err.error||err)); }
 };
 $('tXUnit').onchange = async () => {
  if (!uploaded.T) return;
@@ -2460,13 +2494,23 @@ async function applyCandidate(ci, opt = {}) {
 async function runQuickAltFits(myGen) {
  const box = $('bgAltNote');
  if (myGen !== autoGen || !box || autoCands.length < 2) return;
- // 挑除第 1 名外 MSE 最小的 2 個候選（共精修前 3 名）
- const picks = autoCands.map((c, idx) => ({c, idx})).slice(1)
-  .filter(({c}) => c && c.mse != null && isFinite(+c.mse))
+ const first = autoCands[0];
+ const curMse = (lastRes && lastRes.kind === 'fit' && lastRes.mse != null) ? lastRes.mse : (first && first.mse);
+ // 只針對原生 Quick 候選（非背景新增變體）挑除第 1 名外 MSE 最小的 2 個相近解
+ const runners = autoCands.map((c, idx) => ({c, idx})).slice(1)
+  .filter(({c}) => c && !c.extra && c.mse != null && isFinite(+c.mse))
   .sort((a, b) => a.c.mse - b.c.mse).slice(0, 2);
- if (!picks.length) return;
+ if (!runners.length) return;
+ // 若第 1 名已是綠燈且 MSE 明顯領先（其他候選 > 2× 且 > curMse + 2），略過不浪費時間
+ const isClearGreen = first && first.light === 'green' && curMse != null && curMse <= 2.0;
+ const picks = isClearGreen
+  ? runners.filter(({c}) => c.mse <= Math.max(curMse * 2.0, curMse + 2.0))
+  : runners;
+ if (!picks.length) {
+  box.textContent = `第 1 名已綠燈且明顯領先（MSE ${fmt(curMse)}），略過背景重跑其他候選。`;
+  return;
+ }
  const base = autoBaseModel ? clone(autoBaseModel) : clone(model);
- const curMse = (lastRes && lastRes.kind === 'fit' && lastRes.mse != null) ? lastRes.mse : (autoCands[0] && autoCands[0].mse);
  const curThk = primaryFilmKpis().thk;
  const findings = [];
  busy = true; setButtons();
@@ -2770,8 +2814,9 @@ async function autoQ() {
  finally { if (myGen === autoGen) { busy = false; setButtons(); } }
  if (best && myGen === autoGen) {
   await applyCandidate(0, {auto: true, gen: myGen});
-  await runQuickAltFits(myGen);
+  // 先跑背景進階新結構（粗糙層 EMA／補振盪器／診斷），再補精修前 3 名相近解
   await runQuickExtra(job, opts, best, myGen);
+  await runQuickAltFits(myGen);
  }
 }
 $('btnAuto').onclick = async () => {
