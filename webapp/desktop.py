@@ -105,6 +105,7 @@ class Backend:
         self.proc.start()
         child.close()
         self.lock = threading.Lock()
+        self.closed = False
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
@@ -114,18 +115,26 @@ class Backend:
         except (EOFError, OSError):
             self.events.put(None)
 
-    def send(self, msg):
+    def send(self, msg) -> bool:
         with self.lock:
-            self.conn.send(msg)
+            if self.closed or not self.proc.is_alive():
+                return False
+            try:
+                self.conn.send(msg)
+                return True
+            except (BrokenPipeError, EOFError, OSError, ValueError):
+                return False
 
     def stop(self):
-        if self.proc.is_alive():
-            self.proc.terminate()
-            self.proc.join(3)
-        try:
-            self.conn.close()
-        except OSError:
-            pass
+        with self.lock:
+            self.closed = True
+            if self.proc.is_alive():
+                self.proc.terminate()
+                self.proc.join(3)
+            try:
+                self.conn.close()
+            except OSError:
+                pass
         self.events.put(None)
 
 
@@ -141,25 +150,45 @@ const efPost = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Typ
 function efB64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 window.EFLocalWorker = class {
   constructor() {
-    this.onmessage = null; this.alive = true; this.queue = [];
-    this.ready = efPost('/api/start', {}).then(r => r.json()).then(({gen}) => {
+    this.onmessage = null; this.onerror = null; this.alive = true;
+    this.ready = efPost('/api/start', {}).then(r => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(({gen}) => {
       this.gen = gen;
+      if (!this.alive) { efPost('/api/stop', {gen}).catch(() => {}); return; }
       this.es = new EventSource(`/api/events?gen=${gen}&token=${EF_TOKEN}`);
       this.es.onmessage = (ev) => { if (this.alive && this.onmessage) this.onmessage({data: JSON.parse(ev.data)}); };
+      this.es.onerror = () => { if (this.alive && this.onerror) this.onerror({message: '與本機計算程序連線中斷'}); };
       this.es.addEventListener('end', () => this.es.close());
+    }).catch((e) => {
+      if (this.alive && this.onerror) this.onerror({message: String(e && e.message || e)});
     });
+    this._tx = this.ready;
   }
   postMessage(m) {
+    if (!this.alive) return;
     if (m.cmd === 'upload') m = {id: m.id, cmd: 'upload', args: {name: m.args.name, b64: efB64(m.args.bytes)}};
-    this.ready.then(() => efPost('/api/msg', {gen: this.gen, msg: m}));
+    this._tx = this._tx.then(() => {
+      if (!this.alive || this.gen == null) return;
+      return efPost('/api/msg', {gen: this.gen, msg: m});
+    }).catch(() => {});
   }
-  terminate() { this.alive = false; if (this.es) this.es.close(); this.ready.then(() => efPost('/api/stop', {gen: this.gen})); }
+  terminate() {
+    this.alive = false;
+    if (this.es) this.es.close();
+    this.ready.then(() => { if (this.gen != null) return efPost('/api/stop', {gen: this.gen}); }).catch(() => {});
+  }
 };
 window.EF_STORE = (() => {
   const x = new XMLHttpRequest(); x.open('GET', '/api/db?token=' + EF_TOKEN, false); x.send();
-  const r = JSON.parse(x.responseText); let cache = r.db;
+  const r = JSON.parse(x.responseText); let cache = r.db; let writeQ = Promise.resolve();
   return {path: r.path, read: () => JSON.parse(JSON.stringify(cache)),
-          write: (o) => { cache = JSON.parse(JSON.stringify(o)); efPost('/api/db', o); }};
+          write: (o) => {
+            const snap = JSON.parse(JSON.stringify(o));
+            cache = snap;
+            writeQ = writeQ.then(() => efPost('/api/db', snap)).catch(() => {});
+          }};
 })();
 </script>
 """
@@ -187,6 +216,7 @@ class App:
         self.backends: dict[int, Backend] = {}
         self.gen = 0
         self.lock = threading.Lock()
+        self._db_lock = threading.Lock()
         self._jsmat, self._jsmat_lock = None, threading.Lock()
         data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -208,21 +238,40 @@ class App:
             self.backends[self.gen] = Backend(self.gen)
             return self.gen
 
+    def get_backend(self, gen):
+        with self.lock:
+            return self.backends.get(gen)
+
+    def pop_backend(self, gen):
+        with self.lock:
+            return self.backends.pop(gen, None)
+
     def read_db(self):
-        try:
-            o = json.loads(self.db_path.read_text(encoding='utf-8'))
-            if isinstance(o, dict) and isinstance(o.get('fits'), dict) and isinstance(o.get('presets'), dict):
-                return o
-        except (OSError, ValueError):
-            pass
-        return {'fits': {}, 'presets': {}}
+        with self._db_lock:
+            try:
+                o = json.loads(self.db_path.read_text(encoding='utf-8'))
+                if isinstance(o, dict) and isinstance(o.get('fits'), dict) and isinstance(o.get('presets'), dict):
+                    return o
+            except (OSError, ValueError):
+                pass
+            return {'fits': {}, 'presets': {}}
 
     def write_db(self, o):
         if not (isinstance(o, dict) and isinstance(o.get('fits'), dict) and isinstance(o.get('presets'), dict)):
             raise ValueError('格式不對')
-        tmp = self.db_path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(o, ensure_ascii=False, indent=1), encoding='utf-8')
-        os.replace(tmp, self.db_path)
+        with self._db_lock:
+            fd, tmp_name = tempfile.mkstemp(dir=str(self.db_path.parent), prefix='records_', suffix='.tmp')
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    f.write(json.dumps(o, ensure_ascii=False, indent=1))
+                os.replace(tmp, self.db_path)
+            except BaseException:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
 
 
 def make_handler(app: App, port: int):
@@ -285,7 +334,11 @@ def make_handler(app: App, port: int):
             if path == '/api/db':
                 return self._json({'db': app.read_db(), 'path': str(app.db_path)})
             if path == '/api/events':
-                b = app.backends.get(int(q.get('gen', -1)))
+                try:
+                    gen = int(q.get('gen', -1))
+                except ValueError:
+                    return self.send_error(400)
+                b = app.get_backend(gen)
                 if not b:
                     return self.send_error(404)
                 self.send_response(200)
@@ -324,13 +377,12 @@ def make_handler(app: App, port: int):
             if path == '/api/start':
                 return self._json({'gen': app.start()})
             if path == '/api/msg':
-                b = app.backends.get(body.get('gen'))
-                if not b or not b.proc.is_alive():
+                b = app.get_backend(body.get('gen'))
+                if not b or not b.send(body['msg']):
                     return self._json({'error': '計算程序已停止'}, 409)
-                b.send(body['msg'])
                 return self._json({'ok': True})
             if path == '/api/stop':
-                b = app.backends.pop(body.get('gen'), None)
+                b = app.pop_backend(body.get('gen'))
                 if b:
                     b.stop()
                 return self._json({'ok': True})

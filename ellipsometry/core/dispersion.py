@@ -672,10 +672,29 @@ class GenOscOscillator:
         if base == 0:
             a_peak = amp
         elif base == 1:
-            a_peak = amp / br
+            a_peak = amp / br if br != 0 else 0.0
         else:
-            a_peak = amp * en / br
+            a_peak = amp * en / br if br != 0 else 0.0
         return a_peak, en, br
+
+    def lorentz_num_params(self) -> tuple:
+        """Lorentz / Harmonic 分子與 (en, br)（eV），直接依 style 計算，避免 en=0 或 br=0 除零"""
+        style = 2 if self.style is None else int(self.style)
+        if style not in (0, 1, 2, 5, 6, 7):
+            raise ValueError(f'不支援的振幅 style: {style}')
+        cm = style >= 5
+        base = style - 5 if cm else style
+        k = _CM1_TO_EV if cm else 1.0
+        en = self.en * k
+        br = self.br * k
+        amp = self.amp * (k if style == 6 else 1.0)
+        if base == 0:
+            num = amp * br * en
+        elif base == 1:
+            num = amp * en
+        else:
+            num = amp * en * en
+        return num, en, br
 
     def drude_params(self) -> tuple:
         """Drude 的 (ωp² [eV²], Γ [eV])，依 WVASE Drude style（手冊 Vol.2 8-20）：
@@ -799,21 +818,21 @@ def _style_factor(style, amp, en, br, cm_scale_amp=True):
     if base == 0:
         return a, en_e, br_e, k
     if base == 1:
-        return a / br_e, en_e, br_e, k
-    return a * en_e / br_e, en_e, br_e, k
+        return (a / br_e if br_e != 0 else 0.0), en_e, br_e, k
+    return (a * en_e / br_e if br_e != 0 else 0.0), en_e, br_e, k
 
 
 def _genosc_term(osc, E, egap_default):
     """單一 GenOsc 振盪器的複數 ε 貢獻"""
     t = osc.type.lower()
     if t == 'lorentz':
-        # WVASE Lor.0 形式：A_peak·Br·En/(En²−E²−iBr·E)（style 換算見 peak_params）
-        a_pk, en, br = osc.peak_params()
-        return _lorentz_eps(E, a_pk * br / en, en, br)
+        # WVASE Lor.n 形式：num/(En²−E²−iBr·E)（直接算分子，避免 en=0 或 br=0 除零）
+        num, en, br = osc.lorentz_num_params()
+        return num / (en ** 2 - E ** 2 - 1j * br * E)
     if t == 'harmonic':
         # WVASE Har.n：num/(En² − E² + Br²/4 − iBr·E)，num 與 Lorentz 同 style 規則
-        a_pk, en, br = osc.peak_params()
-        return _osc.harmonic_eps(E, a_pk * br * en, en, br)
+        num, en, br = osc.lorentz_num_params()
+        return _osc.harmonic_eps(E, num, en, br)
     if t == 'gaussian':
         a_pk, en, br = osc.peak_params()
         return _osc.gaussian_eps(E, a_pk, en, br)
@@ -932,8 +951,16 @@ def ema_epsilon(eps_a: np.ndarray, eps_b: np.ndarray,
     # 物理根滿足 Im(ε) ≥ 0，非物理根滿足 Im(ε) ≤ 0；
     # 若兩成分皆為純實數（Im(r1) ≈ Im(r2) ≈ 0），對 ε 加極小 +iδ 判定物理分枝，
     # 再回傳未擾動的精確實數根，避免多出殘餘虛部。
+    is_scalar = (ea.ndim == 0 and eb.ndim == 0)
+    if is_scalar:
+        ea = ea.reshape(1)
+        eb = eb.reshape(1)
+        r1 = r1.reshape(1)
+        r2 = r2.reshape(1)
+    else:
+        ea, eb = np.broadcast_arrays(ea, eb)
     scale = np.maximum(np.abs(ea) + np.abs(eb), 1.0)
-    use_r1 = r1.imag >= r2.imag
+    use_r1 = np.array(r1.imag >= r2.imag, dtype=bool)
     real_tie = np.abs(r1.imag - r2.imag) <= 1e-13 * scale
     if np.any(real_tie):
         delta = 1e-9 * scale[real_tie]
@@ -945,7 +972,8 @@ def ema_epsilon(eps_a: np.ndarray, eps_b: np.ndarray,
         rp2 = (Bp - sp) * inv2
         rp = np.where(rp1.imag >= rp2.imag, rp1, rp2)
         use_r1[real_tie] = np.abs(r1[real_tie] - rp) <= np.abs(r2[real_tie] - rp)
-    return np.where(use_r1, r1, r2)
+    out = np.where(use_r1, r1, r2)
+    return out.reshape(()) if is_scalar else out
 
 
 @dataclass
