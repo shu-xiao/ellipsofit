@@ -2165,10 +2165,20 @@ function digRenderChips() {
  const isT = $('digKind').value === 'T';
  $('digAngRow').hidden = isT; $('digTUnit').hidden = !isT;
  if (isT) return;
- $('digAngChips').innerHTML = dig.angles.map((a, i) => {
-  const k = String(a), has = (dig.traces[k] || []).length >= 3, col = DIG_COLORS[i % DIG_COLORS.length];
-  return `<button type="button" class="digChip${i === dig.activeIdx ? ' on' : ''}" data-di="${i}"><i style="background:${col}"></i>${a}°${has ? ' ✓' : ''}</button>`;
- }).join('');
+ const frag = document.createDocumentFragment();
+ dig.angles.forEach((a, i) => {
+  const v = Number(a), k = String(a), has = (dig.traces[k] || []).length >= 3, col = DIG_COLORS[i % DIG_COLORS.length];
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'digChip' + (i === dig.activeIdx ? ' on' : '');
+  btn.dataset.di = String(i);
+  const dot = document.createElement('i');
+  dot.style.background = col;
+  btn.appendChild(dot);
+  btn.appendChild(document.createTextNode(`${Number.isFinite(v) ? v : ''}°${has ? ' ✓' : ''}`));
+  frag.appendChild(btn);
+ });
+ $('digAngChips').replaceChildren(frag);
 }
 function digUpdateBufNote() {
  const angs = Object.keys(photoBuf).map(Number).sort((a, b) => a - b);
