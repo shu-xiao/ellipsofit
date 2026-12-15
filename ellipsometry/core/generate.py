@@ -22,6 +22,7 @@ def generate_data(config: dict, wavelength, angles, *,
                   noise_T: float = 0.0, noise_depol: float = 0.0,
                   include_T: bool = False, include_depol: bool = False,
                   sigma_psi: Optional[float] = None, sigma_delta: Optional[float] = None,
+                  sigma_T: Optional[float] = None,
                   seed: Optional[int] = 0):
     """回傳 (EllipsometryData, TransmissionData 或 None)
 
@@ -39,6 +40,8 @@ def generate_data(config: dict, wavelength, angles, *,
 
     rng = np.random.default_rng(seed)
     psi = res.psi + (rng.normal(0, noise_psi, res.psi.shape) if noise_psi else 0)
+    if noise_psi:
+        psi = np.clip(psi, 0.0, 90.0)
     delta = res.delta + (rng.normal(0, noise_delta, res.delta.shape) if noise_delta else 0)
     delta = (delta + 180.0) % 360.0 - 180.0
     sp = sigma_psi if sigma_psi is not None else (noise_psi or 0.01)
@@ -47,6 +50,8 @@ def generate_data(config: dict, wavelength, angles, *,
     if include_depol:
         base = res.depol if res.depol is not None else np.zeros_like(res.psi)
         dp = 100.0 * base + (rng.normal(0, noise_depol, base.shape) if noise_depol else 0)
+        if noise_depol:
+            dp = np.clip(dp, 0.0, 100.0)
         sdp = np.full(base.shape, noise_depol or 0.1)
     data = EllipsometryData(wavelength=wl, angles=angles, psi=psi, delta=delta,
                             sigma_psi=np.full(psi.shape, sp), sigma_delta=np.full(psi.shape, sd),
@@ -56,6 +61,9 @@ def generate_data(config: dict, wavelength, angles, *,
         if res.T is None:
             raise ValueError('這個模型算不出 T（基板需為有限厚度）')
         Tv = res.T + (rng.normal(0, noise_T, res.T.shape) if noise_T else 0)
+        if noise_T:
+            Tv = np.clip(Tv, 0.0, 1.0)
+        sT = sigma_T if sigma_T is not None else (noise_T or 0.001)
         T = TransmissionData(wavelength=wl, T=Tv,
-                             sigma_T=np.full(Tv.shape, noise_T or 0.001), source='generated')
+                             sigma_T=np.full(Tv.shape, sT), source='generated')
     return data, T

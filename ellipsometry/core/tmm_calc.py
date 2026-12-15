@@ -304,13 +304,13 @@ def _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache
         if getattr(mat, 'cache_nk', False):
             ckey = ('cos', id(mat), id(amb_mat), id(wl), theta_key)
             chit = cache.get(ckey)
-            if chit is not None and chit[0] is mat and chit[1] is wl:
-                out.append(chit[2])
+            if chit is not None and chit[0] is mat and chit[1] is amb_mat and chit[2] is wl:
+                out.append(chit[3])
             else:
                 c = forward_cos(np.asarray(nk, dtype=complex)[:, None], nsin)
                 if len(cache) > _COS_CACHE_MAX:
                     cache.clear()
-                cache[ckey] = (mat, wl, c)
+                cache[ckey] = (mat, amb_mat, wl, c)
                 out.append(c)
         else:
             out.append(None)

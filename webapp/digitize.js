@@ -710,7 +710,7 @@
     // Per-column sliding 64-bin histogram for vertical background percentile
     var score = new Float32Array(N);
     var hist = new Int32Array(64);
-    var winY0, winY1, bin;
+    var bin;
 
     for (var xc = borderMargin; xc < W - borderMargin; xc++) {
       hist.fill(0);
@@ -1015,13 +1015,18 @@
 
         var bestVal = -1e18;
         var bestPrev = Math.max(pBandMin, Math.min(pBandMax, y));
-        for (var py = yMin; py <= yMax; py++) {
-          var diff = py - y;
-          if (diff < 0) diff = -diff;
-          var val = dpPrev[py] - penArr[diff];
-          if (val > bestVal) {
-            bestVal = val;
-            bestPrev = py;
+        if (yMin > yMax) {
+          var dClamp = Math.min(maxStep, Math.abs(bestPrev - y));
+          bestVal = dpPrev[bestPrev] - penArr[dClamp];
+        } else {
+          for (var py = yMin; py <= yMax; py++) {
+            var diff = py - y;
+            if (diff < 0) diff = -diff;
+            var val = dpPrev[py] - penArr[diff];
+            if (val > bestVal) {
+              bestVal = val;
+              bestPrev = py;
+            }
           }
         }
         var nodeR = reward[y * W + x];

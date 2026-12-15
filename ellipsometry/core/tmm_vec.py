@@ -79,8 +79,8 @@ def coh_tmm_vec(polarization: str,
     dict with keys:
         r       : (Nw,) complex 總反射係數
         R       : (Nw,) real 反射強度
-        t       : (Nw,) complex 總透射係數
-        T       : (Nw,) real 透射強度
+        t       : (Nw,) complex 占位零陣列（需要透射請改用 coh_rt_vec / coherent_full_vec）
+        T       : (Nw,) real 占位零陣列
         cos_th  : list of (Nw,) cos(θ_i)
     """
     Nlayer = len(n_list)
@@ -295,10 +295,15 @@ def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr,
 
 
 def power_T(pol, t, n_i, c_i, n_f, c_f):
-    """振幅 t → 功率穿透率（與 tmm.T_from_t 同式）"""
+    """振幅 t → 功率穿透率（與 tmm.T_from_t 同式；掠入射分母為 0 時安全回傳 0）"""
     if pol == 's':
-        return np.abs(t) ** 2 * (n_f * c_f).real / (n_i * c_i).real
-    return np.abs(t) ** 2 * (n_f * np.conj(c_f)).real / (n_i * np.conj(c_i)).real
+        num = (n_f * c_f).real
+        den = (n_i * c_i).real
+    else:
+        num = (n_f * np.conj(c_f)).real
+        den = (n_i * np.conj(c_i)).real
+    ok = np.abs(den) > 1e-300
+    return np.where(ok, np.abs(t) ** 2 * num / np.where(ok, den, 1.0), 0.0)
 
 
 def _beam_weight_sum(c, z, n_back):
@@ -307,7 +312,9 @@ def _beam_weight_sum(c, z, n_back):
     n_back = inf → 幾何級數 c / (1 - z)
     """
     if not np.isfinite(n_back):
-        return c / (1.0 - z)
+        den = 1.0 - z
+        ok = np.abs(den) > 1e-300
+        return np.where(ok, c / np.where(ok, den, 1.0), 0.0)
     m = int(np.floor(n_back))
     frac = n_back - m
     total = np.zeros_like(c)
@@ -409,7 +416,9 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
         Tb = power_T('s', tb, n_sub, 1.0, n_exit, 1.0)
         Rfr = rfr.real * rfr.real + rfr.imag * rfr.imag
         Rb = rb.real * rb.real + rb.imag * rb.imag
-        return {'T': Tf * single_pass * Tb / (1.0 - Rfr * Rb * A)}
+        den = 1.0 - Rfr * Rb * A
+        ok = np.abs(den) > 1e-300
+        return {'T': np.where(ok, Tf * single_pass * Tb / np.where(ok, den, 1.0), 0.0)}
 
     out = {}
     coef = {}
@@ -448,7 +457,9 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
             Tb = power_T(pol, C['tb'], n_sub, c_sub, n_exit, c_exit)
             Rfr = np.abs(C['rfr']) ** 2
             Rb = np.abs(C['rb']) ** 2
-            T_pol.append(Tf * single_pass * Tb / (1.0 - Rfr * Rb * A))
+            den = 1.0 - Rfr * Rb * A
+            ok = np.abs(den) > 1e-300
+            T_pol.append(np.where(ok, Tf * single_pass * Tb / np.where(ok, den, 1.0), 0.0))
         out['T'] = 0.5 * (T_pol[0] + T_pol[1])
     return out
 
@@ -460,18 +471,21 @@ def stokes_to_ellips(Spp, Sss, Sps):
     """
     Spp = np.asarray(Spp, dtype=float)
     Sss = np.asarray(Sss, dtype=float)
-    norm = np.sqrt(np.maximum(Spp * Sss, 1e-300))
-    psi = np.arctan(np.sqrt(np.maximum(Spp, 0) / np.maximum(Sss, 1e-300)))
+    sp_pos = np.maximum(Spp, 0.0)
+    ss_pos = np.maximum(Sss, 0.0)
+    both_zero = (sp_pos == 0.0) & (ss_pos == 0.0)
+    psi = np.where(both_zero, 0.0, np.arctan2(np.sqrt(sp_pos), np.sqrt(ss_pos)))
+    norm = np.sqrt(np.maximum(sp_pos * ss_pos, 1e-300))
     # tmm 慣例 ρ = -rp/rs → 相關項取負號
     X = -np.asarray(Sps)
     cos_d = np.clip(X.real / norm, -1.0, 1.0)
     # Im 幾乎為 0（如裸透明基板）時符號不定 → 取 Δ ≥ 0（RAE 只量得到 cosΔ）
     neg = X.imag < -1e-12 * norm
-    delta = np.arccos(cos_d) * np.where(neg, -1.0, 1.0)
+    delta = np.where(both_zero, 0.0, np.arccos(cos_d) * np.where(neg, -1.0, 1.0))
     # 偏振度（強度加權的 Stokes 向量長度 / 總強度）
-    I = Spp + Sss
-    dop = np.sqrt((Spp - Sss) ** 2 + 4 * np.abs(X) ** 2) / np.maximum(I, 1e-300)
-    return psi, delta, 1.0 - np.clip(dop, 0, 1)
+    I = sp_pos + ss_pos
+    dop = np.where(both_zero, 1.0, np.sqrt((sp_pos - ss_pos) ** 2 + 4.0 * np.abs(X) ** 2) / np.maximum(I, 1e-300))
+    return psi, delta, 1.0 - np.clip(dop, 0.0, 1.0)
 
 
 def coherent_full_vec(n_list: list, d_list: list, theta0, wl_arr,

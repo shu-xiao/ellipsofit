@@ -103,6 +103,7 @@ class EllipsometryData:
             source=self.source,
             depol=self.depol[mask] if self.depol is not None else None,
             sigma_depol=self.sigma_depol[mask] if self.sigma_depol is not None else None,
+            x_unit=self.x_unit,
         )
 
     def __repr__(self):
@@ -132,6 +133,7 @@ class TransmissionData:
             angle=self.angle,
             source=self.source,
             unit=self.unit,
+            x_unit=self.x_unit,
         )
 
     def __repr__(self):
@@ -154,7 +156,7 @@ def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> Transmiss
         return TransmissionData(
             wavelength=wl, T=nan,
             sigma_T=(np.full(wl.shape, np.nan, dtype=float) if ts is not None else None),
-            angle=T.angle, source=T.source,
+            angle=T.angle, source=T.source, unit=T.unit, x_unit=T.x_unit,
         )
     if tw.size > 1 and np.any(np.diff(tw) < 0):
         order = np.argsort(tw)
@@ -165,6 +167,7 @@ def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> Transmiss
     sig_al = np.interp(wl, tw, ts, left=np.nan, right=np.nan) if ts is not None else None
     return TransmissionData(
         wavelength=wl, T=T_al, sigma_T=sig_al, angle=T.angle, source=T.source,
+        unit=T.unit, x_unit=T.x_unit,
     )
 
 
@@ -325,6 +328,7 @@ def read_transmission(path: str | Path, unit: str = 'auto',
     resolved_x = _header_x_unit(head_lines) if x_unit == 'auto' else x_unit
     if resolved_x != 'nm':
         wavelength = to_nm(wavelength, resolved_x)
+    if wavelength.size > 1 and np.any(np.diff(wavelength) < 0):
         order = np.argsort(wavelength)
         wavelength = wavelength[order]
         T = T[order]
@@ -752,7 +756,8 @@ def _read_wvase_real(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     if not rows:
         raise ValueError(f'找不到任何數據行於 {path}')
 
-    arr = np.array([r[:min(len(x) for x in rows)] for r in rows])
+    min_cols = min(len(x) for x in rows)
+    arr = np.array([r[:min_cols] for r in rows])
     if arr.shape[1] < 4:
         raise ValueError(f'欄位 < 4（需 nm AOI Psi Delta）: shape={arr.shape}')
     unit = wvase_unit(_header_lines(path)) if x_unit == 'auto' else x_unit
@@ -993,6 +998,7 @@ def _read_wvase_wide(path: Path, x_unit: str = 'auto') -> EllipsometryData:
 
     if resolved_x != 'nm':
         wavelength = to_nm(wavelength, resolved_x)
+    if wavelength.size > 1 and np.any(np.diff(wavelength) < 0):
         order = np.argsort(wavelength)
         wavelength = wavelength[order]
         psi = psi[order]

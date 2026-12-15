@@ -965,10 +965,12 @@ class Fitter:
                                      n_E=self._n_E_points(r_E))
 
     def _n_E_points(self, r_E: np.ndarray) -> int:
-        """橢偏資料點數 N_E（Ψ、Δ 各一點）：sin_cos 模式一個 Δ 佔兩個分量，要扣掉一份"""
-        if self.delta_residual_mode == 'sin_cos':
-            return int(r_E.size - self.data.delta.size)
-        return int(r_E.size)
+        """橢偏有效資料點數 N_E（Ψ、Δ 各一點，排除 NaN；僅當 r_E 實際含 %Depol 時才加計）"""
+        n_e = int(np.sum(self._psi_ok) + np.sum(self._del_ok))
+        base_sz = self.data.psi.size * (3 if self.delta_residual_mode == 'sin_cos' else 2)
+        if r_E.size > base_sz and self.use_depol and getattr(self.data, 'depol', None) is not None:
+            n_e += int(np.sum(np.isfinite(self.data.depol)))
+        return n_e
 
     def _residual_e2(self, params, eps_extracted_per_angle):
         """target=e2_only 殘差：fit oscillator 的 ε2 到 extracted ε2"""
@@ -1053,11 +1055,13 @@ class Fitter:
     def _wvase_residual_parts(self, psi_fit, delta_fit, T_fit, depol_fit=None):
         """WVASE MSE 用的殘差（(c−m)/σ，Δ 用 wrap，不含使用者角度/波長權重）
 
+        量測值為 NaN 的點與超出 T 實測波長範圍的點不計入殘差。
         有 %Depol 資料時併入橢偏部分（與 Ψ、Δ 同等計入 N，推論）。
-        超出 T 實測波長範圍的點（NaN）不計入 r_T。
         """
-        parts = [((psi_fit - self.data.psi) / self._sigma_psi_eff).ravel(),
-                 (_delta_residual(delta_fit, self.data.delta, True) / self._sigma_del_eff).ravel()]
+        ok_p = self._psi_ok.ravel()
+        ok_d = self._del_ok.ravel()
+        parts = [((psi_fit - self._psi_meas_safe) / self._sigma_psi_eff).ravel()[ok_p],
+                 (_delta_residual(delta_fit, self._del_meas_safe, True) / self._sigma_del_eff).ravel()[ok_d]]
         if self.use_depol and depol_fit is not None:
             ok = np.isfinite(self.data.depol).ravel()
             parts.append(self._depol_residual(depol_fit).ravel()[ok])
@@ -1097,10 +1101,12 @@ class Fitter:
         """統計誤差用：(u_E, a_E, u_T, a_T)。u 只除以 σ（Δ 用 wrap），a 為最佳化器的振幅權重
         （角度／波長權重；T 另含 T_weight），尚未乘 √(dof_tot/dof) 係數。"""
         _, res = self._forward(params)
-        ew = np.broadcast_to(self._ew_factor, self.data.psi.shape)
-        u = [((res.psi - self.data.psi) / self._sigma_psi_eff).ravel(),
-             (_delta_residual(res.delta, self.data.delta, True) / self._sigma_del_eff).ravel()]
-        a = [ew.ravel(), ew.ravel()]
+        ew = np.broadcast_to(self._ew_factor, self.data.psi.shape).ravel()
+        ok_p = self._psi_ok.ravel()
+        ok_d = self._del_ok.ravel()
+        u = [((res.psi - self._psi_meas_safe) / self._sigma_psi_eff).ravel()[ok_p],
+             (_delta_residual(res.delta, self._del_meas_safe, True) / self._sigma_del_eff).ravel()[ok_d]]
+        a = [ew[ok_p], ew[ok_d]]
         if self.use_depol and res.depol is not None:
             ok = np.isfinite(self.data.depol).ravel()
             u.append(self._depol_residual(res.depol).ravel()[ok])
@@ -1266,7 +1272,7 @@ class Fitter:
                       'iter_cb': _iter_cb}
         if self.method == 'least_squares':
             fit_kwargs['loss'] = self.loss
-        elif self.loss != 'linear':
+        elif self.method == 'leastsq' and self.loss != 'linear':
             if verbose:
                 print(f'  ⚠️  loss={self.loss} 只在 method=least_squares 時生效，自動切換')
             fit_kwargs['method'] = 'least_squares'
@@ -1387,7 +1393,7 @@ class Fitter:
 
         names = self._vary_names(params_fit)
         nvarys = len(names)
-        ndata = self.data.psi.size * 2 + n_T_valid
+        ndata = int(np.sum(self._psi_ok) + np.sum(self._del_ok)) + n_T_valid
 
         # WVASE-style MSE / MSE0（永遠獨立計算，可直接與 WVASE 對比）
         mse_wvase = self._compute_wvase_mse(final_calc.psi, final_calc.delta, final_calc.T, nvarys,

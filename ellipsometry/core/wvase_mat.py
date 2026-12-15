@@ -164,6 +164,8 @@ def _parse_tabulated(lines: list[str], name: str) -> Pointwise:
     order = np.argsort(wl_nm)
     wl_s, n_s, k_s = wl_nm[order], n_arr[order], k_arr[order]
     wl_u, uniq_idx = np.unique(wl_s, return_index=True)
+    if wl_u.size < 2:
+        raise ValueError(f'{name}: 有效不重複波長點數不足 2 點（僅 {wl_u.size} 點）')
     return Pointwise(
         wl_u, n_s[uniq_idx], k_s[uniq_idx],
         method='pchip', name=name,
@@ -210,17 +212,18 @@ def _parse_genosc(lines: list[str], name: str) -> GenOsc:
     uv_pos, uv_mag, ir_pos, ir_mag, e1_offset, egap = poles_row[:6]
 
     # Line gen_idx+3: fit range (3 numbers, 略過)
-    # gen_idx+4 起：N 個 osc 行
+    # gen_idx+4 起：N 個 osc 行（n_osc == 0 時不可誤讀檔尾其他數字列）
     osc_lines = []
-    for ln in lines[gen_idx + 4:]:
-        s = ln.strip()
-        if not s:
-            continue
-        vals = _parse_floats(s)
-        if len(vals) >= 3:
-            osc_lines.append(vals)
-        if len(osc_lines) >= n_osc:
-            break
+    if n_osc > 0:
+        for ln in lines[gen_idx + 4:]:
+            s = ln.strip()
+            if not s:
+                continue
+            vals = _parse_floats(s)
+            if len(vals) >= 3:
+                osc_lines.append(vals)
+            if len(osc_lines) >= n_osc:
+                break
 
     oscillators = []
     for vals in osc_lines:
@@ -254,7 +257,8 @@ def _parse_osc_line(vals: list[float], name: str):
     回傳 GenOscOscillator 或 None（無法解析時）
 
     WVASE 振盪器標準形式：
-        type=2  (Lorentz):       Amp · En² / (En² − E² − iBr·E)
+        type=0  (Lorentz):       依 style 換算，預設 Amp · En² / (En² − E² − iBr·E)
+        type=2  (Gaussian):      Gaussian 振盪器（KK 解析 Dawson 函數）
         type=7  (Tauc-Lorentz):  TL 公式含 Eg
 
     我們 Lorentz 同公式，Tauc-Lorentz 同公式，可直接對應。

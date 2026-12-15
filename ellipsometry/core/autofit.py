@@ -588,14 +588,18 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
         m = ld.get('material')
         if not (isinstance(m, dict) and str(m.get('model', '')).lower() == 'ema'):
             return False
-        p = m.get('params', m)
+        p = m.get('params') if isinstance(m.get('params'), dict) else {}
         for k in ('material_a', 'material_b'):
-            ref = p.get(k)
-            if ref == 'below' and li + 1 == idx:
-                return True
-            if ref == 'above' and li - 1 == idx:
-                return True
-            if isinstance(ref, int) and ref == idx:
+            ref = m.get(k, p.get(k))
+            if isinstance(ref, dict) and 'ref' in ref:
+                ref = ref['ref']
+            if isinstance(ref, str):
+                tok = ref.strip().lower()
+                if tok == 'below' and li + 1 == idx:
+                    return True
+                if tok == 'above' and li - 1 == idx:
+                    return True
+            elif isinstance(ref, int) and ref == idx:
                 return True
         return False
 
@@ -1091,7 +1095,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
 
     # 4. Drude 振幅被壓到 0 → 拿掉 Drude 試試
     dr = [jj for jj, o in enumerate(oscs) if o['type'] == 'drude']
-    if o['extras'] and dr and len(oscs) > 1 and oscs[dr[0]]['amp'] <= 1e-3 * OSC_BOUNDS['amp'][1]:
+    if o['extras'] and dr and len(oscs) > 1 and _is_dead(oscs[dr[0]]):
         o3 = [o for jj, o in enumerate(oscs) if jj not in dr]
         try:
             say(f'{tag}：Drude 振幅接近 0，試拿掉 Drude')
@@ -1991,16 +1995,22 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
 
     # ---- 3. 進階診斷變體（MSE > 3.0）----
     if base_mse > 3.0:
-        # 3a. 透明有限厚基板、未上傳 T、長波長殘差偏大 → 試開背面反射
+        # 3a. 透明基板、未上傳 T、長波長殘差偏大 → 試開背面反射（即使預設為半無限厚，對常見透明基板以 1 mm 診斷）
         orig_sub = cfg['layers'][-1]
         sub_t = orig_sub.get('thickness')
         sub_finite = isinstance(sub_t, (int, float)) and np.isfinite(sub_t) and sub_t > 0
+        sub_mat_name = str(orig_sub.get('material') or '').lower()
+        sub_transparent = any(tok in sub_mat_name for tok in ('al2o3', 'sapphire', 'sio2', 'mgo', 'quartz', 'glass', 'bk7', 'caf2'))
         orig_back = (cfg.get('model_options') or {}).get('backside_reflections', 0)
-        if sub_finite and not orig_sub.get('coherent', True) and T is None and orig_back in (0, 0.0, '0', None) and ir_ratio > 1.5:
+        can_try_back = (sub_finite and not orig_sub.get('coherent', True)) or (not sub_finite and sub_transparent)
+        if can_try_back and T is None and orig_back in (0, 0.0, '0', None) and ir_ratio > 1.5:
             tested.append('開啟背面反射')
             say(f'{name}（背景）：長波長殘差偏高，試開啟基板背面反射')
             try:
                 cb = copy.deepcopy(cfg)
+                if not sub_finite:
+                    cb['layers'][-1]['thickness'] = 1e6
+                    cb['layers'][-1]['coherent'] = False
                 mo = cb.setdefault('model_options', {})
                 mo['backside_reflections'] = 1.0
                 mo['fit'] = list(dict.fromkeys(list(mo.get('fit') or []) + ['backside_reflections']))
@@ -2012,12 +2022,15 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                 rb = _fit(cb, data, T, 40)
                 nb = float(rb.params.get('MO__backside_reflections', 1.0))
                 if nb > 0.05:
-                    cands.append(_build_cand(
+                    cand_b = _build_cand(
                         f'{name}：開啟背面反射（約 {nb:.2f} 次）',
                         rb, rep_c=rep_b, thk_c=base_thk, fit_thk=True,
                         model_options={'backside_reflections': round(nb, 3)},
                         extra_note=f'透明基板未載入 T 時，長波長可能收到背面反射（擬合值 {nb:.2f}）',
-                    ))
+                    )
+                    if not sub_finite:
+                        cand_b['substrate_thickness_mm'] = 1.0
+                    cands.append(cand_b)
             except Exception as ex:
                 say(f'{name}（背景）：背面反射嘗試失敗 {ex}')
 

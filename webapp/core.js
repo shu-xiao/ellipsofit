@@ -167,14 +167,22 @@ function peakParams(o) {
   if (![0, 1, 2, 5, 6, 7].includes(style)) throw new Unsupported('不支援的振幅 style ' + style);
   const cm = style >= 5, base = cm ? style - 5 : style, k = cm ? CM1_TO_EV : 1;
   const en = (o.en || 0) * k, br = (o.br || 0) * k, amp = (o.amp || 0) * (style === 6 ? k : 1);
-  const a = base === 0 ? amp : base === 1 ? amp / br : amp * en / br;
+  const a = base === 0 ? amp : base === 1 ? (br !== 0 ? amp / br : 0) : (br !== 0 ? amp * en / br : 0);
   return [a, en, br];
+}
+function lorentzNumParams(o) {
+  const style = o.style == null ? 2 : +o.style;
+  if (![0, 1, 2, 5, 6, 7].includes(style)) throw new Unsupported('不支援的振幅 style ' + style);
+  const cm = style >= 5, base = cm ? style - 5 : style, k = cm ? CM1_TO_EV : 1;
+  const en = (o.en || 0) * k, br = (o.br || 0) * k, amp = (o.amp || 0) * (style === 6 ? k : 1);
+  const num = base === 0 ? amp * br * en : base === 1 ? amp * en : amp * en * en;
+  return [num, en, br];
 }
 function styleFactor(style, amp, en, br) {
   style = style == null ? 0 : +style;
   const cm = style >= 5, base = cm ? style - 5 : style, k = cm ? CM1_TO_EV : 1;
   const e = en * k, b = br * k, a = amp * (style === 6 ? k : 1);
-  return [base === 0 ? a : base === 1 ? a / b : a * e / b, e, b, k];
+  return [base === 0 ? a : base === 1 ? (b !== 0 ? a / b : 0) : (b !== 0 ? a * e / b : 0), e, b, k];
 }
 
 // Drude（WVASE Drd style，手冊 Vol.2 8-20）→ [ωp² (eV²), Γ (eV)]；style null = Drd.1
@@ -200,6 +208,7 @@ function poleMerge(base, ov) {
 }
 
 function taucLorentz(E, A, E0, Cc, Eg) {
+  if (A === 0 || !(E0 > 0) || Math.abs(Cc) < 1e-12) return E.map(() => C(0, 0));
   Cc = Math.min(Math.abs(Cc), 2 * E0 * (1 - 1e-9));
   Eg = Math.max(Math.min(Eg, E0 * (1 - 1e-9)), 0);
   const alpha = Math.sqrt(4 * E0 * E0 - Cc * Cc), gamma2 = E0 * E0 - Cc * Cc / 2;
@@ -223,8 +232,14 @@ function taucLorentz(E, A, E0, Cc, Eg) {
 }
 
 function codyLorentzEps2(Ex, A, E0, br, Eg, Ep, Et, Eu) {
-  const GL = (x) => ((x - Eg) ** 2 / ((x - Eg) ** 2 + Ep * Ep)) * (A * E0 * br * x / ((x * x - E0 * E0) ** 2 + br * br * x * x));
-  const Eta = Eg + Et, E1 = Eta * GL(Eta);
+  const brEff = Math.max(Math.abs(br), 1e-12);
+  const GL = (x) => {
+    const dx2 = (x - Eg) ** 2, denG = dx2 + Ep * Ep;
+    const G = denG > 0 ? dx2 / denG : 0;
+    const L = (A * E0 * brEff * x) / ((x * x - E0 * E0) ** 2 + brEff * brEff * x * x);
+    return G * L;
+  };
+  const Eta = Eg + Et, E1 = (Et > 0 && Eu > 0) ? Eta * GL(Eta) : 0;
   return Ex.map((x) => x > Eta ? GL(x) : (x > 0 && Et > 0 && Eu > 0) ? E1 / x * Math.exp((x - Eta) / Eu) : 0);
 }
 
@@ -233,9 +248,10 @@ function gTilde(xi, g) {
   return sub(sub(sub(scl(cdigamma(div(C(g), xi)), -2), scl(xi, 1 / g)), scl(cdigamma(sub(C(1), xi)), 2)), div(C(1), xi));
 }
 function tanguyOne(e, A, Eg, br, R, lng) {
-  const g = Math.exp(lng);
+  if (A === 0 || !(R > 0) || !(Eg > 0)) return C(0, 0);
+  const g = Math.exp(Math.min(100, Math.max(-30, lng)));
   const xi = (z) => { const u = scl(sub(C(Eg), z), g / R); return div(C(2), add(csqrt(u), csqrt(add(u, C(4))))); };
-  const z = C(e, br);
+  const z = C(e, Math.max(Math.abs(br), 1e-12));
   const bracket = sub(add(gTilde(xi(z), g), gTilde(xi(neg(z)), g)), scl(gTilde(xi(C(0, 0)), g), 2));
   return scl(div(bracket, mul(z, z)), A * Math.sqrt(R));
 }
@@ -244,15 +260,17 @@ function genoscTerm(o, E, egapDefault) {
   const t = o.type.toLowerCase();
   const v = (k) => +(o[k] || 0);
   if (t === 'lorentz') {
-    const [a, en, br] = peakParams(o), A = a * br / en;
-    return E.map((e) => div(C(A * en * en), C(en * en - e * e, -br * e)));
+    const [num, en, br] = lorentzNumParams(o);
+    return E.map((e) => div(C(num), C(en * en - e * e, -br * e)));
   }
   if (t === 'harmonic') {
-    const [a, en, br] = peakParams(o), num = a * br * en;
+    const [num, en, br] = lorentzNumParams(o);
     return E.map((e) => div(C(num), C(en * en - e * e + 0.25 * br * br, -br * e)));
   }
   if (t === 'gaussian') {
-    const [a, en, br] = peakParams(o), s = br / (2 * Math.sqrt(Math.log(2)));
+    const [a, en, br] = peakParams(o), brAbs = Math.abs(br);
+    if (brAbs < 1e-12) return E.map(() => C(0, 0));
+    const s = brAbs / (2 * Math.sqrt(Math.log(2)));
     return E.map((e) => C(2 * a / Math.sqrt(Math.PI) * (dawson((e + en) / s) - dawson((e - en) / s)),
       a * (Math.exp(-(((e - en) / s) ** 2)) - Math.exp(-(((e + en) / s) ** 2)))));
   }
@@ -280,18 +298,27 @@ function genoscTerm(o, E, egapDefault) {
   }
   if (t === 'cppb') {
     const [phi, eg, br] = styleFactor(o.style, v('amp'), v('en'), v('br')), mu = o.mu == null ? -0.5 : +o.mu;
+    const brEff = Math.max(Math.abs(br), 1e-12);
     const pre = scl(cexp(C(0, v('phase'))), phi);
-    return E.map((e) => { const z = C(2 * eg - 2 * e, -br); return mul(pre, Math.abs(mu) < 1e-12 ? clog(z) : cpow(div(C(br), z), mu)); });
+    return E.map((e) => { const z = C(2 * eg - 2 * e, -brEff); return mul(pre, Math.abs(mu) < 1e-12 ? clog(z) : cpow(div(C(brEff), z), mu)); });
   }
   if (/^cpm[0-3]$/.test(t)) {
     const kind = +t[3], A = v('amp'), En = v('en'), br = v('br');
+    if (!(En > 0)) return E.map(() => C(0, 0));
+    const brEff = Math.max(Math.abs(br), 1e-12);
+    const sign = (kind === 0 || kind === 1) ? 1 : -1;
     return E.map((e) => {
-      const chi = kind <= 1 ? scl(C(e, br), 1 / En) : scl(C(En - e, br), 1 / En), chi2 = mul(chi, chi);
+      const chi = scl(C(e, brEff), 1 / En), chi2 = mul(chi, chi), small = cabs(chi) < 1e-4;
       if (kind === 0 || kind === 3) {
-        const s = sub(sub(C(2), csqrt(add(C(1), chi))), csqrt(sub(C(1), chi)));
-        return div(scl(s, A), scl(chi2, En ** 1.5));
+        const f = small
+          ? add(C(0.25), scl(chi2, 5 / 64))
+          : div(sub(sub(C(2), csqrt(add(C(1), chi))), csqrt(sub(C(1), chi))), chi2);
+        return scl(f, sign * A / (En ** 1.5));
       }
-      return neg(scl(div(clog(sub(C(1), chi2)), chi2), A));
+      const g = small
+        ? add(C(1), scl(chi2, 0.5))
+        : neg(div(clog(sub(C(1), chi2)), chi2));
+      return scl(g, sign * A);
     });
   }
   if (t === 'tanguy') return E.map((e) => tanguyOne(e, v('amp'), v('Eg'), v('br'), v('R'), v('lng')));
@@ -343,7 +370,13 @@ function makePchip(x, y) {
 const library = {};   // name → {wl, n, k, fn}
 function registerTable(name, wl, n, k) {
   const idx = wl.map((_, i) => i).sort((a, b) => wl[a] - wl[b]);
-  const W = idx.map((i) => +wl[i]), N = idx.map((i) => +n[i]), K = idx.map((i) => +k[i]);
+  const W = [], N = [], K = [];
+  for (const i of idx) {
+    const w = +wl[i];
+    if (W.length && w === W[W.length - 1]) continue;
+    W.push(w); N.push(+n[i]); K.push(+k[i]);
+  }
+  if (W.length < 2) throw new Error(`材料 ${name} 有效不重複波長點數不足 2 點`);
   library[name] = {wl: W, n: N, k: K, fn: [makePchip(W, N), makePchip(W, K)]};
 }
 function parseCsvTable(text) {
@@ -380,27 +413,35 @@ function emaEpsilon(epsA, epsB, fraction = 0.5, emaType = 'bruggeman', depolariz
   if (kind === 'linear') return epsA.map((ea, i) => add(scl(ea, 1 - f), scl(epsB[i], f)));
   if (kind === 'maxwell_garnett') {
     if (q <= 0) return epsA.map((ea, i) => add(scl(ea, 1 - f), scl(epsB[i], f)));
+    const qEff = Math.min(q, 1);
     return epsA.map((ea, i) => {
       const diff = sub(epsB[i], ea);
-      const num = mul(ea, add(ea, scl(diff, q + f * (1 - q))));
-      const den = add(ea, scl(diff, q * (1 - f)));
-      return div(num, den);
+      const num = mul(ea, add(ea, scl(diff, qEff + f * (1 - qEff))));
+      const den = add(ea, scl(diff, qEff * (1 - f)));
+      return cabs(den) > 1e-30 ? div(num, den) : C(0, 0);
     });
   }
   if (q <= 0) return epsA.map((ea, i) => add(scl(ea, 1 - f), scl(epsB[i], f)));
-  if (q >= 1) return epsA.map((ea, i) => div(mul(ea, epsB[i]), add(scl(ea, f), scl(epsB[i], 1 - f))));
+  if (q >= 1) return epsA.map((ea, i) => {
+    const den = add(scl(ea, f), scl(epsB[i], 1 - f));
+    return cabs(den) > 1e-30 ? div(mul(ea, epsB[i]), den) : C(0, 0);
+  });
   const inv2 = 0.5 / (1 - q), c4 = 4 * q * (1 - q);
-  return epsA.map((ea, i) => {
-    const eb = epsB[i];
+  const bruggemanRoots = (ea, eb) => {
     const B = add(scl(ea, 1 - f - q), scl(eb, f - q));
     const s = csqrt(add(mul(B, B), scl(mul(ea, eb), c4)));
-    const r1 = scl(add(B, s), inv2), r2 = scl(sub(B, s), inv2);
+    const sAligned = (B.re * s.re + B.im * s.im) >= 0 ? s : neg(s);
+    const rBig = scl(add(B, sAligned), inv2);
+    const rSmall = cabs(rBig) > 1e-300 ? div(scl(mul(ea, eb), -q / (1 - q)), rBig) : C(0, 0);
+    return [rBig, rSmall];
+  };
+  return epsA.map((ea, i) => {
+    const eb = epsB[i];
+    const [r1, r2] = bruggemanRoots(ea, eb);
     const scale = Math.max(cabs(ea) + cabs(eb), 1);
     if (Math.abs(r1.im - r2.im) <= 1e-13 * scale) {
-      const d = 1e-9 * scale, eap = C(ea.re, ea.im + d), ebp = C(eb.re, eb.im + d);
-      const Bp = add(scl(eap, 1 - f - q), scl(ebp, f - q));
-      const sp = csqrt(add(mul(Bp, Bp), scl(mul(eap, ebp), c4)));
-      const rp1 = scl(add(Bp, sp), inv2), rp2 = scl(sub(Bp, sp), inv2);
+      const d = 1e-9 * scale;
+      const [rp1, rp2] = bruggemanRoots(C(ea.re, ea.im + d), C(eb.re, eb.im + d));
       const rp = rp1.im >= rp2.im ? rp1 : rp2;
       return cabs(sub(r1, rp)) <= cabs(sub(r2, rp)) ? r1 : r2;
     }
@@ -521,26 +562,51 @@ function iface(pol, ni, ci, nf, cf) {
   const den = add(mul(nf, ci), mul(ni, cf));
   return [div(sub(mul(nf, ci), mul(ni, cf)), den), div(scl(mul(ni, ci), 2), den)];
 }
+function cohRParratt(pol, ns, ds, cs, wl) {
+  const N = ns.length;
+  let r = iface(pol, ns[N - 2], cs[N - 2], ns[N - 1], cs[N - 1])[0];
+  for (let i = N - 2; i >= 1; i--) {
+    const ph = scl(mul(ns[i], cs[i]), 4 * Math.PI * ds[i] / wl);
+    const e2 = cexp(C(-ph.im, ph.re));
+    const ri = iface(pol, ns[i - 1], cs[i - 1], ns[i], cs[i])[0];
+    const x = mul(r, e2);
+    r = div(add(ri, x), add(C(1), mul(ri, x)));
+  }
+  return r;
+}
 function cohRt(pol, ns, ds, nsin, wl) {
   const cs = ns.map((n) => forwardCos(n, nsin)), N = ns.length;
   const [r01, t01] = iface(pol, ns[0], cs[0], ns[1], cs[1]);
-  let a = div(C(1), t01), b = div(r01, t01), c = div(r01, t01), d = div(C(1), t01);
+  let anyTZero = cabs(t01) < 1e-300;
+  let a = anyTZero ? C(1) : div(C(1), t01), b = anyTZero ? r01 : div(r01, t01), c = b, d = a;
+  let logScale = 0;
   for (let i = 1; i < N - 1; i++) {
     let dl = scl(mul(ns[i], cs[i]), 2 * Math.PI * ds[i] / wl);
     if (dl.im > 35) dl = C(dl.re, 35);
     const [ri, ti] = iface(pol, ns[i], cs[i], ns[i + 1], cs[i + 1]);
+    if (cabs(ti) < 1e-300) { anyTZero = true; continue; }
     const em = div(cexp(C(dl.im, -dl.re)), ti), ep = div(cexp(C(-dl.im, dl.re)), ti);
     const m00 = em, m01 = mul(ri, em), m10 = mul(ri, ep), m11 = ep;
     [a, b, c, d] = [add(mul(a, m00), mul(b, m10)), add(mul(a, m01), mul(b, m11)), add(mul(c, m00), mul(d, m10)), add(mul(c, m01), mul(d, m11))];
+    if (N > 10) {
+      const mag = Math.max(cabs(a), cabs(c));
+      if (mag > 1e100) { a = scl(a, 1 / mag); b = scl(b, 1 / mag); c = scl(c, 1 / mag); d = scl(d, 1 / mag); logScale += Math.log(mag); }
+    }
   }
-  return {r: div(c, a), t: div(C(1), a), cs};
+  if (anyTZero) return {r: cohRParratt(pol, ns, ds, cs, wl), t: C(0, 0), cs};
+  const t = logScale ? scl(div(C(1), a), Math.exp(-logScale)) : div(C(1), a);
+  return {r: div(c, a), t, cs};
 }
 function powerT(pol, t, ni, ci, nf, cf) {
-  if (pol === 's') return abs2(t) * mul(nf, cf).re / mul(ni, ci).re;
-  return abs2(t) * mul(nf, conj(cf)).re / mul(ni, conj(ci)).re;
+  const num = pol === 's' ? mul(nf, cf).re : mul(nf, conj(cf)).re;
+  const den = pol === 's' ? mul(ni, ci).re : mul(ni, conj(ci)).re;
+  return Math.abs(den) > 1e-300 ? abs2(t) * num / den : 0;
 }
 function beamSum(c, z, nBack) {
-  if (!isFinite(nBack)) return div(c, sub(C(1), z));
+  if (!isFinite(nBack)) {
+    const den = sub(C(1), z);
+    return cabs(den) > 1e-300 ? div(c, den) : C(0, 0);
+  }
   const m = Math.floor(nBack), frac = nBack - m;
   let tot = C(0, 0), term = c;
   for (let i = 0; i < m; i++) { tot = add(tot, term); term = mul(term, z); }
@@ -548,11 +614,13 @@ function beamSum(c, z, nBack) {
   return tot;
 }
 function stokes(Spp, Sss, Sps) {
-  const norm = Math.sqrt(Math.max(Spp * Sss, 1e-300));
-  const psi = Math.atan(Math.sqrt(Math.max(Spp, 0) / Math.max(Sss, 1e-300)));
+  const spPos = Math.max(Spp, 0), ssPos = Math.max(Sss, 0);
+  const bothZero = spPos === 0 && ssPos === 0;
+  const psi = bothZero ? 0 : Math.atan2(Math.sqrt(spPos), Math.sqrt(ssPos));
+  const norm = Math.sqrt(Math.max(spPos * ssPos, 1e-300));
   const X = neg(Sps), cd = Math.min(Math.max(X.re / norm, -1), 1);
-  const delta = Math.acos(cd) * (X.im < -1e-12 * norm ? -1 : 1);
-  const I = Spp + Sss, dop = Math.sqrt((Spp - Sss) ** 2 + 4 * abs2(X)) / Math.max(I, 1e-300);
+  const delta = bothZero ? 0 : Math.acos(cd) * (X.im < -1e-12 * norm ? -1 : 1);
+  const I = spPos + ssPos, dop = bothZero ? 1 : Math.sqrt((spPos - ssPos) ** 2 + 4 * abs2(X)) / Math.max(I, 1e-300);
   return [psi, delta, 1 - Math.min(Math.max(dop, 0), 1)];
 }
 // 單一波長、單一角度：回傳 {psi, delta (rad), Spp, Sss, Sps, T?}
@@ -584,7 +652,8 @@ function incoherentSub(nAmb, fn, fd, nSub, dSub, nExit, th0, wl, nBack, firstFra
     for (const pol of ['s', 'p']) {
       const q = coef[pol];
       const Tf = powerT(pol, q.tf, nAmb, q.c0, nSub, cSub), Tb = powerT(pol, q.tb, nSub, cSub, nExit, cExit);
-      T += 0.5 * Tf * single * Tb / (1 - abs2(q.rfr) * abs2(q.rb) * A);
+      const den = 1 - abs2(q.rfr) * abs2(q.rb) * A;
+      T += Math.abs(den) > 1e-300 ? 0.5 * Tf * single * Tb / den : 0;
     }
     out.T = T;
   }
@@ -593,8 +662,9 @@ function incoherentSub(nAmb, fn, fd, nSub, dSub, nExit, th0, wl, nBack, firstFra
 function coherentFull(ns, ds, th0, wl, wantT) {
   const nsin = scl(ns[0], Math.sin(th0));
   const s = cohRt('s', ns, ds, nsin, wl), p = cohRt('p', ns, ds, nsin, wl);
-  const rho = neg(div(p.r, s.r));
-  const out = {psi: Math.atan(cabs(rho)), delta: Math.atan2(rho.im, rho.re), Spp: abs2(p.r), Sss: abs2(s.r), Sps: mul(p.r, conj(s.r)), depol: 0};
+  const absP = cabs(p.r), absS = cabs(s.r), bothZero = (absP === 0 && absS === 0);
+  const prc = mul(neg(p.r), conj(s.r));
+  const out = {psi: bothZero ? 0 : Math.atan2(absP, absS), delta: bothZero ? 0 : Math.atan2(prc.im, prc.re), Spp: abs2(p.r), Sss: abs2(s.r), Sps: mul(p.r, conj(s.r)), depol: 0};
   if (wantT) {
     const L = ns.length - 1;
     out.T = 0.5 * (powerT('s', s.t, ns[0], s.cs[0], ns[L], s.cs[L]) + powerT('p', p.t, ns[0], p.cs[0], ns[L], p.cs[L]));
@@ -614,7 +684,7 @@ function calculate(layers, wl, aois, opt = {}) {
   if (thkuni) {
     const n = 5, u = Array.from({length: n}, (_, i) => -1 + 2 * i / (n - 1));
     const w = u.map((x) => Math.exp(-0.5 * (2 * x) ** 2)), sw = w.reduce((a, b) => a + b, 0);
-    axis = u.map((x, i) => [1 + thkuni / 100 * x, w[i] / sw]);
+    axis = u.map((x, i) => [Math.max(0, 1 + thkuni / 100 * x), w[i] / sw]);
   }
   const psi = [], delta = [], depol = [], T = wantT ? new Array(Nw).fill(0) : null;
   for (let i = 0; i < Nw; i++) {
@@ -763,8 +833,8 @@ function readWvaseLong(lines, xUnit = 'auto') {
   const resolvedX = xUnit === 'auto' ? headerXUnit(lines) : xUnit;
   let ref = secs[0].rows.map((r) => r[0]), Nw = ref.length;
   for (const s of secs.slice(1)) if (s.rows.length !== Nw || s.rows.some((r, i) => Math.abs(r[0] - ref[i]) > 1e-6)) throw new Error(`AOI=${s.aoi}° 與第一段的波長不一致`);
-  let ord = ref.map((_, i) => i);
-  if (resolvedX !== 'nm') { ref = ref.map((x) => toNm(x, resolvedX)); ord = argsort(ref); ref = ord.map((i) => ref[i]); }
+  if (resolvedX !== 'nm') ref = ref.map((x) => toNm(x, resolvedX));
+  const ord = argsort(ref); ref = ord.map((i) => ref[i]);
   const col = (k) => ord.map((i) => secs.map((s) => s.rows[i][k]));
   const sig = secs[0].rows[0].length >= 5;
   return {wavelength: ref, angles: secs.map((s) => s.aoi), psi: col(1), delta: col(2), sigma_psi: sig ? col(3) : null, sigma_delta: sig ? col(4) : null, depol: null, x_unit: resolvedX, is_wvase: false};
@@ -785,8 +855,9 @@ function readWvaseWide(lines, xUnit = 'auto') {
   if (!angles.length) throw new Error('寬格式 header 找不到 Psi_xx 欄');
   if (angles.some((a) => cols.delta[a] == null)) throw new Error('寬格式缺少對應角度的 Del_xx 欄');
   const rows = body.slice(1).map((l) => l.split(/\s+/).map(Number)).filter((r) => r.length === header.length && r.every(isFinite));
-  let wl = rows.map((r) => r[0]), ord = wl.map((_, i) => i);
-  if (resolvedX !== 'nm') { wl = wl.map((x) => toNm(x, resolvedX)); ord = argsort(wl); wl = ord.map((i) => wl[i]); }
+  let wl = rows.map((r) => r[0]);
+  if (resolvedX !== 'nm') wl = wl.map((x) => toNm(x, resolvedX));
+  const ord = argsort(wl); wl = ord.map((i) => wl[i]);
   const g = (k) => ord.map((i) => angles.map((a) => rows[i][cols[k][a]]));
   const sig = angles.every((a) => cols.sigma_psi[a] != null && cols.sigma_delta[a] != null);
   return {wavelength: wl, angles, psi: g('psi'), delta: g('delta'), sigma_psi: sig ? g('sigma_psi') : null, sigma_delta: sig ? g('sigma_delta') : null, depol: null, x_unit: resolvedX, is_wvase: false};
@@ -874,8 +945,22 @@ function parsePsiDelta(files, opts = {}) {
     if (wl[0] < x[0] - 1e-6 || wl[wl.length - 1] > x[x.length - 1] + 1e-6) throw new Error('Ψ、Δ 或各角度的波長範圍不一致，無法對齊');
     return wl.map((w) => interp(w, x, y));
   };
+  const onGridAngle = (x, y) => {
+    if (x.length === wl.length && x.every((w, i) => Math.abs(w - wl[i]) <= 1e-8 + 1e-5 * Math.abs(wl[i]))) return y;
+    if (wl[0] < x[0] - 1e-6 || wl[wl.length - 1] > x[x.length - 1] + 1e-6) throw new Error('Ψ、Δ 或各角度的波長範圍不一致，無法對齊');
+    const unw = y.slice();
+    let off = 0;
+    for (let i = 1; i < unw.length; i++) {
+      if (!isFinite(unw[i]) || !isFinite(unw[i - 1])) continue;
+      let diff = (unw[i] + off) - unw[i - 1];
+      while (diff > 180) { off -= 360; diff -= 360; }
+      while (diff < -180) { off += 360; diff += 360; }
+      unw[i] += off;
+    }
+    return wl.map((w) => interp(w, x, unw));
+  };
   const cols = angs.map((a) => { const [pw, pv, ps] = P.get(a), [dw, dv, ds] = D.get(a);
-    return [onGrid(pw, pv), onGrid(dw, dv), ps ? onGrid(pw, ps) : null, ds ? onGrid(dw, ds) : null]; });
+    return [onGrid(pw, pv), onGridAngle(dw, dv), ps ? onGrid(pw, ps) : null, ds ? onGrid(dw, ds) : null]; });
   const wv = opts.wvaseDelta !== false;
   const M = (k, f = (x) => x) => wl.map((_, i) => cols.map((c) => f(c[k][i])));
   const sig = cols.every((c) => c[2] && c[3]);
@@ -963,8 +1048,8 @@ function parseTransmission(text, unit = 'auto', xUnit = 'auto') {
   let wl = rows.map((r) => r[0]);
   let T = rows.map((r) => r[1]);
   let sig = rows.every((r) => r.length >= 3) ? rows.map((r) => r[2]) : null;   // 第 3 欄 σ_T
-  if (resolvedX !== 'nm') {
-    wl = wl.map((x) => toNm(x, resolvedX));
+  if (resolvedX !== 'nm') wl = wl.map((x) => toNm(x, resolvedX));
+  if (wl.length > 1 && wl.some((w, i) => i > 0 && w < wl[i - 1])) {
     const ord = argsort(wl);
     wl = ord.map((i) => wl[i]); T = ord.map((i) => T[i]); if (sig) sig = ord.map((i) => sig[i]);
   }
@@ -1017,7 +1102,18 @@ function varyNames(cfg) {
 }
 function simulate(job, R, Tdat) {
   const cfg = job.model, {d, T, sigT} = prepare(R, Tdat, job);
-  const mo = cfg.model_options || {}, layers = toLayers(cfg);
+  const mo = cfg.model_options || {}, fitCfg = cfg.fit || {}, wChk = fitCfg.weighting || {};
+  if (+(mo.bandwidth || 0) !== 0 || +(mo.angle_spread || 0) !== 0
+      || (mo.convolution_points != null && +mo.convolution_points !== 5)
+      || (mo.convolution_profile != null && mo.convolution_profile !== 'gaussian')) {
+    throw new Unsupported('JS 核心不支援頻寬／角度發散或自訂卷積設定，交由 Python 計算');
+  }
+  if ((R.depol && fitCfg.fit_depolarization !== false)
+      || (wChk.angle_weights && Object.keys(wChk.angle_weights).length)
+      || (wChk.wavelength_weights && wChk.wavelength_weights.length)) {
+    throw new Unsupported('JS 核心不支援去偏振或自訂角度／波長權重，交由 Python 計算');
+  }
+  const layers = toLayers(cfg);
   const back = mo.backside_reflections === 'inf' ? Infinity : +(mo.backside_reflections || 0);
   const res = calculate(layers, d.wavelength, d.angles.map((a) => a + (+mo.angle_offset || 0)),
     {nBack: back, firstFrac: mo.first_reflection ?? 1, wantT: T != null, thkuni: mo.thickness_nonuniformity});

@@ -266,7 +266,7 @@ class MultiFitter(Fitter):
                 success=bool(info['success']), message=info['message'],
                 mse=f._compute_wvase_mse(res.psi, res.delta, res.T, nv_k, res.depol),
                 chi_square=float('nan'),
-                n_data=f.data.psi.size * 2 + n_t,
+                n_data=int(np.sum(f._psi_ok) + np.sum(f._del_ok)) + n_t,
                 n_param=nv_k, n_iter=info['n_iter'],
                 params={n: sub[n].value for n in sub},
                 params_stderr={n: None for n in sub},
@@ -312,9 +312,12 @@ class MultiFitter(Fitter):
         if param not in base:
             raise KeyError(f'找不到參數 {param}（可用：{self._vary_names(base)}）')
         rows = []
+        has_expr = any(q.expr for q in base.values())
         for v in values:
             p0 = base.copy()
             p0[param].set(value=float(v), vary=False)
+            if has_expr:
+                p0.update_constraints()
             p_fit, _ = self._local_fit(self._residual_both, p0, max_iter, None, False)
             names = self._vary_names(p_fit)
             mse = self._joint_mse(p_fit, len(names))
