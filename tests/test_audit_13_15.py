@@ -18,13 +18,12 @@ sys.path.insert(0, str(WEB))
 # ---- #15：λ ↔ E 換算全專案只用 units.HC_eVnm ----
 
 def test_no_stray_hc_literals_in_code():
-    """webapi.py / core.js / index.html / gui/app.py 不再寫死 1239.84xxx（說明文字裡的 1239.84 除外）"""
+    """webapi.py / core.js / index.html 不再寫死 1239.84xxx（說明文字裡的 1239.84 除外）"""
     pat = re.compile(r'1239\.84\d*')
     files = {
         WEB / 'webapi.py': [],
         WEB / 'core.js': ['const HC = 1239.841984;'],   # core.js 唯一的定義，等於 units.HC_eVnm
         WEB / 'index.html': [],
-        ROOT / 'gui' / 'app.py': [],
     }
     for f, allowed in files.items():
         for ln, line in enumerate(f.read_text(encoding='utf-8').splitlines(), 1):

@@ -133,8 +133,3 @@ def test_pages_workflow_scopes_deploy_permissions():
     assert deploy_perms.get('pages') == 'write'
     assert deploy_perms.get('id-token') == 'write'
 
-
-def test_run_gui_wsl_bat_avoids_repo_shell_interpolation():
-    text = (ROOT / 'run_gui_wsl.bat').read_text(encoding='utf-8')
-    assert 'wsl.exe --cd' in text
-    assert '%REPO%' not in text

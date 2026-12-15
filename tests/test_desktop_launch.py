@@ -127,8 +127,14 @@ def test_desktop_cli_launch_compute_and_clean_shutdown(tmp_path):
         assert resp.status == 200
         _sse_until(resp, lambda m: m.get('type') == 'ready')
         kids = subprocess.run(['pgrep', '-P', str(proc.pid)], capture_output=True, text=True).stdout.split()
-        assert kids, '找不到計算子程序'
-        backend_pid = int(kids[0])
+        worker_kids = [
+            int(k) for k in kids
+            if 'resource_tracker' not in subprocess.run(
+                ['ps', '-o', 'args=', '-p', k], capture_output=True, text=True
+            ).stdout
+        ]
+        assert worker_kids, f'找不到計算子程序（kids={kids}）'
+        backend_pid = worker_kids[0]
 
         code, _ = _req(port, 'POST', '/api/msg', headers=auth,
                        body={'gen': gen, 'msg': {'id': 7, 'cmd': 'material_nk', 'args': ['"Si"', '[600]']}})

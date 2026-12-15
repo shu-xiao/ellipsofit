@@ -1,6 +1,5 @@
 """Regression tests for Code Review Batch 3 (GUI fixes & core/WebApp performance optimizations)."""
 import os
-import py_compile
 import sys
 from pathlib import Path
 
@@ -63,22 +62,6 @@ def test_nonideal_reuses_nk_table_across_thickness_and_angle():
     assert np.all(np.isfinite(res.psi))
     assert np.all(np.isfinite(res.delta))
     assert res.T is not None and np.all(np.isfinite(res.T))
-
-
-def test_gui_app_compiles_and_has_batch3_fixes():
-    """gui/app.py 語法正確且包含上傳簽章、YAML 防重載迴圈、active 檢查與完整預覽參數"""
-    app_path = ROOT / "gui" / "app.py"
-    py_compile.compile(str(app_path), doraise=True)
-    src = app_path.read_text(encoding="utf-8")
-    assert "_last_R_sig" in src and "_last_T_sig" in src
-    assert "_last_sess_sig" in src
-    assert "if osc.get('active', True) and osc.get('fit', True):" in src
-    assert "add_script_run_ctx" not in src
-    # _render_live_preview 應使用 OSC_PARAMS 並保留 style
-    idx_preview = src.index("def _render_live_preview():")
-    preview_src = src[idx_preview:idx_preview + 2800]
-    assert "OSC_PARAMS[o['type']]" in preview_src
-    assert "'style': o['style']" in preview_src
 
 
 def test_webapp_eps_drag_uses_raf():

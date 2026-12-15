@@ -157,7 +157,3 @@ def test_index_html_and_scripts_batch4_guards():
 
     bat = (ROOT / 'run_web_wsl.bat').read_text(encoding='utf-8')
     assert 'wsl.exe --cd "%~dp0."' in bat
-
-    desktop = (ROOT / 'ellipsofit.desktop').read_text(encoding='utf-8')
-    assert 'cd %k/..' not in desktop
-    assert 'Path=%k/..' not in desktop

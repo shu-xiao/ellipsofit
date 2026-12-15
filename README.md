@@ -81,7 +81,6 @@ pytest -q
 NODE_PATH=<playwright_node_modules> SITE_DIR=tests/ux/.site node tests/ux/ui_audit.js
 ```
 
-> 舊版 Streamlit 介面（`gui/app.py` / `run_gui.*`）僅保留相容，不再新增功能。
 
 ## License & Disclaimer
 
