@@ -52,7 +52,6 @@ Usage:
 """
 from __future__ import annotations
 
-import re
 import warnings
 from pathlib import Path
 
@@ -61,7 +60,7 @@ import numpy as np
 from .dispersion import (
     DispersionModel, Pointwise, GenOsc, GenOscOscillator, Pole,
 )
-from .units import nm_to_eV, eV_to_nm
+from .units import eV_to_nm
 
 
 # WVASE 振盪器類型對照
