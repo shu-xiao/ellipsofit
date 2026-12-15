@@ -103,7 +103,10 @@ def tauc_lorentz_eps(E, A, E0, C, Eg):
     ε1 為完整解析 KK（不含 ε∞）。WVASE 內部限制 Eg < E0、C < 2E0（Vol2 8-23 註 [b]）。
     """
     E = np.asarray(E, dtype=float)
+    A = float(A)
     E0 = float(E0)
+    if A == 0.0 or E0 <= 0.0 or abs(float(C)) < 1e-12:
+        return np.zeros(E.shape, dtype=complex)
     C = float(min(abs(C), 2 * E0 * (1 - 1e-9)))
     Eg = float(min(Eg, E0 * (1 - 1e-9)))
     Eg = max(Eg, 0.0)
@@ -254,12 +257,19 @@ def tanguy_eps(E, A, Eg, br, R, lng):
     g·(Eg − z)/R，並以 KK 一致性與 ε2 ≥ 0 測試驗證分支選擇。
     """
     E = np.asarray(E, dtype=float)
-    g = np.exp(lng)
+    A = float(A)
+    Eg = float(Eg)
+    R = float(R)
+    if A == 0.0 or R <= 0.0 or Eg <= 0.0:
+        return np.zeros(E.shape, dtype=complex)
+    g = np.exp(float(np.clip(lng, -30.0, 100.0)))
 
     def xi(z):
         u = g * (Eg - z) / R
         return 2.0 / (np.sqrt(u) + np.sqrt(u + 4.0))
 
-    z = E + 1j * br
-    bracket = _g_tilde(xi(z), g) + _g_tilde(xi(-z), g) - 2 * _g_tilde(xi(np.zeros_like(z)), g)
-    return A * np.sqrt(R) / z ** 2 * bracket
+    br_eff = max(abs(float(br)), 1e-12)
+    z = E + 1j * br_eff
+    g0 = _g_tilde(xi(0.0 + 0j), g)
+    bracket = _g_tilde(xi(z), g) + _g_tilde(xi(-z), g) - 2.0 * g0
+    return A * np.sqrt(R) / (z ** 2) * bracket

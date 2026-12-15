@@ -10,8 +10,6 @@ REM   To stop: double-click stop_gui_wsl.bat
 REM ============================================================
 
 set PORT=8501
-REM repo folder as a WSL path (the folder this .bat is in)
-for /f "delims=" %%i in ('wsl wslpath -a "%~dp0."') do set REPO=%%i
 
 echo ================================================
 echo   ellipsofit GUI - WSL Backend
@@ -27,8 +25,8 @@ wsl bash -c "mkdir -p ~/.streamlit && [ -f ~/.streamlit/credentials.toml ] || pr
 REM Kill any existing streamlit
 wsl bash -c "pkill -f streamlit 2>/dev/null; true"
 
-REM Launch WSL streamlit in minimized window via PowerShell (reliable quoting)
-powershell -Command "Start-Process -FilePath wsl.exe -ArgumentList 'bash','-c','cd "%REPO%" && ~/.local/bin/streamlit run gui/app.py --server.port %PORT% --browser.gatherUsageStats false' -WindowStyle Minimized"
+REM Launch WSL streamlit in minimized window safely via wsl.exe --cd (avoids shell quoting/injection)
+start "" /min wsl.exe --cd "%~dp0." python3 -m streamlit run gui/app.py --server.port %PORT% --browser.gatherUsageStats false
 
 REM Wait for server, then open browser
 echo Waiting 8 seconds for server to start...
