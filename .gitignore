@@ -67,3 +67,11 @@ tests/ux/out/
 
 # 本機待辦清單（不上傳）
 TODO.md
+
+
+# Windows 7 離線獨立版建置產物
+/dist/
+/browser/
+*.exe
+*.obj
+webapp/plotly-basic.min.js
