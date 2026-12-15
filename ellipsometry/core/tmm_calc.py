@@ -201,8 +201,12 @@ def calculate(layers: list[Layer],
     n_back = float(bs['n_reflections'])
     first_frac = float(bs['first_reflection'])
 
-    # 先預計算所有層的複數折射率 (Nw,)
+    # 先預計算所有層的複數折射率 (Nw,)；單軸各向異性層另取面外折射率 n_e
     nk_table = [_nk_cached(ly.material, wl, nk_cache) for ly in layers]
+    ne_table = [ly.material.n_complex_e(wl) if hasattr(ly.material, 'n_complex_e') else None
+                for ly in layers]
+    if not any(ne is not None for ne in ne_table):
+        ne_table = None
 
     substrate = layers[-1]
     substrate_finite = np.isfinite(substrate.thickness_nm)
@@ -212,7 +216,8 @@ def calculate(layers: list[Layer],
     if films_coherent:
         return _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
                                      compute_transmission, compute_R,
-                                     n_back, first_frac, nk_cache=nk_cache)
+                                     n_back, first_frac, nk_cache=nk_cache,
+                                     ne_table=ne_table)
 
     # ---------- 以下為舊版 fallback（中間有 incoherent 層）----------
 
@@ -341,7 +346,7 @@ def _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache
 
 def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
                           compute_transmission, compute_R, n_back, first_frac,
-                          nk_cache=None):
+                          nk_cache=None, ne_table=None):
     """膜層全相干時的向量化路徑（見 calculate docstring），所有 AOI 以 (Nw, Nang) 一次廣播"""
     Nw, Nang = len(wl), len(aoi_deg_list)
     substrate = layers[-1]
@@ -351,29 +356,34 @@ def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
     films_d = [ly.thickness_nm for ly in layers[1:-1]]
     n_sub = nk_table[-1]
     n_exit = np.ones_like(wl, dtype=complex)
+    films_ne = ne_table[1:-1] if ne_table is not None else None
+    ne_sub = ne_table[-1] if ne_table is not None else None
 
     if Nang > 0:
         theta_arr = np.deg2rad(np.asarray(aoi_deg_list, dtype=float))
         if not finite:
             cos_ov = _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache)
+            ne_full = ([None] + films_ne + [ne_sub]) if ne_table is not None else None
             o = coherent_full_vec([n_amb] + films_n + [n_sub],
                                   [np.inf] + films_d + [np.inf],
                                   theta_arr, wl, want_T=False,
-                                  cos_list_override=cos_ov)
+                                  cos_list_override=cos_ov, ne_list=ne_full)
         elif substrate.coherent:
             cos_ov = _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list,
                                           nk_cache, include_exit=True)
+            ne_full = ([None] + films_ne + [ne_sub, None]) if ne_table is not None else None
             o = coherent_full_vec([n_amb] + films_n + [n_sub, n_exit],
                                   [np.inf] + films_d + [substrate.thickness_nm, np.inf],
                                   theta_arr, wl, want_T=False,
-                                  cos_list_override=cos_ov)
+                                  cos_list_override=cos_ov, ne_list=ne_full)
         else:
             cos_ov = _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache)
             o = incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
                                          substrate.thickness_nm, n_exit,
                                          theta_arr, wl,
                                          n_back=n_back, first_frac=first_frac,
-                                         want_T=False, cos_fwd_override=cos_ov)
+                                         want_T=False, cos_fwd_override=cos_ov,
+                                         films_ne=films_ne, ne_sub=ne_sub)
         psi = np.rad2deg(o['psi'])
         delta = np.rad2deg(o['delta'])
         depol = o['depol']

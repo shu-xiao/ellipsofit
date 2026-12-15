@@ -172,6 +172,25 @@ def forward_cos(n, nsin):
     return np.where(forward, cos_t, -cos_t)
 
 
+def forward_cos_uniaxial(no, ne, nsin):
+    """c 軸垂直膜面單軸各向異性層（n_x=n_y=no, n_z=ne）的 p 偏振前進波因子 c_p = q_p / no。
+
+    色散關係：(nsin / ne)^2 + (q_p / no)^2 = 1  =>  c_p = sqrt(1 - (nsin / ne)^2)
+    相位與 TM 阻抗：q_p = no * c_p，Z_p = c_p / no。
+    當 ne is None 或 ne == no 時，恆等退化回各向同性 forward_cos(no, nsin)。
+    """
+    if ne is None:
+        return forward_cos(no, nsin)
+    no = np.asarray(no, dtype=complex)
+    ne = np.asarray(ne, dtype=complex)
+    sin_p = nsin / ne
+    cos_p = np.sqrt(1.0 - sin_p * sin_p + 0j)
+    q_p = no * cos_p
+    lossy = np.abs(q_p.imag) > 100 * _EPS
+    forward = np.where(lossy, q_p.imag > 0, q_p.real > 0)
+    return np.where(forward, cos_p, -cos_p)
+
+
 def _iface(pol, n_i, c_i, n_f, c_f):
     """介面 Fresnel r, t（與 tmm.interface_r / interface_t 同式）"""
     if pol == 's':
@@ -196,24 +215,39 @@ def _iface_r_sp(n_i, c_i, n_f, c_f):
     return r_s, r_p
 
 
-def _coh_r_sp_parratt(n_list: list, d_list: list, cos_list: list, wl_arr):
-    """相干堆疊僅算反射振幅 (r_s, r_p) 的精確 Airy / Parratt 遞推（s/p 共用單次 exp(2iδ)）
+def _coh_r_sp_parratt(n_list: list, d_list: list, cos_list: list, wl_arr,
+                      cos_p_list: Optional[list] = None):
+    """相干堆疊僅算反射振幅 (r_s, r_p) 的精確 Airy / Parratt 遞推。
 
-    支援 1D (Nw,) 或 2D (Nw, Nang) 廣播，與 coh_rt_vec 數學完全等價。
+    各向同性時（cos_p_list=None）s/p 共用單次 exp(2iδ)；
+    含 c 軸單軸各向異性層時，p 偏振改用 cos_p_list 與相位 q_p = n_o * cos_p。
     """
     N = len(n_list)
-    r_s, r_p = _iface_r_sp(n_list[N - 2], cos_list[N - 2],
-                           n_list[N - 1], cos_list[N - 1])
     c4pi = 4j * np.pi
+    if cos_p_list is None:
+        r_s, r_p = _iface_r_sp(n_list[N - 2], cos_list[N - 2],
+                               n_list[N - 1], cos_list[N - 1])
+        for i in range(N - 2, 0, -1):
+            phase = (c4pi * d_list[i]) * (n_list[i] * cos_list[i]) / wl_arr
+            e2 = np.exp(phase)
+            rs_i, rp_i = _iface_r_sp(n_list[i - 1], cos_list[i - 1],
+                                     n_list[i], cos_list[i])
+            xs = r_s * e2
+            r_s = (rs_i + xs) / (1.0 + rs_i * xs)
+            xp = r_p * e2
+            r_p = (rp_i + xp) / (1.0 + rp_i * xp)
+        return r_s, r_p
+
+    r_s, _ = _iface('s', n_list[N - 2], cos_list[N - 2], n_list[N - 1], cos_list[N - 1])
+    r_p, _ = _iface('p', n_list[N - 2], cos_p_list[N - 2], n_list[N - 1], cos_p_list[N - 1])
     for i in range(N - 2, 0, -1):
-        phase = (c4pi * d_list[i]) * (n_list[i] * cos_list[i]) / wl_arr
-        # 正常物理層 d>=0, Im(n·cos)>=0 → Re(phase) <= 0，|exp(phase)| <= 1 天然無溢位
-        e2 = np.exp(phase)
-        rs_i, rp_i = _iface_r_sp(n_list[i - 1], cos_list[i - 1],
-                                 n_list[i], cos_list[i])
-        xs = r_s * e2
+        e2_s = np.exp((c4pi * d_list[i]) * (n_list[i] * cos_list[i]) / wl_arr)
+        e2_p = np.exp((c4pi * d_list[i]) * (n_list[i] * cos_p_list[i]) / wl_arr)
+        rs_i, _ = _iface('s', n_list[i - 1], cos_list[i - 1], n_list[i], cos_list[i])
+        rp_i, _ = _iface('p', n_list[i - 1], cos_p_list[i - 1], n_list[i], cos_p_list[i])
+        xs = r_s * e2_s
         r_s = (rs_i + xs) / (1.0 + rs_i * xs)
-        xp = r_p * e2
+        xp = r_p * e2_p
         r_p = (rp_i + xp) / (1.0 + rp_i * xp)
     return r_s, r_p
 
@@ -334,7 +368,9 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
                              first_frac: float = 1.0,
                              want_T: bool = False,
                              want_R: bool = True,
-                             cos_fwd_override: list = None) -> dict:
+                             cos_fwd_override: list = None,
+                             films_ne: Optional[list] = None,
+                             ne_sub=None) -> dict:
     """ambient | 相干膜堆疊 | 非相干有限厚基板 | exit 的反射（與穿透）
 
     依 WVASE Gen_Data 章節 (Vol4 9-3/9-4, eq. 9.3/9.4)：各出射光束彼此非相干、
@@ -375,18 +411,35 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
     fwd_n = [n_ambient] + list(films_n) + [n_sub]
     fwd_d = [np.inf] + list(films_d) + [np.inf]
 
+    has_uniaxial = (ne_sub is not None) or (films_ne is not None and any(ne is not None for ne in films_ne))
+    if has_uniaxial:
+        _fne = [None] * len(films_n) if films_ne is None else list(films_ne)
+        if multi_ang:
+            _fne = [np.asarray(ne, dtype=complex)[:, None] if (ne is not None and np.ndim(ne) == 1) else ne for ne in _fne]
+            if ne_sub is not None and np.ndim(ne_sub) == 1:
+                ne_sub = np.asarray(ne_sub, dtype=complex)[:, None]
+        fwd_ne = [None] + _fne + [ne_sub]
+    else:
+        fwd_ne = None
+
     if normal_inc:
         cos_fwd = [1.0] * len(fwd_n)
+        cos_fwd_p = None
     elif cos_fwd_override is not None:
         cos_fwd = [c if c is not None else forward_cos(n, nsin)
                    for n, c in zip(fwd_n, cos_fwd_override)]
+        cos_fwd_p = ([forward_cos_uniaxial(no, ne, nsin) for no, ne in zip(fwd_n, fwd_ne)]
+                     if has_uniaxial else None)
     else:
         cos_fwd = [forward_cos(n, nsin) for n in fwd_n]
+        cos_fwd_p = ([forward_cos_uniaxial(no, ne, nsin) for no, ne in zip(fwd_n, fwd_ne)]
+                     if has_uniaxial else None)
     c_sub = cos_fwd[-1]
+    c_sub_p = cos_fwd_p[-1] if cos_fwd_p is not None else c_sub
 
-    # 快速路徑 1：只要反射且無背面光束（WVASE 預設 'E' 型）→ Airy/Parratt 遞推，s/p 共用 exp(2iδ)
+    # 快速路徑 1：只要反射且無背面光束（WVASE 預設 'E' 型）→ Airy/Parratt 遞推
     if want_R and (not want_T) and n_back <= 0:
-        rf_s, rf_p = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, wl_arr)
+        rf_s, rf_p = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, wl_arr, cos_p_list=cos_fwd_p)
         Spp = first_frac * (rf_p.real * rf_p.real + rf_p.imag * rf_p.imag)
         Sss = first_frac * (rf_s.real * rf_s.real + rf_s.imag * rf_s.imag)
         Sps = first_frac * (rf_p * np.conj(rf_s))
@@ -396,18 +449,30 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
     rev_n = fwd_n[::-1]
     rev_d = fwd_d[::-1]
     cos_rev = cos_fwd[::-1]
+    cos_rev_p = cos_fwd_p[::-1] if cos_fwd_p is not None else None
 
     c_exit = 1.0 if normal_inc else forward_cos(n_exit, nsin)
-    # 基板單程強度衰減
-    kz_sub = (2.0 * np.pi) * (n_sub * c_sub) / wl_arr
-    single_pass = np.exp(-2.0 * (kz_sub * d_sub).imag)
-    A = single_pass * single_pass          # 來回
+    # 基板單程強度衰減（s 與 p 偏振在單軸基板下分別計算）
+    kz_sub_s = (2.0 * np.pi) * (n_sub * c_sub) / wl_arr
+    single_pass_s = np.exp(-2.0 * (kz_sub_s * d_sub).imag)
+    A_s = single_pass_s * single_pass_s
+    if cos_fwd_p is not None and ne_sub is not None:
+        kz_sub_p = (2.0 * np.pi) * (n_sub * c_sub_p) / wl_arr
+        single_pass_p = np.exp(-2.0 * (kz_sub_p * d_sub).imag)
+        A_p = single_pass_p * single_pass_p
+        A_ps = single_pass_p * single_pass_s
+    else:
+        single_pass_p = single_pass_s
+        A_p = A_s
+        A_ps = A_s
 
-    # 預計算膜層相位指數 exp(-iδ)，正向/反向與 s/p 偏振共用（省 2×–4× 複數 exp）
+    # 預計算膜層相位指數 exp(-iδ)
     e_neg_fwd = _film_phase_eneg(fwd_n, fwd_d, cos_fwd, wl_arr)
     e_neg_rev = e_neg_fwd[::-1]
+    e_neg_fwd_p = _film_phase_eneg(fwd_n, fwd_d, cos_fwd_p, wl_arr) if cos_fwd_p is not None else e_neg_fwd
+    e_neg_rev_p = e_neg_fwd_p[::-1]
 
-    # 快速路徑 2：只要正向入射穿透率（theta0 == 0 時 Ts == Tp，cos 恆為 1.0）
+    # 快速路徑 2：只要正向入射穿透率（theta0 == 0 時 Ts == Tp，cos 恆為 1.0，不受 n_e 影響）
     if (not want_R) and want_T and normal_inc:
         _, tf, cf = coh_rt_vec('s', fwd_n, fwd_d, 0.0, wl_arr, cos_list=cos_fwd, e_neg_list=e_neg_fwd)
         rfr, _, _ = coh_rt_vec('s', rev_n, rev_d, 0.0, wl_arr, cos_list=cos_rev, e_neg_list=e_neg_rev)
@@ -416,17 +481,22 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
         Tb = power_T('s', tb, n_sub, 1.0, n_exit, 1.0)
         Rfr = rfr.real * rfr.real + rfr.imag * rfr.imag
         Rb = rb.real * rb.real + rb.imag * rb.imag
-        den = 1.0 - Rfr * Rb * A
+        den = 1.0 - Rfr * Rb * A_s
         ok = np.abs(den) > 1e-300
-        return {'T': np.where(ok, Tf * single_pass * Tb / np.where(ok, den, 1.0), 0.0)}
+        return {'T': np.where(ok, Tf * single_pass_s * Tb / np.where(ok, den, 1.0), 0.0)}
 
     out = {}
     coef = {}
     for pol in ('s', 'p'):
-        rf, tf, cf = coh_rt_vec(pol, fwd_n, fwd_d, nsin, wl_arr, cos_list=cos_fwd, e_neg_list=e_neg_fwd)
-        rfr, tfr, _ = coh_rt_vec(pol, rev_n, rev_d, nsin, wl_arr, cos_list=cos_rev, e_neg_list=e_neg_rev)
-        rb, tb = _iface(pol, n_sub, c_sub, n_exit, c_exit)
-        coef[pol] = dict(rf=rf, tf=tf, rfr=rfr, tfr=tfr, rb=rb, tb=tb, c0=cf[0])
+        c_f = cos_fwd_p if (pol == 'p' and cos_fwd_p is not None) else cos_fwd
+        c_r = cos_rev_p if (pol == 'p' and cos_rev_p is not None) else cos_rev
+        e_f = e_neg_fwd_p if pol == 'p' else e_neg_fwd
+        e_r = e_neg_rev_p if pol == 'p' else e_neg_rev
+        cs_sub = c_sub_p if pol == 'p' else c_sub
+        rf, tf, cf = coh_rt_vec(pol, fwd_n, fwd_d, nsin, wl_arr, cos_list=c_f, e_neg_list=e_f)
+        rfr, tfr, _ = coh_rt_vec(pol, rev_n, rev_d, nsin, wl_arr, cos_list=c_r, e_neg_list=e_r)
+        rb, tb = _iface(pol, n_sub, cs_sub, n_exit, c_exit)
+        coef[pol] = dict(rf=rf, tf=tf, rfr=rfr, tfr=tfr, rb=rb, tb=tb, c0=cf[0], csub=cs_sub)
 
     if want_R:
         p, s = coef['p'], coef['s']
@@ -435,16 +505,16 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
         zp = p['rfr'] * p['rb']
         zs = s['rfr'] * s['rb']
 
-        def pair_sum(rf1, rf2, t1, t2, z1, z2):
+        def pair_sum(rf1, rf2, t1, t2, z1, z2, A_eff):
             """Σ_beams X_1 · X_2*"""
-            c = t1 * np.conj(t2) * A
-            z = z1 * np.conj(z2) * A
+            c = t1 * np.conj(t2) * A_eff
+            z = z1 * np.conj(z2) * A_eff
             back = _beam_weight_sum(c, z, n_back) if n_back > 0 else np.zeros_like(c)
             return first_frac * rf1 * np.conj(rf2) + back
 
-        Spp = pair_sum(p['rf'], p['rf'], tp, tp, zp, zp).real
-        Sss = pair_sum(s['rf'], s['rf'], ts, ts, zs, zs).real
-        Sps = pair_sum(p['rf'], s['rf'], tp, ts, zp, zs)
+        Spp = pair_sum(p['rf'], p['rf'], tp, tp, zp, zp, A_p).real
+        Sss = pair_sum(s['rf'], s['rf'], ts, ts, zs, zs, A_s).real
+        Sps = pair_sum(p['rf'], s['rf'], tp, ts, zp, zs, A_ps)
 
         psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
         out.update(psi=psi, delta=delta, Spp=Spp, Sss=Sss, Sps=Sps, depol=depol)
@@ -453,13 +523,15 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
         T_pol = []
         for pol in ('s', 'p'):
             C = coef[pol]
-            Tf = power_T(pol, C['tf'], n_ambient, C['c0'], n_sub, c_sub)
-            Tb = power_T(pol, C['tb'], n_sub, c_sub, n_exit, c_exit)
+            sp_i = single_pass_p if pol == 'p' else single_pass_s
+            A_i = A_p if pol == 'p' else A_s
+            Tf = power_T(pol, C['tf'], n_ambient, C['c0'], n_sub, C['csub'])
+            Tb = power_T(pol, C['tb'], n_sub, C['csub'], n_exit, c_exit)
             Rfr = np.abs(C['rfr']) ** 2
             Rb = np.abs(C['rb']) ** 2
-            den = 1.0 - Rfr * Rb * A
+            den = 1.0 - Rfr * Rb * A_i
             ok = np.abs(den) > 1e-300
-            T_pol.append(np.where(ok, Tf * single_pass * Tb / np.where(ok, den, 1.0), 0.0))
+            T_pol.append(np.where(ok, Tf * sp_i * Tb / np.where(ok, den, 1.0), 0.0))
         out['T'] = 0.5 * (T_pol[0] + T_pol[1])
     return out
 
@@ -490,18 +562,23 @@ def stokes_to_ellips(Spp, Sss, Sps):
 
 def coherent_full_vec(n_list: list, d_list: list, theta0, wl_arr,
                       want_T: bool = False,
-                      cos_list_override: list = None) -> dict:
+                      cos_list_override: list = None,
+                      ne_list: Optional[list] = None) -> dict:
     """全相干堆疊（含有限厚 coherent 基板 + exit）的 Ψ, Δ, R（, T）
 
-    支援單一角度 float 或多角度 1D array (Nang,) 廣播。
+    支援單一角度 float 或多角度 1D array (Nang,) 廣播，並支援 c 軸單軸各向異性層（ne_list）。
     """
     wl_arr = np.asarray(wl_arr, dtype=float)
     multi_ang = np.ndim(theta0) > 0
+    has_uniaxial = ne_list is not None and any(ne is not None for ne in ne_list)
     if multi_ang:
         sin_t0 = np.sin(np.asarray(theta0, dtype=float))[None, :]
         if wl_arr.ndim == 1:
             wl_arr = wl_arr[:, None]
         n_list = [np.asarray(n, dtype=complex)[:, None] if np.ndim(n) == 1 else n for n in n_list]
+        if has_uniaxial:
+            ne_list = [np.asarray(ne, dtype=complex)[:, None] if (ne is not None and np.ndim(ne) == 1) else ne
+                       for ne in ne_list]
         nsin = n_list[0] * sin_t0
         normal_inc = False
     else:
@@ -511,14 +588,19 @@ def coherent_full_vec(n_list: list, d_list: list, theta0, wl_arr,
 
     if normal_inc:
         cos_list = [1.0] * len(n_list)
+        cos_p_list = None
     elif cos_list_override is not None:
         cos_list = [c if c is not None else forward_cos(n, nsin)
                     for n, c in zip(n_list, cos_list_override)]
+        cos_p_list = ([forward_cos_uniaxial(no, ne, nsin) for no, ne in zip(n_list, ne_list)]
+                      if has_uniaxial else None)
     else:
         cos_list = [forward_cos(n, nsin) for n in n_list]
+        cos_p_list = ([forward_cos_uniaxial(no, ne, nsin) for no, ne in zip(n_list, ne_list)]
+                      if has_uniaxial else None)
 
     if not want_T:
-        rs, rp = _coh_r_sp_parratt(n_list, d_list, cos_list, wl_arr)
+        rs, rp = _coh_r_sp_parratt(n_list, d_list, cos_list, wl_arr, cos_p_list=cos_p_list)
         psi, delta = _rho_to_psi_delta(rp, rs)
         return dict(psi=psi, delta=delta,
                     Spp=rp.real * rp.real + rp.imag * rp.imag,
@@ -528,7 +610,8 @@ def coherent_full_vec(n_list: list, d_list: list, theta0, wl_arr,
 
     res = {}
     for pol in ('s', 'p'):
-        r, t, cl = coh_rt_vec(pol, n_list, d_list, nsin, wl_arr, cos_list=cos_list)
+        cl_in = cos_p_list if (pol == 'p' and cos_p_list is not None) else cos_list
+        r, t, cl = coh_rt_vec(pol, n_list, d_list, nsin, wl_arr, cos_list=cl_in)
         res[pol] = (r, t, cl)
     rs, rp = res['s'][0], res['p'][0]
     psi, delta = _rho_to_psi_delta(rp, rs)

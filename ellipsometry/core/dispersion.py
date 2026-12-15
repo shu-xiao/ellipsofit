@@ -1151,7 +1151,34 @@ def create_dispersion(spec, *, layer_resolver=None) -> DispersionModel:
             ema_type=str(spec.get('ema_type', p.get('ema_type', 'bruggeman'))),
             depolarization=float(p.get('depolarization', spec.get('depolarization', 1.0 / 3.0))),
         )
+    if model == 'uniaxial':
+        ord_spec = spec.get('ordinary', p.get('ordinary', p.get('o', p.get('no'))))
+        ext_spec = spec.get('extraordinary', p.get('extraordinary', p.get('e', p.get('ne'))))
+        if ord_spec is None or ext_spec is None:
+            raise ValueError('uniaxial 模型需要指定 ordinary 與 extraordinary 色散模型')
+        mat_o = create_dispersion(ord_spec, layer_resolver=layer_resolver)
+        mat_e = create_dispersion(ext_spec, layer_resolver=layer_resolver)
+        return Uniaxial(ordinary=mat_o, extraordinary=mat_e)
     raise ValueError(f'未知色散模型: {model}')
+
+
+@dataclass
+class Uniaxial(DispersionModel):
+    """c 軸垂直膜面的單軸各向異性材料（面內 n_o = n_x = n_y，面外 n_e = n_z）
+
+    s 偏振僅感測 ordinary (n_o)；p 偏振同時感測 ordinary (n_o) 與 extraordinary (n_e)。
+    """
+    ordinary: DispersionModel
+    extraordinary: DispersionModel
+
+    def epsilon(self, wavelength_nm: np.ndarray) -> np.ndarray:
+        return self.ordinary.epsilon(wavelength_nm)
+
+    def n_complex(self, wavelength_nm: np.ndarray) -> np.ndarray:
+        return self.ordinary.n_complex(wavelength_nm)
+
+    def n_complex_e(self, wavelength_nm: np.ndarray) -> np.ndarray:
+        return self.extraordinary.n_complex(wavelength_nm)
 
 
 # =============================================================================
@@ -1190,6 +1217,11 @@ class MaterialLibrary:
 
         if name == 'air':
             model: DispersionModel = Constant(n=1.0, k=0.0)
+        elif isinstance(name, str) and name.lower() in ('sapphire_uniaxial', 'al2o3_uniaxial'):
+            model = Uniaxial(
+                ordinary=cls.get('Sapphire_o_Sellmeier', method=method),
+                extraordinary=cls.get('Sapphire_e_Sellmeier', method=method),
+            )
         else:
             real_name = 'Sapphire_o_Sellmeier' if name == 'sapphire' else name
             if (not isinstance(real_name, str) or not real_name
