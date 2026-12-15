@@ -90,6 +90,12 @@ nav.modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 #ptab tr.og2{background:light-dark(rgba(12,166,120,.055),rgba(110,231,183,.07))}
 #ptab tr.og3{background:light-dark(rgba(232,89,12,.055),rgba(251,146,60,.08))}
 #ptab tr.og4{background:light-dark(rgba(174,62,201,.055),rgba(216,180,254,.08))}
+#ptab tr.fixedRow{color:var(--mute)}
+.fixedTag{font-size:11px;background:var(--zone);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:6px;color:var(--mute);font-weight:500;white-space:nowrap}
+.fileBar{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:7px 11px;margin:0 0 10px;background:var(--zone);border:1px solid var(--line);border-radius:8px;font-size:13px}
+.filePill{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%}
+.filePill b{color:var(--ink);font-weight:600;word-break:break-all}
+.filePill .ftag{font-size:11px;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--mute);white-space:nowrap}
 body.m-auto .manual,body.m-man .autoonly{display:none!important}
 #autoInfo button{white-space:nowrap}
 .cand{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--bg)}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
@@ -196,6 +202,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
   </div>
   <div class="grid2">
    <div><label for="autoSub">基板</label><select id="autoSub"></select></div>
+   <div id="autoSoiBox" hidden><label for="autoSoiThk">SOI 的 SiO₂ 厚度 nm</label><div class="row" style="gap:6px;align-items:center"><input type="number" step="any" id="autoSoiThk" value="300" min="0" placeholder="例如 300" style="flex:1;min-width:5em"><label class="row" style="margin:0;white-space:nowrap"><input type="checkbox" id="autoSoiFit"> 納入擬合</label></div></div>
    <div id="autoLayerBox"><label for="autoLayer">要擬合的膜</label><select id="autoLayer"></select></div>
    <div><label for="autoMat">薄膜材料類別</label><select id="autoMat"><option value="metal">金屬</option><option value="semiconductor">半導體</option><option value="insulator">絕緣體／透明</option></select></div>
    <div id="autoThkBox"><label for="autoThk">大約厚度 nm</label><input type="number" step="any" id="autoThk" placeholder="不知道就留空或填 0（自動）"></div>
@@ -371,6 +378,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
  </details>
 </aside>
 <div class="out">
+ <div id="loadedFiles" class="fileBar" hidden></div>
  <div class="row" id="msView" hidden style="margin-bottom:8px"></div>
  <div class="kpis" id="kpis"></div>
  <div class="note" id="enzInfo" style="margin:-4px 0 10px"></div>
@@ -706,6 +714,25 @@ function showRXUnit(resolvedX, isWvase, selected) {
  $('rXUnit').value = selected;
  $('rXUnitInfo').textContent = resolvedX === 'ev' ? '橫軸已由 eV 換算為 nm' : `橫軸：${resolvedX || 'nm'}`;
 }
+function renderLoadedFiles() {
+ const el = $('loadedFiles'); if (!el) return;
+ const pills = [];
+ if (uploaded.R) {
+  const wl = dataInfo && dataInfo.wavelength;
+  const meta = wl && wl.length ? `（${wl.length} 點，${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm，${(dataInfo.angles || []).join('°, ')}°）` : '';
+  pills.push(`<span class="filePill"><span class="ftag">反射 R</span><b>${esc(uploaded.R.name)}</b><span class="note" style="margin:0">${esc(meta)}</span></span>`);
+ }
+ if (uploaded.T) {
+  const used = $('useT') && $('useT').checked;
+  pills.push(`<span class="filePill"><span class="ftag">穿透 T</span><b>${esc(uploaded.T.name)}</b>${used ? '' : '<span class="note" style="margin:0">（未納入擬合）</span>'}</span>`);
+ }
+ if (uploaded.mats && uploaded.mats.length) {
+  pills.push(`<span class="filePill"><span class="ftag">自訂材料</span><b>${esc(uploaded.mats.map(m => m.name).join('、'))}</b></span>`);
+ }
+ el.hidden = !pills.length;
+ el.innerHTML = pills.join('');
+}
+if ($('useT')) $('useT').addEventListener('change', renderLoadedFiles);
 async function setReflection(f, xUnit = 'auto') {
  setStatus('讀取資料…');
  if (f.name !== 'demo_R.dat' && clearDemoSub()) { save(); renderLayers(); }
@@ -733,7 +760,8 @@ async function setReflection(f, xUnit = 'auto') {
   ensurePy();   // 有資料就可能要擬合：背景開始載 Python（不擋畫面）
   const wl = dataInfo.wavelength;
   $('angleBox').innerHTML = dataInfo.angles.map((a,i)=>`<label class="row"><input type="checkbox" class="ang" data-a="${a}" checked> ${esc(a)}°</label>`).join('');
-  $('dataInfo').textContent = `${f.name}：${wl.length} 個波長（${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm），角度 ${dataInfo.angles.join('°, ')}°` + (dataInfo.depol ? '，含 %Depol' : '');
+  $('dataInfo').innerHTML = `<b>${esc(f.name)}</b>：${wl.length} 個波長（${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm），角度 ${dataInfo.angles.join('°, ')}°` + (dataInfo.depol ? '，含 %Depol' : '');
+  renderLoadedFiles();
   rangeFromData();
   setStatus('資料已載入'); lastRes = null; enz = []; showEnz(); drawData();
  } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = readErrorHtml(f, e); }
@@ -841,6 +869,7 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
   save(); renderLayers(); syncAutoSub();
  }
  $('tXUnit').value = xUnit; showTUnit(resolved, isWvase, resolvedX, xUnit);
+ renderLoadedFiles();
  if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, 'auto', xUnit]); }
 }
 $('fT').onchange = async (e) => {
@@ -885,7 +914,7 @@ $('fMat').onchange = async (e) => {
     const t = EFCore.parseCsvTable(new TextDecoder().decode(f.bytes)); EFCore.registerTable(f.stem, t.wl, t.n, t.k);
     if (pyReady) { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); }
    } else { const p = await call('upload', f); await call('register_material', [f.stem, p]); }   // .mat 交給 Python 解析
-   uploaded.mats.push(f); if (!materials.includes(f.stem)) materials = [...materials, f.stem].sort(); setStatus(`材料 ${f.stem} 已加入`);
+   uploaded.mats.push(f); if (!materials.includes(f.stem)) materials = [...materials, f.stem].sort(); setStatus(`材料 ${f.stem} 已加入`); renderLoadedFiles();
   }
   catch(err) { setStatus(`材料 ${file.name} 讀取失敗：${err.error||err.message||err}`); }
  }
@@ -1342,16 +1371,27 @@ function syncPMode() { document.querySelectorAll('[data-pmode]').forEach(b => { 
 document.querySelectorAll('[data-pmode]').forEach(b => b.onclick = () => { pMode = b.dataset.pmode; try { localStorage.setItem('ef_pmode', pMode); } catch(e) {} syncPMode(); if (lastRes && lastRes.kind === 'fit') showResult(); });
 syncPMode();
 function layerLabel(i) { const n = model.layers.length, L = model.layers[i]; return i === n-1 ? '基板' : (L && L.name) || 'L'+i; }
-function pRows(r, mode) {
+function pRows(r, mode, includeFixed = true) {
  let layers = r.layers_cfg;
  if (!layers) { try { layers = buildConfig().job.model.layers; } catch(e) { layers = []; } }
- try { return EFCore.paramRows(layers, {params: r.params, vary: r.vary, correlation: r.correlation, corr_names: r.corr_names, start: r.start}, mode, {fom90: r.fom90 || {}, stat90: r.stat90 || {}}); }
- catch(e) { return r.vary.map(n => ({key: n, layer: null, label: null, unit: null, direct: true, value: r.params[n], start: (r.start || {})[n], err: {fom90: (r.fom90 || {})[n], stat90: (r.stat90 || {})[n]}})); }
+ try { return EFCore.paramRows(layers, {params: r.params, vary: r.vary, correlation: r.correlation, corr_names: r.corr_names, start: r.start}, mode, {fom90: r.fom90 || {}, stat90: r.stat90 || {}}, {includeFixed}); }
+ catch(e) {
+  const vary = r.vary || [], varySet = new Set(vary);
+  const rows = vary.map(n => ({key: n, layer: null, label: null, unit: null, direct: true, fixed: false, value: r.params[n], start: (r.start || {})[n], err: {fom90: (r.fom90 || {})[n], stat90: (r.stat90 || {})[n]}}));
+  if (includeFixed && r.params) {
+   for (const n of Object.keys(r.params)) {
+    if (varySet.has(n) || (n.startsWith('MO__') && +r.params[n] === 0)) continue;
+    rows.push({key: n, layer: null, label: null, unit: null, direct: true, fixed: true, value: r.params[n], start: null, err: {fom90: null, stat90: null}});
+   }
+  }
+  return rows;
+ }
 }
-const singleFilm = () => model.layers.length <= 3;
+const singleFilm = () => model.layers.slice(1, -1).filter(L => !L.soiOx).length <= 1;
 const rowName = (row) => {
  if (row.layer == null) return pname(row.key);
- const pre = singleFilm() && row.layer > 0 && row.layer < model.layers.length - 1 ? '' : `${layerLabel(row.layer)} · `;
+ const L = model.layers[row.layer];
+ const pre = singleFilm() && row.layer > 0 && row.layer < model.layers.length - 1 && !(L && L.soiOx) ? '' : `${layerLabel(row.layer)} · `;
  return `${pre}${row.label}${row.unit ? ' (' + row.unit + ')' : ''}`;
 };
 function rowGroupClass(row) {
@@ -1360,7 +1400,7 @@ function rowGroupClass(row) {
  return 'og' + ((+m[1] % 4) + 1);
 }
 function primaryFilmKpis() {
- const films = model.layers.slice(1, -1);
+ const films = model.layers.slice(1, -1).filter(L => !L.soiOx);
  const main = films.find(L => L.kind !== 'ema') || films[0];
  const thk = main && main.thk ? num(main.thk.v, null) : null;
  let eg = null;
@@ -1401,7 +1441,15 @@ function showResult() {
    const m = row.key.match(/^(L\d+__oscillators_\d+)#0$/);
    return m ? [...new Set(r.vary.filter(n => n.startsWith(m[1] + '__')).map(warn).filter(Boolean))].join('、') : '';
   };
-  $('ptab').tBodies[0].innerHTML = pRows(r, pMode).map(row => { const w = rowWarn(row), e = row.err.fom90, st = row.err.stat90, cls = [rowGroupClass(row), w ? 'pwarn' : ''].filter(Boolean).join(' '); return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${e!=null?'± '+fmt(e):'—'}</td><td class="num">${st!=null?'± '+fmt(st):'—'}</td><td class="num">${fmt(row.start)}</td></tr>`; }).join('') || '<tr><td colspan="5" class="note">沒有勾選要擬合的參數</td></tr>';
+  $('ptab').tBodies[0].innerHTML = pRows(r, pMode, true).map(row => {
+   const w = row.fixed ? '' : rowWarn(row), e = row.err.fom90, st = row.err.stat90;
+   const cls = [rowGroupClass(row), row.fixed ? 'fixedRow' : '', w ? 'pwarn' : ''].filter(Boolean).join(' ');
+   const badge = row.fixed ? '<span class="fixedTag">固定</span>' : '';
+   const fomCell = row.fixed ? '固定' : (e != null ? '± ' + fmt(e) : '—');
+   const statCell = row.fixed ? '—' : (st != null ? '± ' + fmt(st) : '—');
+   const startCell = row.fixed ? '—' : fmt(row.start);
+   return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${badge}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${fomCell}</td><td class="num">${statCell}</td><td class="num">${startCell}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="note">沒有參數</td></tr>';
   const cn = r.corr_names || [];
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
   const g = r.global_results || [];
@@ -1414,7 +1462,7 @@ function showResult() {
 $('copyRes').onclick = async () => {
  const r = lastRes; if (!r) return;
  const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差`];
- pRows(r, pMode).forEach(row => lines.push(`${rowName(row)}\t${row.value ?? ''}\t${row.err.fom90 ?? ''}\t${row.err.stat90 ?? ''}`));
+ pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : (row.err.fom90 ?? '')}\t${row.fixed ? '' : (row.err.stat90 ?? '')}`));
  copyText(lines.join('\n'), '結果');
 };
 $('copyCurve').onclick = () => {
@@ -2512,8 +2560,9 @@ async function autoA(final = true) {
 }
 function fillAutoLayers() {
  const n = model.layers.length, cur = $('autoLayer').value;
- $('autoLayer').innerHTML = model.layers.map((L, i) => i > 0 && i < n-1 ? `<option value="${i}">${esc(L.name || 'L'+i)}</option>` : '').join('');
- if (cur && +cur > 0 && +cur < n-1) $('autoLayer').value = cur;
+ const opts = model.layers.map((L, i) => i > 0 && i < n-1 && !L.soiOx ? `<option value="${i}">${esc(L.name || 'L'+i)}</option>` : '').filter(Boolean);
+ $('autoLayer').innerHTML = opts.join('');
+ if (cur && +cur > 0 && +cur < n-1 && !(model.layers[+cur] && model.layers[+cur].soiOx)) $('autoLayer').value = cur;
 }
 let autoSpeed = 'Q';
 const autoModeNow = () => autoSpeed === 'Q' ? 'Q' : 'AB';   // Full：從過去紀錄找起點 + 逐步建模，一起比較
@@ -2544,25 +2593,71 @@ function syncAutoMode() {
  fillAutoLayers(); syncAutoSub();
  if (typeof syncSlowWarn === 'function') syncSlowWarn();
 }
-// 基板下拉選單 ↔ 模型最後一層
+// 基板下拉選單 ↔ 模型最後一層（含 SOI = SiO₂ 埋氧層 + Si 基板）
+function findSoiOxIndex() {
+ const n = model.layers.length;
+ if (n < 4) return -1;
+ const ox = model.layers[n - 2], sub = model.layers[n - 1];
+ if (ox && ox.soiOx && sub && /^Si(licon|_Palik)?$/i.test(sub.material || '')) return n - 2;
+ return -1;
+}
 function syncAutoSub() {
  const n = model.layers.length, S = model.layers[n-1];
+ const soiIdx = findSoiOxIndex();
  const common = SUBS.filter(([m]) => materials.includes(m) || materials.length <= 2); // Python 載入前清單還沒回來，常用基板照樣列出
- const o = (m, l) => `<option value="${esc(m)}" ${m === S.material ? 'selected' : ''}>${esc(l || m)}</option>`;
- $('autoSub').innerHTML = `<optgroup label="常用基板">${common.map(([m, l]) => o(m, l)).join('')}</optgroup><optgroup label="全部材料">${materials.filter(m => m !== 'air' && !common.some(c => c[0] === m)).map(m => o(m)).join('')}</optgroup>`;
+ const o = (m, l, sel) => `<option value="${esc(m)}" ${sel ? 'selected' : ''}>${esc(l || m)}</option>`;
+ const soiOpt = o('__SOI__', 'SOI（SiO₂ / Si）', soiIdx >= 0);
+ $('autoSub').innerHTML = `<optgroup label="常用基板">${common.map(([m, l]) => o(m, l, soiIdx < 0 && m === S.material)).join('')}${soiOpt}</optgroup><optgroup label="全部材料">${materials.filter(m => m !== 'air' && !common.some(c => c[0] === m)).map(m => o(m, m, soiIdx < 0 && m === S.material)).join('')}</optgroup>`;
+ if ($('autoSoiBox')) {
+  $('autoSoiBox').hidden = soiIdx < 0;
+  if (soiIdx >= 0) {
+   if ($('autoSoiThk')) $('autoSoiThk').value = model.layers[soiIdx].thk.v;
+   if ($('autoSoiFit')) $('autoSoiFit').checked = !!model.layers[soiIdx].thk.fit;
+  }
+ }
  const back = num(S.subThk, 0) > 0;
  $('autoBack').checked = back;
  if (back) $('autoBackThk').value = S.subThk;
  $('autoBackThk').disabled = !back;   // 沒勾背面反射時厚度不生效
- $('autoLayerBox').hidden = n <= 3;
+ const filmCount = model.layers.slice(1, -1).filter(L => !L.soiOx).length;
+ $('autoLayerBox').hidden = filmCount <= 1;
 }
 function setSub() {
+ const v = $('autoSub').value;
+ const soiIdx = findSoiOxIndex();
+ if (v === '__SOI__') {
+  const siMat = materials.includes('Si') ? 'Si' : (materials.includes('Silicon') ? 'Silicon' : 'Si');
+  const oxMat = materials.includes('SiO2') ? 'SiO2' : (materials.includes('SiO2_thermal') ? 'SiO2_thermal' : 'SiO2');
+  const oxThk = Math.max(0, num($('autoSoiThk') && $('autoSoiThk').value, 300));
+  const oxFit = !!($('autoSoiFit') && $('autoSoiFit').checked);
+  if (soiIdx >= 0) {
+   model.layers[soiIdx].material = oxMat;
+   model.layers[soiIdx].thk.v = oxThk;
+   model.layers[soiIdx].thk.fit = oxFit;
+  } else {
+   model.layers.splice(model.layers.length - 1, 0, {kind:'lib', name:'SiO₂ (SOI)', material:oxMat, thk:P(oxThk, oxFit, 0, 5000), soiOx:true});
+  }
+  model.layers[model.layers.length - 1].material = siMat;
+  if ($('autoSoiBox')) $('autoSoiBox').hidden = false;
+ } else {
+  if (soiIdx >= 0) model.layers.splice(soiIdx, 1);
+  model.layers[model.layers.length - 1].material = v;
+  if ($('autoSoiBox')) $('autoSoiBox').hidden = true;
+ }
  const S = model.layers[model.layers.length - 1];
- S.material = $('autoSub').value;
  S.subThk = $('autoBack').checked ? String(num($('autoBackThk').value, 1)) : '';
- save(); renderLayers();
+ save(); renderLayers(); fillAutoLayers();
+ if (jsData.R) livePreview();
 }
 $('autoSub').onchange = setSub; $('autoBack').onchange = setSub; $('autoBackThk').onchange = setSub;
+if ($('autoSoiFit')) $('autoSoiFit').onchange = setSub;
+if ($('autoSoiThk')) {
+ $('autoSoiThk').onchange = setSub;
+ $('autoSoiThk').oninput = () => {
+  const idx = findSoiOxIndex();
+  if (idx >= 0) { model.layers[idx].thk.v = Math.max(0, num($('autoSoiThk').value, 300)); save(); if (jsData.R) livePreview(); }
+ };
+}
 $('autoMat').onchange = syncAutoMode; $('autoThk').oninput = syncAutoMode;
 // 大切換：Auto fit ／ 手動建模
 let uiMode = localStorage.getItem('ef_mode') || 'auto';
