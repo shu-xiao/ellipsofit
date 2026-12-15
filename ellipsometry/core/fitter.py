@@ -17,7 +17,7 @@ MSE 公式（與 WVASE 對齊）：
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -32,7 +32,7 @@ from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
                         numerical_jacobian, wvase_statistics)
 from .dispersion import (
     DispersionModel, create_dispersion, ema_ref_target,
-    GenOsc, Cauchy, Drude, Constant, EMA,
+    GenOsc, TaucLorentz, Cauchy, Drude, Constant, EMA,
 )
 
 
@@ -85,6 +85,77 @@ class FitResult:
     stop_reason: str = ''
     depol_fit: Optional[np.ndarray] = None   # 模型 %Depol（(Nw, Nangle)）
     depol_meas: Optional[np.ndarray] = None
+    # ---- 殘差自相關與物理邊界診斷 ----
+    resid_lag1: float = float('nan')         # 沿波長方向 lag-1 殘差自相關（白雜訊≈0，系統誤差→1）
+    resid_dw: float = float('nan')           # Durbin-Watson 統計量（白雜訊≈2，強正自相關→0）
+    warnings: list = field(default_factory=list)
+
+
+def residual_autocorrelation(r) -> tuple:
+    """計算 1D 殘差序列的 (lag1_autocorr, durbin_watson)。
+
+    白雜訊期望值：lag1 ≈ 0，DW ≈ 2；若存在模型結構性系統偏差，lag1 → +1 且 DW → 0。
+    """
+    arr = np.asarray(r, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if arr.size < 3:
+        return float('nan'), float('nan')
+    centered = arr - float(np.mean(arr))
+    denom = float(np.dot(centered, centered))
+    if denom <= 0.0:
+        lag1 = float('nan')
+    else:
+        lag1 = float(np.dot(centered[:-1], centered[1:]) / denom)
+    ss = float(np.dot(arr, arr))
+    if ss <= 0.0:
+        dw = float('nan')
+    else:
+        diff = np.diff(arr)
+        dw = float(np.dot(diff, diff) / ss)
+    return lag1, dw
+
+
+def check_tauc_lorentz_bounds(layers: list) -> list:
+    """檢查擬合後層堆疊中的 Tauc-Lorentz 參數是否違反 WVASE 物理區間（Eg < E0、C < 2·E0）。
+
+    不介入 LM 殘差（避免破壞收斂與 Jacobian 方向），改以非侵入式後置診斷回報。
+    """
+    diags = []
+    for li, ly in enumerate(layers or []):
+        mat = getattr(ly, 'material', None)
+        lname = getattr(ly, 'name', f'layer[{li}]')
+        if isinstance(mat, GenOsc):
+            for oi, osc in enumerate(getattr(mat, 'oscillators', []) or []):
+                if getattr(osc, 'type', None) != 'tauc_lorentz':
+                    continue
+                e0 = float(getattr(osc, 'en', 0.0))
+                c = float(getattr(osc, 'br', 0.0))
+                eg = getattr(osc, 'Eg', None)
+                eg = float(mat.Egap if eg is None else eg)
+                if e0 > 0.0:
+                    if eg >= e0:
+                        diags.append(
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): Eg ({eg:.4g} eV) >= E0 ({e0:.4g} eV)"
+                        )
+                    if c >= 2.0 * e0:
+                        diags.append(
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): C ({c:.4g} eV) >= 2·E0 ({2.0 * e0:.4g} eV)"
+                        )
+        elif isinstance(mat, TaucLorentz):
+            for oi, osc in enumerate(getattr(mat, 'oscillators', []) or []):
+                e0 = float(osc.get('E0', 0.0))
+                c = float(osc.get('C', osc.get('gamma', 0.5)))
+                eg = float(osc.get('Eg', mat.Eg))
+                if e0 > 0.0:
+                    if eg >= e0:
+                        diags.append(
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): Eg ({eg:.4g} eV) >= E0 ({e0:.4g} eV)"
+                        )
+                    if c >= 2.0 * e0:
+                        diags.append(
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): C ({c:.4g} eV) >= 2·E0 ({2.0 * e0:.4g} eV)"
+                        )
+    return diags
 
 
 # =============================================================================
@@ -1441,6 +1512,25 @@ class Fitter:
                 s9 = f' ／ ± {stat90[pname]:.4g}' if stat90 else ''
                 print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}')
 
+        # 沿波長排序計算 Ψ 殘差自相關與 Durbin-Watson（各角度取平均）
+        wl_order = np.argsort(self.data.wavelength)
+        lag1_vals, dw_vals = [], []
+        for j in range(self.data.psi.shape[1]):
+            r_psi = (final_calc.psi[:, j] - self.data.psi[:, j])[wl_order]
+            l1, dw = residual_autocorrelation(r_psi)
+            if np.isfinite(l1):
+                lag1_vals.append(l1)
+            if np.isfinite(dw):
+                dw_vals.append(dw)
+        resid_lag1 = float(np.mean(lag1_vals)) if lag1_vals else float('nan')
+        resid_dw = float(np.mean(dw_vals)) if dw_vals else float('nan')
+
+        fit_warnings = check_tauc_lorentz_bounds(final_layers)
+        if getattr(final_calc, 'approx_delta', False):
+            fit_warnings.append(
+                "Intermediate incoherent film: Δ is approximated from the top coherent sub-stack only."
+            )
+
         return FitResult(
             success=bool(info['success']),
             message=info['message'],
@@ -1472,6 +1562,9 @@ class Fitter:
             stop_reason=info['reason'],
             depol_fit=(100.0 * final_calc.depol) if final_calc.depol is not None else None,
             depol_meas=getattr(self.data, 'depol', None),
+            resid_lag1=resid_lag1,
+            resid_dw=resid_dw,
+            warnings=fit_warnings,
         )
 
 

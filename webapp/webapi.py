@@ -310,6 +310,8 @@ def fit(cfg_json: str, progress=None) -> str:
         'psi_fit': r.psi_fit, 'delta_fit': r.delta_fit,
         'T_meas': r.T_meas, 'T_fit': r.T_fit,
         'nk': _nk_of_layers(r.layers, r.wavelength),
+        'resid_lag1': r.resid_lag1, 'resid_dw': r.resid_dw,
+        'warnings': r.warnings,
         'auto_thickness': [{'layer': i, 'start': t} for i, t, _ in auto]}))
 
 

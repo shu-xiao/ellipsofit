@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from collections import OrderedDict
 
+import warnings
+
 import numpy as np
 from scipy.special import dawsn, psi as _digamma
 
@@ -86,12 +88,31 @@ def harmonic_eps(E, num, en, br):
     return num / (en ** 2 - E ** 2 + 0.25 * br ** 2 - 1j * br * E)
 
 
+def check_tolo_passivity(elo: float, blo: float, eto: float, bto: float) -> list:
+    """檢查 TOLO 振盪器是否違反被動性必要條件（Elo >= Eto 且 Blo >= Bto，對應 Im(ε) >= 0）。"""
+    issues = []
+    if float(elo) < float(eto):
+        issues.append(f"Elo ({elo:g}) < Eto ({eto:g})")
+    if float(blo) < float(bto):
+        issues.append(f"Blo ({blo:g}) < Bto ({bto:g})")
+    return issues
+
+
 def tolo_eps(E, amp, elo, blo, eto, bto):
     """TOLO：A·(Elo² − E² − iBlo·E)/(Eto² − E² − iBto·E)（A 已含 style 換算）
 
     依手冊 8-19 的單項形式加到 GenOsc 總和（多個 TOLO 在文獻中是相乘，WVASE 的實作
     是否相乘手冊未說明，這裡依手冊方程式逐項相加）。
+    若違反被動性條件（Elo < Eto 或 Blo < Bto），維持 WVASE 公式不變但發出 UserWarning。
     """
+    issues = check_tolo_passivity(elo, blo, eto, bto)
+    if issues:
+        warnings.warn(
+            f"TOLO oscillator violates passivity condition ({', '.join(issues)}); "
+            "Im(ε) may become negative.",
+            UserWarning,
+            stacklevel=2,
+        )
     E = np.asarray(E, dtype=float)
     return amp * (elo ** 2 - E ** 2 - 1j * blo * E) / (eto ** 2 - E ** 2 - 1j * bto * E)
 

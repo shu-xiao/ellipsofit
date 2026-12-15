@@ -26,6 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
+import warnings
+
 import numpy as np
 import tmm
 
@@ -73,6 +75,7 @@ class TMMResult:
     # 強度量（Mueller 相加用）：Σ|rp|²、Σ|rs|²、Σ rp·rs*，(Nw, Nangle)
     S_pp: Optional[np.ndarray] = None
     S_ss: Optional[np.ndarray] = None
+    approx_delta: bool = False         # 中間層為非相干時，Δ 僅由頂部相干子堆疊近似
     S_ps: Optional[np.ndarray] = None
 
 
@@ -267,10 +270,18 @@ def calculate(layers: list[Layer],
             inc = tmm.inc_tmm('s', n_list, d_T, c_T, 0.0, wlam)
             T[i] = inc['T']
 
+    warnings.warn(
+        "Intermediate incoherent film detected: Δ is approximated from the top coherent "
+        "sub-stack only (approx_delta=True); phase contributions below the incoherent layer "
+        "are neglected.",
+        UserWarning,
+        stacklevel=3,
+    )
     return TMMResult(
         wavelength=wl, angles=list(aoi_deg_list),
         psi=psi, delta=delta, T=T, R_unp=R_unp,
         layers=layers,
+        approx_delta=True,
     )
 
 
