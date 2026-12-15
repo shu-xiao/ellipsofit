@@ -282,7 +282,12 @@ function genoscTerm(o, E, egapDefault) {
 function pchipSlopes(x, y) {
   // scipy PchipInterpolator 的導數（內點加權調和平均，端點三點公式）
   const n = x.length, h = [], m = [], d = new Float64Array(n);
-  for (let i = 0; i < n - 1; i++) { h.push(x[i + 1] - x[i]); m.push((y[i + 1] - y[i]) / h[i]); }
+  if (n < 2) return d;
+  for (let i = 0; i < n - 1; i++) {
+    const dx = x[i + 1] - x[i];
+    h.push(dx);
+    m.push(dx === 0 ? 0 : (y[i + 1] - y[i]) / dx);
+  }
   if (n === 2) { d[0] = d[1] = m[0]; return d; }
   for (let k = 1; k < n - 1; k++) {
     if (Math.sign(m[k - 1]) !== Math.sign(m[k]) || m[k - 1] === 0 || m[k] === 0) { d[k] = 0; continue; }
@@ -290,7 +295,9 @@ function pchipSlopes(x, y) {
     d[k] = (w1 + w2) / (w1 / m[k - 1] + w2 / m[k]);
   }
   const edge = (h0, h1, m0, m1) => {
-    let dd = ((2 * h0 + h1) * m0 - h0 * m1) / (h0 + h1);
+    const denom = h0 + h1;
+    if (denom === 0) return 0;
+    let dd = ((2 * h0 + h1) * m0 - h0 * m1) / denom;
     if (Math.sign(dd) !== Math.sign(m0)) dd = 0;
     else if (Math.sign(m0) !== Math.sign(m1) && Math.abs(dd) > Math.abs(3 * m0)) dd = 3 * m0;
     return dd;
@@ -319,12 +326,22 @@ function registerTable(name, wl, n, k) {
 }
 function parseCsvTable(text) {
   // Pointwise.from_csv：欄名 wavelength_nm, n, k
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const lines = String(text || '').split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) throw new Error('CSV 內容為空');
   const head = lines[0].split(',').map((s) => s.trim());
   const iw = head.indexOf('wavelength_nm'), in_ = head.indexOf('n'), ik = head.indexOf('k');
   if (iw < 0 || in_ < 0 || ik < 0) throw new Error('CSV 需要欄名 wavelength_nm, n, k');
+  const need = Math.max(iw, in_, ik);
   const wl = [], n = [], k = [];
-  for (const l of lines.slice(1)) { const p = l.split(',').map(Number); if (p.length > ik && p.every(isFinite)) { wl.push(p[iw]); n.push(p[in_]); k.push(p[ik]); } }
+  for (const l of lines.slice(1)) {
+    const raw = l.split(',');
+    if (raw.length <= need) continue;
+    const sw = raw[iw].trim(), sn = raw[in_].trim(), sk = raw[ik].trim();
+    if (!sw || !sn || !sk) continue;
+    const vw = Number(sw), vn = Number(sn), vk = Number(sk);
+    if (isFinite(vw) && isFinite(vn) && isFinite(vk)) { wl.push(vw); n.push(vn); k.push(vk); }
+  }
+  if (wl.length < 2) throw new Error('CSV 有效數據不足 2 筆');
   return {wl, n, k};
 }
 function loadLibrary(json) { for (const [name, t] of Object.entries(json)) registerTable(name, t.wl, t.n, t.k); }
@@ -720,6 +737,7 @@ function readWvaseLong(lines, xUnit = 'auto') {
     cur.rows.push(p.map(Number));
   }
   if (!secs.length) throw new Error('找不到任何 "AOI = xxx" 區段');
+  if (!secs[0].rows.length) throw new Error('AOI 區段沒有數據行');
   const resolvedX = xUnit === 'auto' ? headerXUnit(lines) : xUnit;
   let ref = secs[0].rows.map((r) => r[0]), Nw = ref.length;
   for (const s of secs.slice(1)) if (s.rows.length !== Nw || s.rows.some((r, i) => Math.abs(r[0] - ref[i]) > 1e-6)) throw new Error(`AOI=${s.aoi}° 與第一段的波長不一致`);
@@ -732,6 +750,7 @@ function readWvaseLong(lines, xUnit = 'auto') {
 function readWvaseWide(lines, xUnit = 'auto') {
   const resolvedX = xUnit === 'auto' ? headerXUnit(lines) : xUnit;
   const body = lines.map((l) => l.split('%')[0].trim()).filter((l) => l && l[0] !== '#');
+  if (!body.length) throw new Error('寬格式檔案沒有數據行');
   const header = body[0].split(/\s+/);
   if (header.every(isNum)) throw new Error('寬格式必須有 header（例如 Psi_65, Del_65）');
   const cols = {psi: {}, delta: {}, sigma_psi: {}, sigma_delta: {}};
@@ -742,6 +761,7 @@ function readWvaseWide(lines, xUnit = 'auto') {
   });
   const angles = Object.keys(cols.psi).map(Number).sort((a, b) => a - b);
   if (!angles.length) throw new Error('寬格式 header 找不到 Psi_xx 欄');
+  if (angles.some((a) => cols.delta[a] == null)) throw new Error('寬格式缺少對應角度的 Del_xx 欄');
   const rows = body.slice(1).map((l) => l.split(/\s+/).map(Number)).filter((r) => r.length === header.length && r.every(isFinite));
   let wl = rows.map((r) => r[0]), ord = wl.map((_, i) => i);
   if (resolvedX !== 'nm') { wl = wl.map((x) => toNm(x, resolvedX)); ord = argsort(wl); wl = ord.map((i) => wl[i]); }

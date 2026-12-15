@@ -126,6 +126,7 @@ import webapi
 
 const ready = init().catch(e => post({type: 'fatal', error: String(e && e.message || e)}));
 let uploadSeq = 0;
+const uploadHistory = [];
 
 self.onmessage = async (ev) => {
   const {id, cmd, args} = ev.data;
@@ -138,9 +139,14 @@ self.onmessage = async (ev) => {
       // 替換成底線後撞名覆蓋，同時保留原本的檔名 basename 供角度／ΨΔ 判斷使用。
       const dir = '/upload/u' + (++uploadSeq);
       py.FS.mkdirTree(dir);
-      const safe = String(args.name || 'file').replace(/[^\w.\-]/g, '_') || 'file';
+      const safe = String(args.name || 'file').replace(/[^\w.\-]/g, '_').replace(/^\.+/, '') || 'file';
       const path = dir + '/' + safe;
       py.FS.writeFile(path, new Uint8Array(args.bytes));
+      uploadHistory.push({dir, path});
+      while (uploadHistory.length > 24) {
+        const old = uploadHistory.shift();
+        try { py.FS.unlink(old.path); py.FS.rmdir(old.dir); } catch (_) {}
+      }
       out = path;
     } else if (cmd === 'fit') {
       const progress = (s) => post({type: 'progress', id, data: JSON.parse(s)});
