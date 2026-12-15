@@ -52,7 +52,7 @@ jobs:
           # workflow_run 時部署 Tests 測過的那個提交；手動部署用 main 目前的版本
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 

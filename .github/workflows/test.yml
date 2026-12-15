@@ -37,7 +37,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -65,7 +65,7 @@ jobs:
           cat "$RUNNER_TEMP/pyodide-req.txt"
 
       - name: Setup Python ${{ steps.v.outputs.python }} (Pyodide ${{ steps.v.outputs.pyodide }})
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ steps.v.outputs.python }}
 
