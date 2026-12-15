@@ -158,7 +158,7 @@ def _effective_max_iter(max_iter: int, coarse: bool = False) -> int:
     return min(max(scaled, AUTOFIT_MIN_ITER), active)
 
 
-def _fit(cfg, data, T, max_iter=40, coarse: bool = False):
+def _fit(cfg, data, T, max_iter=40, coarse: bool = False, compute_stats: Optional[bool] = None):
     c = copy.deepcopy(cfg)
     c.setdefault('fit', {})
     c['fit'].update({'engine': 'wvase', 'max_iter': _effective_max_iter(max_iter, coarse=coarse), 'target': 'both'})
@@ -169,7 +169,13 @@ def _fit(cfg, data, T, max_iter=40, coarse: bool = False):
     conv.setdefault('initial_lambda', 1e-3)
     c['fit']['convergence'] = conv
     f = Fitter(c, data, T)
-    return f.fit(verbose=False)
+    do_stats = (not coarse) if compute_stats is None else bool(compute_stats)
+    if do_stats:
+        return f.fit(verbose=False)
+    try:
+        return f.fit(verbose=False, compute_stats=False)
+    except TypeError:
+        return f.fit(verbose=False)
 
 
 SCAN_POINTS = 40          # 厚度起點掃描只用這麼多個波長（均勻抽樣），最好的起點再用全部數據精修
@@ -805,7 +811,7 @@ def fit_to_eps(E, eps, e1, oscs):
 
 def _full_fit(cfg, idx, data, T, thk, e1, oscs, say, label):
     say(f'{label}：固定厚度擬合振盪器')
-    r1 = _fit(_with_film(cfg, idx, genosc_spec(e1, oscs), thk, False), data, T, max_iter=40)
+    r1 = _fit(_with_film(cfg, idx, genosc_spec(e1, oscs), thk, False), data, T, max_iter=40, compute_stats=False)
     t1, e1, oscs = _read_back(r1, idx, e1, oscs)
     say(f'{label}：全部參數一起擬合')
     r2 = _fit(_with_film(cfg, idx, genosc_spec(e1, oscs), thk, True), data, T, max_iter=60)
@@ -1547,7 +1553,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         thk, rep = _quick_read_back(r0, idx, rep0)
         if fix_first or not direct:
             say(f'{name}：固定厚度擬合色散')
-            r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30)
+            r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, False, thk_bounds), data, T, 30, compute_stats=False)
             _, rep = _quick_read_back(r1, idx, rep)
         say(f'{name}：整個模型（厚度 + 全部振盪器）直接一起擬合')
         rbest = _fit(_with_film(base_cfg, idx, quick_spec(rep), thk, True, thk_bounds), data, T, 60)
@@ -1557,7 +1563,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     def full_from_thk(th_init: float):
         """從原始起始色散 + 指定厚度出發：先固定厚度擬色散，再全部放開（避開同時動厚度掉進局部極小）"""
         say(f'{name}：厚度固定 {th_init:g} nm 先擬色散')
-        r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th_init, False, thk_bounds), data, T, 30)
+        r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th_init, False, thk_bounds), data, T, 30, compute_stats=False)
         _, rep1 = _quick_read_back(r1, idx, rep0)
         say(f'{name}：厚度 {th_init:g} nm 起點全部參數放開精修')
         r2 = _fit(_with_film(base_cfg, idx, quick_spec(rep1), th_init, True, thk_bounds), data, T, 60)
@@ -1910,7 +1916,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                 c1 = _with_film(c1, idx + 1, base_cand['material_spec'], base_thk, True, thk_bounds)
             else:
                 c1 = _with_film(c1, idx + 1, quick_spec(rep_b, fit=False), base_thk, True, thk_bounds)
-            r1 = _fit(c1, data, T, 20)
+            r1 = _fit(c1, data, T, 20, compute_stats=False)
             rt1 = float(r1.params.get(f'L{idx}__thickness', 2.0))
             ft1 = float(r1.params.get(f'L{idx + 1}__thickness', base_thk))
 

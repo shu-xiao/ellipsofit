@@ -447,25 +447,34 @@ def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmissio
     Sps = np.zeros((Nw, Nang), dtype=complex)
     T = np.zeros(Nw) if compute_transmission else None
     got_T = False
+    # 將角度發散軸攤平為單次向量化角度列表（避免在 a_axis 上重複跑多次 TMM）
+    n_a = len(a_axis)
+    flat_aois = [a + da for da, _ in a_axis for a in aoi_deg_list]
+    wa_arr = np.array([wa for _, wa in a_axis], dtype=float)
+
     # 以波長位移為外層：每個 shift 只算一次 nk_table，避免在 t_axis × a_axis 重算最多 25×
     for shift, wb in b_axis:
         wl_k = _shifted_wl(wl, shift, nk_cache)
         nk_table = [_nk_cached(ly.material, wl_k, nk_cache) for ly in layers]
         for (scale, wt), lys in zip(t_axis, scaled_layers):
-            for ia, (da, wa) in enumerate(a_axis):
-                want_T = compute_transmission and ia == 0
-                res = _calculate_vectorized(
-                    lys, nk_table, wl_k, [a + da for a in aoi_deg_list],
-                    compute_transmission=want_T, compute_R=False,
-                    n_back=n_back, first_frac=first_frac,
-                )
-                ww = wt * wb * wa
+            res = _calculate_vectorized(
+                lys, nk_table, wl_k, flat_aois,
+                compute_transmission=compute_transmission, compute_R=False,
+                n_back=n_back, first_frac=first_frac, nk_cache=nk_cache,
+            )
+            w_tb = wt * wb
+            if n_a == 1:
+                ww = w_tb * wa_arr[0]
                 Spp += ww * res.S_pp
                 Sss += ww * res.S_ss
                 Sps += ww * res.S_ps
-                if want_T and res.T is not None:
-                    T += (wt * wb) * res.T     # T 在 0°，不受 AOI 發散影響
-                    got_T = True
+            else:
+                Spp += w_tb * np.tensordot(res.S_pp.reshape(Nw, n_a, Nang), wa_arr, axes=([1], [0]))
+                Sss += w_tb * np.tensordot(res.S_ss.reshape(Nw, n_a, Nang), wa_arr, axes=([1], [0]))
+                Sps += w_tb * np.tensordot(res.S_ps.reshape(Nw, n_a, Nang), wa_arr, axes=([1], [0]))
+            if compute_transmission and res.T is not None:
+                T += w_tb * res.T     # T 在 0°，不受 AOI 發散影響
+                got_T = True
     psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
     return TMMResult(wavelength=wl, angles=list(aoi_deg_list),
                      psi=np.rad2deg(psi), delta=np.rad2deg(delta),

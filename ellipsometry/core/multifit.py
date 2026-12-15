@@ -20,8 +20,9 @@ from typing import Optional
 import lmfit
 import numpy as np
 
-from .fitter import Fitter, FitResult, _combine_rt_residuals
-from .wvase_fit import WVASE_FIT_DEFAULTS, wvase_statistics
+from .fitter import (Fitter, FitResult, _combine_rt_residuals,
+                     _combine_stat_parts, statistical_errors)
+from .wvase_fit import WVASE_FIT_DEFAULTS, numerical_jacobian, wvase_statistics
 
 
 @dataclass
@@ -202,7 +203,7 @@ class MultiFitter(Fitter):
 
     # ---------- 主流程 ----------
 
-    def fit(self, verbose: bool = True, abort_check=None) -> MultiFitResult:
+    def fit(self, verbose: bool = True, abort_check=None, compute_stats: bool = True) -> MultiFitResult:
         residual_fn = self._residual_both
         params_init = self.params
         global_results = None
@@ -219,15 +220,41 @@ class MultiFitter(Fitter):
         mse0 = self._joint_mse(params_fit, 0)
 
         fom = corr = stat = None
-        if names:
-            x = np.array([params_fit[n].value for n in names])
-            st = wvase_statistics(
-                self._params_fun(params_fit, names, self._wvase_stat_residual),
-                x, [params_fit[n].min for n in names], [params_fit[n].max for n in names],
-                mse, self.convergence['derivative_increment'])
+        if compute_stats and names:
+            nv = len(names)
+            u_E0, a_E, u_T0, a_T = self._stat_parts_raw(params_fit)
+            u0, a, group = _combine_stat_parts(u_E0, a_E, u_T0, a_T, nv)
+
+            def u_of(p):
+                return _combine_stat_parts(*self._stat_parts_raw(p), nv)[0]
+
+            x = np.array([params_fit[n].value for n in names], dtype=float)
+            lo = np.array([params_fit[n].min for n in names], dtype=float)
+            hi = np.array([params_fit[n].max for n in names], dtype=float)
+            deriv_inc = self.convergence['derivative_increment']
+            fun_u = self._params_fun(params_fit, names, u_of)
+            J_u, _ = numerical_jacobian(fun_u, x, u0, lo, hi, deriv_inc)
+            if u_T0 is None or u_T0.size == 0:
+                J_wvase = J_u
+            else:
+                dof_E = max(u_E0.size - nv, 1)
+                dof_T = max(u_T0.size - nv, 1)
+                dof_tot = max(u_E0.size + u_T0.size - nv, 1)
+                t_weights = []
+                for f in self.fitters:
+                    if f._T_has_ok:
+                        n_tk = int(np.sum(f._T_ok))
+                        t_w = np.broadcast_to(f._T_stat_scale * f._sigma_T_eff(f._T_ok), (n_tk,))
+                        t_weights.append(t_w)
+                w_scale = np.concatenate([
+                    np.full(u_E0.size, np.sqrt(dof_tot / dof_E)),
+                    np.concatenate(t_weights) * np.sqrt(dof_tot / dof_T),
+                ])
+                J_wvase = w_scale[:, None] * J_u
+            st = wvase_statistics(None, x, lo, hi, mse, deriv_inc, J=J_wvase)
             fom = dict(zip(names, st['fom90']))
             corr = st['correlation']
-            stat = dict(zip(names, self._statistical_errors(params_fit, names)['stat90']))
+            stat = dict(zip(names, statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u)['stat90']))
 
         samples = []
         for k, f in enumerate(self.fitters):

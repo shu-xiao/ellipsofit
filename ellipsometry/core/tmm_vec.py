@@ -218,14 +218,26 @@ def _coh_r_sp_parratt(n_list: list, d_list: list, cos_list: list, wl_arr):
     return r_s, r_p
 
 
+def _film_phase_eneg(n_list: list, d_list: list, cos_list: list, wl_arr) -> list:
+    """預計算膜層 1..N-2 的 exp(-iδ)（正反向與 s/p 偏振共用，避免重複呼叫 np.exp）"""
+    out = []
+    for i in range(1, len(n_list) - 1):
+        delta = (2.0 * np.pi * d_list[i]) * (n_list[i] * cos_list[i]) / wl_arr
+        delta = np.where(delta.imag > 35, delta.real + 35j, delta)
+        out.append(np.exp(-1j * delta))
+    return out
+
+
 def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr,
-               cos_list: Optional[list] = None):
+               cos_list: Optional[list] = None,
+               e_neg_list: Optional[list] = None):
     """相干堆疊的振幅 r, t，整批波長向量化（tmm.coh_tmm 的 transfer matrix 寫法）
 
     n_list : list of (Nw,) complex，第一、最後一層為半無限
     d_list : list of float (nm)，首尾為 inf（不使用）
     nsin   : (Nw,) 或 scalar，Snell 不變量 n0·sinθ0
     cos_list : 選用，預先算好的每層 forward_cos（s/p 偏振與正反向可共用）
+    e_neg_list : 選用，預先算好的每膜層 exp(-iδ)（長度 N-2，s/p 與正反向可共用）
     回傳 (r, t, cos_list)
     """
     if cos_list is None:
@@ -244,14 +256,17 @@ def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr,
     d = inv_t01
     log_scale = None
     for i in range(1, N - 1):
-        delta = (2.0 * np.pi * d_list[i]) * (n_list[i] * cos_list[i]) / wl_arr
-        # 與 tmm.coh_tmm 相同：單程吸收超過 e^-35 視為不透光，夾住 Im(δ) 避免溢位成 NaN
-        delta = np.where(delta.imag > 35, delta.real + 35j, delta)
+        if e_neg_list is not None:
+            e_neg = e_neg_list[i - 1]
+        else:
+            delta = (2.0 * np.pi * d_list[i]) * (n_list[i] * cos_list[i]) / wl_arr
+            # 與 tmm.coh_tmm 相同：單程吸收超過 e^-35 視為不透光，夾住 Im(δ) 避免溢位成 NaN
+            delta = np.where(delta.imag > 35, delta.real + 35j, delta)
+            e_neg = np.exp(-1j * delta)
         r_i, t_i = _iface(pol, n_list[i], cos_list[i], n_list[i + 1], cos_list[i + 1])
         ti_zero = np.abs(t_i) < 1e-300
         any_t_zero = any_t_zero | ti_zero
         # e^{+iδ} = 1 / e^{-iδ}，每層只需算 1 次複數 exp（原本 2 次）
-        e_neg = np.exp(-1j * delta)
         inv_t = np.where(ti_zero, 1.0, 1.0 / np.where(ti_zero, 1.0, t_i))
         em = e_neg * inv_t
         ep = inv_t / e_neg
@@ -381,10 +396,14 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
     single_pass = np.exp(-2.0 * (kz_sub * d_sub).imag)
     A = single_pass * single_pass          # 來回
 
+    # 預計算膜層相位指數 exp(-iδ)，正向/反向與 s/p 偏振共用（省 2×–4× 複數 exp）
+    e_neg_fwd = _film_phase_eneg(fwd_n, fwd_d, cos_fwd, wl_arr)
+    e_neg_rev = e_neg_fwd[::-1]
+
     # 快速路徑 2：只要正向入射穿透率（theta0 == 0 時 Ts == Tp，cos 恆為 1.0）
     if (not want_R) and want_T and normal_inc:
-        _, tf, cf = coh_rt_vec('s', fwd_n, fwd_d, 0.0, wl_arr, cos_list=cos_fwd)
-        rfr, _, _ = coh_rt_vec('s', rev_n, rev_d, 0.0, wl_arr, cos_list=cos_rev)
+        _, tf, cf = coh_rt_vec('s', fwd_n, fwd_d, 0.0, wl_arr, cos_list=cos_fwd, e_neg_list=e_neg_fwd)
+        rfr, _, _ = coh_rt_vec('s', rev_n, rev_d, 0.0, wl_arr, cos_list=cos_rev, e_neg_list=e_neg_rev)
         rb, tb = _iface('s', n_sub, 1.0, n_exit, 1.0)
         Tf = power_T('s', tf, n_ambient, 1.0, n_sub, 1.0)
         Tb = power_T('s', tb, n_sub, 1.0, n_exit, 1.0)
@@ -395,23 +414,28 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
     out = {}
     coef = {}
     for pol in ('s', 'p'):
-        rf, tf, cf = coh_rt_vec(pol, fwd_n, fwd_d, nsin, wl_arr, cos_list=cos_fwd)
-        rfr, tfr, _ = coh_rt_vec(pol, rev_n, rev_d, nsin, wl_arr, cos_list=cos_rev)
+        rf, tf, cf = coh_rt_vec(pol, fwd_n, fwd_d, nsin, wl_arr, cos_list=cos_fwd, e_neg_list=e_neg_fwd)
+        rfr, tfr, _ = coh_rt_vec(pol, rev_n, rev_d, nsin, wl_arr, cos_list=cos_rev, e_neg_list=e_neg_rev)
         rb, tb = _iface(pol, n_sub, c_sub, n_exit, c_exit)
         coef[pol] = dict(rf=rf, tf=tf, rfr=rfr, tfr=tfr, rb=rb, tb=tb, c0=cf[0])
 
     if want_R:
-        def pair_sum(P, S):
-            """Σ_beams X_P · X_S*"""
-            c = (P['tf'] * P['rb'] * P['tfr']) * np.conj(S['tf'] * S['rb'] * S['tfr']) * A
-            z = (P['rfr'] * P['rb']) * np.conj(S['rfr'] * S['rb']) * A
-            back = _beam_weight_sum(c, z, n_back) if n_back > 0 else np.zeros_like(c)
-            return first_frac * P['rf'] * np.conj(S['rf']) + back
-
         p, s = coef['p'], coef['s']
-        Spp = pair_sum(p, p).real
-        Sss = pair_sum(s, s).real
-        Sps = pair_sum(p, s)
+        tp = p['tf'] * p['rb'] * p['tfr']
+        ts = s['tf'] * s['rb'] * s['tfr']
+        zp = p['rfr'] * p['rb']
+        zs = s['rfr'] * s['rb']
+
+        def pair_sum(rf1, rf2, t1, t2, z1, z2):
+            """Σ_beams X_1 · X_2*"""
+            c = t1 * np.conj(t2) * A
+            z = z1 * np.conj(z2) * A
+            back = _beam_weight_sum(c, z, n_back) if n_back > 0 else np.zeros_like(c)
+            return first_frac * rf1 * np.conj(rf2) + back
+
+        Spp = pair_sum(p['rf'], p['rf'], tp, tp, zp, zp).real
+        Sss = pair_sum(s['rf'], s['rf'], ts, ts, zs, zs).real
+        Sps = pair_sum(p['rf'], s['rf'], tp, ts, zp, zs)
 
         psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
         out.update(psi=psi, delta=delta, Spp=Spp, Sss=Sss, Sps=Sps, depol=depol)
