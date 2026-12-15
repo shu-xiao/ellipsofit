@@ -926,24 +926,39 @@ def ema_epsilon(eps_a: np.ndarray, eps_b: np.ndarray,
         # (ε - εa) / [εa + q(ε - εa)] = f · (εb - εa) / [εa + q(εb - εa)]
         if q <= 0.0:
             return (1.0 - f) * ea + f * eb
+        q_eff = min(q, 1.0)
         diff = eb - ea
-        num = ea * (ea + (q + f * (1.0 - q)) * diff)
-        den = ea + q * (1.0 - f) * diff
-        return num / den
+        num = ea * (ea + (q_eff + f * (1.0 - q_eff)) * diff)
+        den = ea + q_eff * (1.0 - f) * diff
+        den_ok = np.abs(den) > 1e-30
+        return np.where(den_ok, num / np.where(den_ok, den, 1.0), 0.0 + 0j)
 
     # Bruggeman：(1-f)(εa-ε)/[ε+q(εa-ε)] + f(εb-ε)/[ε+q(εb-ε)] = 0
     # 整理為二次式：(1-q)ε² - Bε - q εa εb = 0，B = (1-f-q)εa + (f-q)εb
     if q <= 0.0:
         return (1.0 - f) * ea + f * eb
     if q >= 1.0:
-        return (ea * eb) / (f * ea + (1.0 - f) * eb)
+        den = f * ea + (1.0 - f) * eb
+        den_ok = np.abs(den) > 1e-30
+        return np.where(den_ok, (ea * eb) / np.where(den_ok, den, 1.0), 0.0 + 0j)
 
-    B = (1.0 - f - q) * ea + (f - q) * eb
-    disc = B * B + 4.0 * q * (1.0 - q) * ea * eb
-    s = np.sqrt(disc)
-    inv2 = 0.5 / (1.0 - q)
-    r1 = (B + s) * inv2
-    r2 = (B - s) * inv2
+    def _bruggeman_roots(e_a, e_b):
+        B_ = (1.0 - f - q) * e_a + (f - q) * e_b
+        disc_ = B_ * B_ + 4.0 * q * (1.0 - q) * e_a * e_b
+        s_ = np.sqrt(disc_)
+        # 選與 B 同向的較大根避免 q → 1⁻ 時 B − s 災難性抵消，另一根改用韋達定理
+        same_dir = (B_.real * s_.real + B_.imag * s_.imag) >= 0.0
+        s_aligned = np.where(same_dir, s_, -s_)
+        r_big = (B_ + s_aligned) * (0.5 / (1.0 - q))
+        big_ok = np.abs(r_big) > 1e-300
+        r_small = np.where(
+            big_ok,
+            (-q * e_a * e_b) / ((1.0 - q) * np.where(big_ok, r_big, 1.0)),
+            0.0 + 0j,
+        )
+        return r_big, r_small
+
+    r1, r2 = _bruggeman_roots(ea, eb)
 
     # 物理分枝：對被動介質（Im εa, Im εb ≥ 0），Bruggeman 為 Herglotz 函數，
     # 物理根滿足 Im(ε) ≥ 0，非物理根滿足 Im(ε) ≤ 0；
@@ -964,10 +979,7 @@ def ema_epsilon(eps_a: np.ndarray, eps_b: np.ndarray,
         delta = 1e-9 * scale[real_tie]
         eap = ea[real_tie] + 1j * delta
         ebp = eb[real_tie] + 1j * delta
-        Bp = (1.0 - f - q) * eap + (f - q) * ebp
-        sp = np.sqrt(Bp * Bp + 4.0 * q * (1.0 - q) * eap * ebp)
-        rp1 = (Bp + sp) * inv2
-        rp2 = (Bp - sp) * inv2
+        rp1, rp2 = _bruggeman_roots(eap, ebp)
         rp = np.where(rp1.imag >= rp2.imag, rp1, rp2)
         use_r1[real_tie] = np.abs(r1[real_tie] - rp) <= np.abs(r2[real_tie] - rp)
     out = np.where(use_r1, r1, r2)

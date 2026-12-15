@@ -108,6 +108,8 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
     small = 0
     if m == 0:
         return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='no_params', history=history)
+    if not np.isfinite(mse):
+        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='non_finite', history=history)
     while it < max_iter:
         if abort_check is not None and abort_check():
             reason = 'aborted'
@@ -138,7 +140,7 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
         if not accepted:
             reason = 'no_improvement'
             break
-        improvement = (mse - mse_try) / mse if mse > 0 else 0.0
+        improvement = (mse - mse_try) / mse if (np.isfinite(mse) and mse > 0) else 0.0
         x, r, mse = x_try, r_try, mse_try
         history.append(mse)
         lam = max(lam / 10.0, 1e-12)
@@ -199,6 +201,8 @@ def wvase_lm(fun: Callable, x0, lo, hi,
     history = [mse]
     if m == 0:
         return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='no_params', history=history)
+    if not np.isfinite(mse):
+        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='non_finite', history=history)
     span = np.where(np.isfinite(hi - lo), hi - lo, 1.0)
     tau = float(boundary_fraction)
     lam = lam0
@@ -226,7 +230,7 @@ def wvase_lm(fun: Callable, x0, lo, hi,
             break
         Af = A[np.ix_(free, free)]
         gf = g[free]
-        Df = np.diag(np.diag(Af))
+        Df = np.diag(np.maximum(np.diag(Af), 1e-30))
         accepted = False
         for _ in range(16):
             step = np.zeros(m)
@@ -250,7 +254,7 @@ def wvase_lm(fun: Callable, x0, lo, hi,
         if not accepted:
             reason = 'no_improvement'
             break
-        improvement = (mse - mse_try) / mse if mse > 0 else 0.0
+        improvement = (mse - mse_try) / mse if (np.isfinite(mse) and mse > 0) else 0.0
         x, r, mse = x_try, r_try, mse_try
         history.append(mse)
         lam = max(lam / 10.0, 1e-12)

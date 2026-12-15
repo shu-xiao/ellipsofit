@@ -237,40 +237,35 @@ def calculate(layers: list[Layer],
     R_unp = np.zeros((Nw, Nang)) if compute_R else None
     T = np.zeros(Nw) if compute_transmission else None
 
-    # 加速 A：預判堆疊類型
-    has_incoherent = any(c == 'i' for c in c_R[1:-1]) or \
-                     (substrate_finite and 'i' in c_R[-2:])
+    # 頂部相干子堆疊（到第一個 incoherent 層為止，用來算 Δ，避免厚非相干層／基板引入假 Fabry-Perot 震盪）
+    first_inc = next(i for i, c in enumerate(c_R[1:], start=1) if c == 'i')
+    n_coh_top = n_arrays_R[:first_inc + 1]
+    d_coh_top = d_R[:first_inc] + [np.inf]
 
-    # ★ 向量化：對每個 AOI 一次處理所有波長（127× 加速 vs 純量 tmm）
+    # ★ 向量化算頂部相干 Δ，inc_tmm 算非相干 Ψ 強度修正
     for j, theta in enumerate(aoi_rad):
-        # ellips_vec 全波長同時算 → Ψ, Δ
-        r_ell = ellips_vec(n_arrays_R, d_R, theta, wl)
+        r_ell = ellips_vec(n_coh_top, d_coh_top, theta, wl)
         delta[:, j] = np.rad2deg(r_ell['Delta'])
-
-        if has_incoherent:
-            # 含 incoherent → 仍需 inc_tmm 算 Ψ 強度修正
-            # 此部分尚未向量化（複雜），用 scalar loop
-            for i, wlam in enumerate(wl):
-                n_list = [arr[i] for arr in n_arrays_R]
-                rs = tmm.inc_tmm('s', n_list, d_R, c_R, theta, wlam)
-                rp = tmm.inc_tmm('p', n_list, d_R, c_R, theta, wlam)
-                Rs, Rp = rs['R'], rp['R']
-                psi[i, j] = np.rad2deg(np.arctan(np.sqrt(max(Rp / max(Rs, 1e-30), 0))))
-                if compute_R:
-                    R_unp[i, j] = 0.5 * (Rs + Rp)
-        else:
-            # 全相干 → Ψ 直接用向量化 ellips 結果
-            psi[:, j] = np.rad2deg(r_ell['psi'])
-            if compute_R:
-                Rs_vec = np.abs(r_ell['r_s'])**2
-                Rp_vec = np.abs(r_ell['r_p'])**2
-                R_unp[:, j] = 0.5 * (Rs_vec + Rp_vec)
-
-    # 穿透：normal incidence (仍 scalar，掃過所有波長)
-    if compute_transmission and substrate_finite:
         for i, wlam in enumerate(wl):
             n_list = [arr[i] for arr in n_arrays_R]
-            inc = tmm.inc_tmm('s', n_list, d_R, c_R, 0.0, wlam)
+            rs = tmm.inc_tmm('s', n_list, d_R, c_R, theta, wlam)
+            rp = tmm.inc_tmm('p', n_list, d_R, c_R, theta, wlam)
+            Rs, Rp = rs['R'], rp['R']
+            psi[i, j] = np.rad2deg(np.arctan(np.sqrt(max(Rp / max(Rs, 1e-30), 0))))
+            if compute_R:
+                R_unp[i, j] = 0.5 * (Rs + Rp)
+
+    # 穿透：normal incidence（無限厚基板對齊 _calculate_vectorized，預設以 1e6 nm 估算）
+    if compute_transmission:
+        if substrate_finite:
+            n_T, d_T, c_T = n_arrays_R, d_R, c_R
+        else:
+            n_T = nk_table + [np.ones_like(wl, dtype=complex)]
+            d_T = [np.inf] + [ly.thickness_nm for ly in layers[1:-1]] + [1e6, np.inf]
+            c_T = ['i'] + [_coh_flag(ly) for ly in layers[1:-1]] + ['i', 'i']
+        for i, wlam in enumerate(wl):
+            n_list = [arr[i] for arr in n_T]
+            inc = tmm.inc_tmm('s', n_list, d_T, c_T, 0.0, wlam)
             T[i] = inc['T']
 
     return TMMResult(
@@ -409,12 +404,12 @@ def _shifted_wl(wl, shift, nk_cache):
     if shift == 0.0:
         return wl
     if nk_cache is None:
-        return wl + shift
+        return np.maximum(wl + shift, 1e-3)
     key = ('shifted_wl', id(wl), float(shift))
     hit = nk_cache.get(key)
     if hit is not None and hit[0] is wl:
         return hit[1]
-    arr = wl + shift
+    arr = np.maximum(wl + shift, 1e-3)
     nk_cache[key] = (wl, arr)
     return arr
 
@@ -429,7 +424,7 @@ def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmissio
     thk = float(ni['thickness_nonuniformity']) / 100.0
     bw = float(ni['bandwidth'])
     asp = float(ni['angle_spread'])
-    t_axis = [(1.0 + thk * uk, wk) for uk, wk in zip(u, w)] if thk else [(1.0, 1.0)]
+    t_axis = [(max(0.0, 1.0 + thk * uk), wk) for uk, wk in zip(u, w)] if thk else [(1.0, 1.0)]
     b_axis = [(0.5 * bw * uk, wk) for uk, wk in zip(u, w)] if bw else [(0.0, 1.0)]
     a_axis = [(0.5 * asp * uk, wk) for uk, wk in zip(u, w)] if asp else [(0.0, 1.0)]
 
