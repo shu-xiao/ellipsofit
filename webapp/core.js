@@ -137,6 +137,27 @@ function kkOnGrid(eps2fn, E, Emax = 60, h = 0.004) {
   return E.map((x, i) => C(interp(x, Eg, e1), e2q[i]));
 }
 
+const _codyCache = new Map();
+const _CODY_CACHE_MAX = 32;
+function codyLorentzCached(E, A, E0, br, Eg, Ep, Et, Eu, Emax = 60, h = 0.004) {
+  const key = `${A}|${E0}|${br}|${Eg}|${Ep}|${Et}|${Eu}|${Emax}|${h}`;
+  let hit = _codyCache.get(key);
+  if (hit) {
+    _codyCache.delete(key);
+    _codyCache.set(key, hit);
+  } else {
+    const N = Math.ceil(Emax / h);
+    const Egrid = new Float64Array(N + 1); for (let i = 0; i <= N; i++) Egrid[i] = i * h;
+    const e2g = codyLorentzEps2(Egrid, A, E0, br, Eg, Ep, Et, Eu);
+    const e1g = kkEps1Uniform(e2g, h);
+    hit = {Egrid, e1g};
+    _codyCache.set(key, hit);
+    if (_codyCache.size > _CODY_CACHE_MAX) _codyCache.delete(_codyCache.keys().next().value);
+  }
+  const e2q = codyLorentzEps2(Float64Array.from(E), A, E0, br, Eg, Ep, Et, Eu);
+  return E.map((x, i) => C(interp(x, hit.Egrid, hit.e1g), e2q[i]));
+}
+
 // ---------------------------------------------------------------------------
 // GenOsc 振盪器（dispersion._genosc_term）
 // ---------------------------------------------------------------------------
@@ -249,8 +270,9 @@ function genoscTerm(o, E, egapDefault) {
   }
   if (t === 'tauc_lorentz') return taucLorentz(E, v('amp'), v('en'), v('br'), v('Eg') > 0 ? v('Eg') : egapDefault);
   if (t === 'cody_lorentz') {
-    const Eg = v('Eg') > 0 ? v('Eg') : egapDefault;
-    return kkOnGrid((x) => codyLorentzEps2(x, v('amp'), v('en'), v('br'), Eg, v('Ep'), v('Et'), v('Eu')), E);
+    const A = v('amp'), E0 = v('en'), br = v('br'), Eg = v('Eg') > 0 ? v('Eg') : egapDefault;
+    const Ep = v('Ep'), Et = v('Et'), Eu = v('Eu');
+    return codyLorentzCached(E, A, E0, br, Eg, Ep, Et, Eu);
   }
   if (t === 'tolo') {
     const [a, eto, bto, k] = styleFactor(o.style, v('amp'), v('en'), v('br')), elo = v('elo') * k, blo = v('blo') * k;

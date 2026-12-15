@@ -114,13 +114,19 @@ def convolution_profile(n_points: int, profile: str = 'gaussian'):
 
 
 def _nk_cached(material, wl, nk_cache):
-    """查 / 存固定材料的 nk。
+    """查 / 存固定材料的 nk；動態層若有 _nk_memo 單槽快取且波長物件相同亦直接命中。
 
-    只快取 material.cache_nk 為 True 的材料（Fitter 對不擬合的層設定），
+    只將 material.cache_nk 為 True 的材料放進 nk_cache（Fitter 對不擬合的層設定），
     並在 value 中保留 material 與 wl 的參考：避免物件被回收後 id 被重用而取到舊值。
     """
     if nk_cache is None or not getattr(material, 'cache_nk', False):
-        return material.n_complex(wl)
+        memo = getattr(material, '_nk_memo', None)
+        if memo is not None and memo[0] is wl:
+            return memo[1]
+        nk = material.n_complex(wl)
+        if hasattr(material, '_nk_memo'):
+            material._nk_memo = (wl, nk)
+        return nk
     key = (id(material), id(wl))
     hit = nk_cache.get(key)
     if hit is not None and hit[0] is material and hit[1] is wl:

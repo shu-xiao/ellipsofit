@@ -16,6 +16,8 @@ WVASE GenOsc 振盪器函式（手冊 Vol2 Chapter 8 — General Oscillator Laye
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import numpy as np
 from scipy.special import dawsn, psi as _digamma
 
@@ -154,10 +156,34 @@ def cody_lorentz_eps2(E, A, E0, br, Eg, Ep, Et, Eu):
     return e2
 
 
+_CODY_KK_CACHE: OrderedDict = OrderedDict()
+_CODY_KK_CACHE_MAX = 32
+
+
 def cody_lorentz_eps(E, A, E0, br, Eg, Ep, Et, Eu, E_max: float = 60.0, h: float = 0.004):
-    """Cody-Lorentz：ε2 解析、ε1 數值 KK（WVASE 用解析解；數值誤差 ~1e-3）"""
-    return kk_on_grid(lambda x: cody_lorentz_eps2(x, A, E0, br, Eg, Ep, Et, Eu),
-                      E, E_max=E_max, h=h)
+    """Cody-Lorentz：ε2 解析、ε1 數值 KK（WVASE 用解析解；數值誤差 ~1e-3）。
+
+    依振盪器參數快取均勻網格上的 KK 積分結果（最多 32 組），
+    避免厚度或其他振盪器擾動時重複執行 65,536 點 FFT。
+    """
+    E = np.asarray(E, dtype=float)
+    key = (float(A), float(E0), float(br), float(Eg),
+           float(Ep), float(Et), float(Eu), float(E_max), float(h))
+    hit = _CODY_KK_CACHE.get(key)
+    if hit is not None:
+        _CODY_KK_CACHE.move_to_end(key)
+        E_grid, e1_grid = hit
+    else:
+        N = int(round(E_max / h))
+        E_grid = np.arange(N + 1) * h
+        e2_grid = cody_lorentz_eps2(E_grid, A, E0, br, Eg, Ep, Et, Eu)
+        e1_grid = kk_eps1_uniform(e2_grid, h)
+        _CODY_KK_CACHE[key] = (E_grid, e1_grid)
+        if len(_CODY_KK_CACHE) > _CODY_KK_CACHE_MAX:
+            _CODY_KK_CACHE.popitem(last=False)
+    e1 = np.interp(E, E_grid, e1_grid)
+    e2 = cody_lorentz_eps2(E, A, E0, br, Eg, Ep, Et, Eu)
+    return e1 + 1j * e2
 
 
 def gaussian_eps(E, amp, en, br):
