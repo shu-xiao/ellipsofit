@@ -1,5 +1,6 @@
 """Tests for candidate numbering (#1/#2), Full fit traffic lights, water-fill progress, and cached full-fit apply."""
 
+from html.parser import HTMLParser
 from pathlib import Path
 import re
 import shutil
@@ -10,6 +11,36 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "webapp" / "index.html"
+
+
+class _InlineScriptExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self._in_script = False
+        self._buf = []
+        self.scripts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "script":
+            self._in_script = True
+            self._buf = []
+
+    def handle_data(self, data):
+        if self._in_script:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "script" and self._in_script:
+            code = "".join(self._buf)
+            if code.strip():
+                self.scripts.append(code)
+            self._in_script = False
+
+
+def _extract_inline_scripts(html):
+    parser = _InlineScriptExtractor()
+    parser.feed(html)
+    return parser.scripts
 
 
 def test_cand_numbering_lights_and_waterfill_tokens():
@@ -40,15 +71,7 @@ def test_compute_cand_light_and_js_syntax():
     if not node:
         pytest.skip("node not installed")
     html = INDEX_HTML.read_text(encoding="utf-8")
-    scripts = [
-        s
-        for s in re.findall(
-            r"<script(?:\s+[^>]*)?>([\s\S]*?)</script>",
-            html,
-            flags=re.IGNORECASE,
-        )
-        if s.strip()
-    ]
+    scripts = _extract_inline_scripts(html)
     assert scripts
     with tempfile.TemporaryDirectory() as td:
         for i, code in enumerate(scripts):
