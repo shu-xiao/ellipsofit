@@ -365,12 +365,15 @@ class _LayerUpdater:
         layers_cfg = config['layers']
         n = len(layers_cfg)
         deps = _ema_deps(config)
+        self._deps = deps
+        self._topo = _topo_order(n, deps)
         self._layers: list[Optional[Layer]] = [None] * n
         self._thk_bindings: list[tuple[str, Layer]] = []
-        self._attr_bindings: list[tuple[str, Any, str]] = []
-        self._dict_bindings: list[tuple[str, Any, Any]] = []
-        self._rebuild_layers: list[tuple[Layer, dict]] = []
+        self._attr_bindings: list[tuple[str, Any, str, int]] = []
+        self._dict_bindings: list[tuple[str, Any, Any, int]] = []
+        self._rebuild_layers: list[tuple[int, Layer, dict]] = []
         self._ema_links: list[tuple[EMA, str, Layer]] = []
+        self._last_mat_vals: dict[str, float] = {}
 
         per_layer_paths: dict[int, list[tuple[str, str]]] = {}
         for pname, (li, path) in mapping.items():
@@ -378,7 +381,7 @@ class _LayerUpdater:
                 per_layer_paths.setdefault(li, []).append((pname, path))
 
         rebuilt_indices: set[int] = set()
-        for li in _topo_order(n, deps):
+        for li in self._topo:
             ld = layers_cfg[li]
             thk = ld['thickness']
             if isinstance(thk, str) and thk.lower() == 'infinite':
@@ -397,6 +400,7 @@ class _LayerUpdater:
             work_ld = copy.deepcopy(ld)
             resolver = (lambda ref, i=li: self._layers[ema_ref_target(ref, i, n)].material) if li in deps else None
             mat = create_dispersion(work_ld['material'], layer_resolver=resolver)
+            mat._nk_memo = None
             layer = Layer(
                 name=work_ld.get('name', f'layer{li}'),
                 material=mat,
@@ -414,7 +418,7 @@ class _LayerUpdater:
             bound = [(pname, _bind_direct_setter(mat, path)) for pname, path in pitems]
             if bound and all(b is not None for _, b in bound):
                 for pname, (obj, attr) in bound:
-                    self._attr_bindings.append((pname, obj, attr))
+                    self._attr_bindings.append((pname, obj, attr, li))
             elif pitems:
                 pdict = work_ld['material']['params']
                 for pname, path in pitems:
@@ -422,8 +426,8 @@ class _LayerUpdater:
                     cur = pdict
                     for tok in tokens[:-1]:
                         cur = cur[tok]
-                    self._dict_bindings.append((pname, cur, tokens[-1]))
-                self._rebuild_layers.append((layer, work_ld['material']))
+                    self._dict_bindings.append((pname, cur, tokens[-1], li))
+                self._rebuild_layers.append((li, layer, work_ld['material']))
                 rebuilt_indices.add(li)
 
         for pname, (li, path) in mapping.items():
@@ -433,15 +437,38 @@ class _LayerUpdater:
     def update(self, params: lmfit.Parameters) -> list[Layer]:
         for pname, layer in self._thk_bindings:
             layer.thickness_nm = float(params[pname].value)
-        for pname, obj, attr in self._attr_bindings:
-            setattr(obj, attr, float(params[pname].value))
+        dirty: set[int] = set()
+        last = self._last_mat_vals
+        for pname, obj, attr, li in self._attr_bindings:
+            val = float(params[pname].value)
+            if last.get(pname) != val or pname not in last:
+                setattr(obj, attr, val)
+                last[pname] = val
+                dirty.add(li)
         if self._rebuild_layers:
-            for pname, container, key in self._dict_bindings:
-                container[key] = float(params[pname].value)
-            for layer, mat_spec in self._rebuild_layers:
-                layer.material = create_dispersion(mat_spec)
-            for ema_obj, field_name, target_layer in self._ema_links:
-                setattr(ema_obj, field_name, target_layer.material)
+            for pname, container, key, li in self._dict_bindings:
+                val = float(params[pname].value)
+                if last.get(pname) != val or pname not in last:
+                    container[key] = val
+                    last[pname] = val
+                    dirty.add(li)
+            if dirty:
+                for li, layer, mat_spec in self._rebuild_layers:
+                    if li in dirty:
+                        mat = create_dispersion(mat_spec)
+                        mat._nk_memo = None
+                        layer.material = mat
+                for ema_obj, field_name, target_layer in self._ema_links:
+                    setattr(ema_obj, field_name, target_layer.material)
+        if dirty:
+            for li in self._topo:
+                if li not in dirty and li in self._deps:
+                    if any(target in dirty for _, target in self._deps[li]):
+                        dirty.add(li)
+            for li in dirty:
+                mat = self._layers[li].material
+                if hasattr(mat, '_nk_memo'):
+                    mat._nk_memo = None
         return self._layers
 
 

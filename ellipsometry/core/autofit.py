@@ -41,8 +41,8 @@ from .dispersion import create_dispersion, resolve_material_spec
 from .fitter import (Fitter, _delta_residual, _sincos_magnitude,
                      model_option_values)
 from .io import EllipsometryData, TransmissionData
-from .tmm_vec import (_beam_weight_sum, _iface, coh_rt_vec, forward_cos,
-                      stokes_to_ellips)
+from .tmm_vec import (_beam_weight_sum, _coh_r_sp_parratt, _iface,
+                      coh_rt_vec, forward_cos, stokes_to_ellips)
 from .units import HC_eVnm
 
 HC = HC_eVnm
@@ -651,14 +651,12 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
             cos_fwd[idx] = forward_cos(nc, nsin)
 
             if not sub_finite or sub_coh:
-                rs, _, _ = coh_rt_vec('s', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
-                rp, _, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w)
                 rho = -rp / rs
                 psi_c = np.rad2deg(np.arctan(np.abs(rho)))
                 del_c = np.rad2deg(np.angle(rho))
             elif not use_backside:
-                rs, _, _ = coh_rt_vec('s', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
-                rp, _, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
+                rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w)
                 Spp = first_frac * (rp.real * rp.real + rp.imag * rp.imag)
                 Sss = first_frac * (rs.real * rs.real + rs.imag * rs.imag)
                 Sps = first_frac * (rp * np.conj(rs))
