@@ -19,6 +19,7 @@ def test_html_contains_fixed_params_filename_and_soi():
         "function renderLoadedFiles(",
         'id="autoSoiBox"',
         'id="autoSoiThk"',
+        'id="autoSoiFit"',
         "__SOI__",
         "SOI（SiO₂ / Si）",
         "function findSoiOxIndex(",
