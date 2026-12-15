@@ -98,8 +98,18 @@ nav.modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 .filePill .ftag{font-size:11px;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--mute);white-space:nowrap}
 body.m-auto .manual,body.m-man .autoonly{display:none!important}
 #autoInfo button{white-space:nowrap}
-.cand{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--bg)}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
+.cand{position:relative;overflow:hidden;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--bg)}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
+.cand.full-done{border-left:4px solid light-dark(#0ca678,#34d399)}
+.cand.filling::before{content:'';position:absolute;left:0;right:0;bottom:0;height:var(--fill,12%);background:linear-gradient(180deg,light-dark(rgba(18,64,224,.17),rgba(125,155,255,.24)) 0%,light-dark(rgba(18,64,224,.06),rgba(125,155,255,.09)) 100%);border-top:2px solid light-dark(rgba(18,64,224,.45),rgba(125,155,255,.55));pointer-events:none;transition:height .35s ease;z-index:0;animation:waterWave 2.2s ease-in-out infinite}
+.cand.filling>*{position:relative;z-index:1}
+@keyframes waterWave{0%,100%{opacity:.82}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.cand.filling::before{animation:none;transition:none}}
+.mId{display:inline-flex;align-items:center;justify-content:center;min-width:2em;padding:1px 6px;border-radius:10px;font:600 12px/1.2 "Space Grotesk",sans-serif;background:var(--zone);border:1px solid var(--line);color:var(--ink)}
 .cand-hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.cand-hd b{font-size:14px}.cand .tag,#autoInfo td .tag{font-size:11px;background:var(--zone);border-radius:4px;padding:1px 6px}
+.cand .tag.fullDone,#autoInfo td .tag.fullDone{background:light-dark(#e6fcf5,#0b3b2c);color:light-dark(#087f5b,#6ee7b7);border:1px solid light-dark(#96f2d7,#10b981)}
+.cand .tag.fullRun,#autoInfo td .tag.fullRun{background:light-dark(#edf2ff,#172554);color:light-dark(#1240e0,#93c5fd);border:1px solid light-dark(#bac8ff,#3b82f6)}
+#autoInfo tr.filling{background:linear-gradient(90deg,light-dark(rgba(18,64,224,.14),rgba(125,155,255,.22)) var(--fill,15%),transparent var(--fill,15%))}
+#autoInfo tr.full-done td:first-child{box-shadow:inset 3px 0 0 light-dark(#0ca678,#34d399)}
 .cand-st{font-size:13px;margin-top:4px}.cand-why{font-size:12px;color:var(--mute);margin-top:2px}
 #applyNote:not(:empty),.bgNote:not(:empty){background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px;color:var(--ink)}#autoInfo td{vertical-align:middle}
 .epsLegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:13px}.epsLegend span{display:inline-flex;align-items:center;gap:5px}
@@ -1166,7 +1176,7 @@ async function run(kind, opt = {}) {
 $('btnFit').onclick = () => { autoGen++; run('fit'); };
 $('btnSim').onclick = () => run('sim');
 $('btnStop').onclick = () => {
- autoGen++; runGen++;
+ autoGen++; runGen++; stopAllCandFills(); renderAutoCands();
  if (worker) worker.terminate(); worker = null; pyReady = false;
  for (const k in pending) { pending[k].rej({error:'已停止'}); delete pending[k]; }
  if (pyWaitRej) { pyWaitRej({error:'已停止'}); pyWaitRes = pyWaitRej = null; }
@@ -2684,24 +2694,93 @@ function candEg(c) {
  for (const o of (c.oscillators || [])) if (o && o.Eg != null && isFinite(+o.Eg) && +o.Eg > 0) return +o.Eg;
  return null;
 }
-function candCardHtml(c, i, isRec) {
+function candIdTag(c, i) { return `#${(c && c.modelId) || (i + 1)}`; }
+function computeCandLight(c, bestMse) {
+ if (!c) return 'red';
+ const mse = candEffMse(c), mc = c.max_corr != null ? +c.max_corr : 0;
+ if (c.rejected || c.unphysical_e2 || !isFinite(mse) || mse > 10.0) return 'red';
+ if (c.light) {
+  if (c.light === 'green' && (mse > 5.0 || mc > 0.995)) return 'yellow';
+  return c.light;
+ }
+ if (mse > 5.0 || mc > 0.995 || (bestMse != null && isFinite(bestMse) && bestMse > 0 && mse > 1.5 * bestMse)) return 'yellow';
+ return 'green';
+}
+function candStatusTag(c) {
+ if (c.fullState === 'done') return '<span class="tag fullDone">✓ 已完整擬合</span>';
+ if (c.fullState === 'running') return `<span class="tag fullRun">完整擬合中 ${Math.round(c.fillPct || 10)}%</span>`;
+ return '';
+}
+function candCardHtml(c, i, isRec, bestMse) {
  const tag = isRec ? '<span class="tag">建議</span>' : c.extra ? `<span class="tag">${c.diagnostic ? '背景診斷' : '背景進階'}</span>` : '';
  const eg = candEg(c);
  const egTxt = eg != null ? ` · Eg ${eg.toFixed(2)} eV` : '';
- return `<div class="cand" data-ci="${i}"><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span>${LIGHT[c.light] || ''}</span><b>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}</b>${tag}</div>` +
+ const light = computeCandLight(c, bestMse);
+ const cls = ['cand', i === appliedCandIdx ? 'applied' : '', c.fullState === 'done' ? 'full-done' : '', c.fullState === 'running' ? 'filling' : ''].filter(Boolean).join(' ');
+ const style = c.fullState === 'running' ? ` style="--fill:${Math.round(c.fillPct || 10)}%"` : '';
+ return `<div class="${cls}" data-ci="${i}"${style}><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span class="mId">${candIdTag(c, i)}</span><span>${LIGHT[light] || ''}</span><b>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}</b>${tag}${candStatusTag(c)}</div>` +
   `<div class="cand-st">厚度 <b>${fmt(c.thickness)} nm</b> · MSE <b>${fmt(c.mse)}</b>${egTxt} · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span></div>` +
   `<div class="cand-why">${esc((c.reasons || []).join('；'))}</div></div>`;
 }
 let appliedCandIdx = -1;
+const candFillTimers = {};
+function startCandFill(ci) {
+ stopCandFill(ci);
+ const c = autoCands[ci]; if (!c) return;
+ c.fullState = 'running'; c.fillPct = 8;
+ renderAutoCands();
+ const t0 = Date.now();
+ candFillTimers[ci] = setInterval(() => {
+  if (!autoCands[ci] || autoCands[ci].fullState !== 'running') { stopCandFill(ci); return; }
+  const t = (Date.now() - t0) / 1000;
+  const pct = Math.min(95, Math.round(8 + 87 * (1 - Math.exp(-t / 5.5))));
+  autoCands[ci].fillPct = pct;
+  const el = $('autoInfo') && $('autoInfo').querySelector(`[data-ci="${ci}"]`);
+  if (el) {
+   el.style.setProperty('--fill', pct + '%');
+   const badge = el.querySelector('.tag.fullRun');
+   if (badge) badge.textContent = `完整擬合中 ${pct}%`;
+  }
+ }, 300);
+}
+function stopCandFill(ci, done = false) {
+ if (candFillTimers[ci]) { clearInterval(candFillTimers[ci]); delete candFillTimers[ci]; }
+ const c = autoCands[ci];
+ if (c) {
+  if (done) { c.fullState = 'done'; c.fillPct = 100; }
+  else if (c.fullState === 'running') { c.fullState = 'idle'; c.fillPct = 0; }
+ }
+}
+function stopAllCandFills() {
+ for (const k of Object.keys(candFillTimers)) stopCandFill(+k, false);
+}
 function candEffMse(c) { return c && c.refinedMse != null && isFinite(+c.refinedMse) ? +c.refinedMse : (c && c.mse != null ? +c.mse : Infinity); }
 function candEffThk(c) { return c && c.refinedThk != null && isFinite(+c.refinedThk) ? +c.refinedThk : c.thickness; }
+function bestCandMse() {
+ const vals = autoCands.map(candEffMse).filter(v => isFinite(v));
+ return vals.length ? Math.min(...vals) : null;
+}
 function renderQuickCands() {
  const host = $('quickCands'); if (!host) return;
+ const bestMse = bestCandMse();
  const order = autoCands.map((c, i) => ({c, i})).sort((a, b) => candEffMse(a.c) - candEffMse(b.c));
- host.innerHTML = order.map(({c, i}) => {
-  const html = candCardHtml({...c, mse: candEffMse(c), thickness: candEffThk(c)}, i, i === 0);
-  return i === appliedCandIdx ? html.replace('<div class="cand"', '<div class="cand applied"') : html;
- }).join('');
+ host.innerHTML = order.map(({c, i}) => candCardHtml({...c, mse: candEffMse(c), thickness: candEffThk(c)}, i, i === 0, bestMse)).join('');
+}
+function renderFullCands() {
+ const host = $('fullCands'); if (!host) return;
+ const bestMse = bestCandMse();
+ host.innerHTML = `<div class="scroll"><table><tr><th></th><th>#</th><th>燈號</th><th>候選</th><th class="num">厚度 nm</th><th class="num">MSE</th><th class="num">參數數</th><th class="num">最大相關</th></tr>` +
+  autoCands.map((c, i) => {
+   const eg = candEg(c), light = computeCandLight(c, bestMse);
+   const mse = candEffMse(c), thk = candEffThk(c);
+   const cls = [i === appliedCandIdx ? 'applied' : '', c.fullState === 'done' ? 'full-done' : '', c.fullState === 'running' ? 'filling' : ''].filter(Boolean).join(' ');
+   const style = c.fullState === 'running' ? ` style="--fill:${Math.round(c.fillPct || 10)}%"` : '';
+   return `<tr${cls ? ` class="${cls}"` : ''} data-ci="${i}"${style}><td><button class="sm" data-cand="${i}">套用</button></td><td><span class="mId">${candIdTag(c, i)}</span></td><td>${LIGHT[light] || ''}</td><td>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}${c.recommended ? ' <span class="tag">建議</span>' : ''}${candStatusTag(c)}${c.rejected && !c.note ? '（MSE 改善不夠或相關太高，未採用）' : ''}${c.note ? `<div class="note" style="margin:0">${esc(c.note)}</div>` : ''}</td><td class="num">${thk == null ? '—' : fmt(thk)}</td><td class="num">${fmt(mse)}</td><td class="num">${c.n_param ?? '—'}</td><td class="num" style="${(c.max_corr||0) > 0.95 ? 'color:var(--bad)' : ''}">${c.max_corr == null ? '—' : Math.min(c.max_corr, 1).toFixed(3)}</td></tr>`;
+  }).join('') + `</table></div>`;
+}
+function renderAutoCands() {
+ if ($('quickCands')) renderQuickCands();
+ if ($('fullCands')) renderFullCands();
 }
 function fitAdviceText(r, c) {
  const tips = [], notes = [];
@@ -2741,28 +2820,60 @@ async function applyCandidate(ci, opt = {}) {
  const c = autoCands[ci]; if (!c) return false;
  const myGen = opt.gen != null ? opt.gen : (++autoGen);
  const auto = !!opt.auto;
+ const idTag = candIdTag(c, ci);
  const start = autoBaseModel ? clone(autoBaseModel) : clone(model);
  appliedCandIdx = ci;
- document.querySelectorAll('.cand.applied, tr.applied').forEach(x => x.classList.remove('applied'));
- const el = $('autoInfo').querySelector(`[data-ci="${ci}"]`) || ($('autoInfo').querySelector(`button[data-cand="${ci}"]`) || {}).closest?.('.cand, tr');
- if (el) el.classList.add('applied');
+ renderAutoCands();
  const note = $('applyNote');
  const verb = auto ? '已自動套用建議模型' : '已套用';
- if (note) { note.innerHTML = `步驟 1/2：${verb}「${esc(c.label)}」並計算預覽曲線…`; if (!auto) note.scrollIntoView({behavior: 'smooth', block: 'center'}); }
+ // 若這個候選已經跑完完整擬合，直接還原結果（不重複跑 full）
+ if (c.fullState === 'done' && c.refinedModel && !opt.forceFit) {
+  undoModel = start; $('undo').disabled = false;
+  model = clone(c.refinedModel);
+  renderLayers(); save();
+  if (c.refinedRes) {
+   lastRes = c.refinedRes; multiRes = null; $('msView').hidden = true;
+   showResult();
+  } else {
+   await run('sim');
+  }
+  if (myGen !== autoGen) return false;
+  if (note) {
+   note.innerHTML = `✓ ${verb} ${idTag}「${esc(c.label)}」（已完成完整擬合，MSE ${fmt(candEffMse(c))}，已直接切換右側曲線與參數表）。` +
+    (c.refinedRes ? fitAdviceText(c.refinedRes, c) : '') +
+    `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`;
+   if (!auto) note.scrollIntoView({behavior: 'smooth', block: 'center'});
+  }
+  return true;
+ }
+ if (note) { note.innerHTML = `步驟 1/2：${verb} ${idTag}「${esc(c.label)}」並計算預覽曲線…`; if (!auto) note.scrollIntoView({behavior: 'smooth', block: 'center'}); }
  // 一律從 Auto fit 開始前的快照重組模型，避免切換含／不含粗糙層的候選留下殘留層
  model = candToModel(c, start);
  renderLayers(); save();
- // 先用候選參數算一次模型立刻顯示曲線；完整擬合接著在背景跑，跑完再更新
+ // 先用候選參數算一次模型立刻顯示曲線；若尚未跑完 full，在背景默默執行完整擬合並顯示補水位進度
  await run('sim');
  if (myGen !== autoGen) return false;
- if (note) note.innerHTML = `步驟 2/2：${verb}「${esc(c.label)}」（預覽已顯示，MSE ${c.mse != null ? fmt(c.mse) : '—'}），背景完整擬合中…`;
+ if (note) note.innerHTML = `步驟 2/2：${verb} ${idTag}「${esc(c.label)}」（預覽已顯示，MSE ${c.mse != null ? fmt(c.mse) : '—'}），背景執行完整擬合中…`;
  const before = lastRes;
- await run('fit', {undo: start, maxIter: getAutoIter().apply});
+ startCandFill(ci);
+ try {
+  await run('fit', {undo: start, maxIter: getAutoIter().apply});
+ } finally {
+  const okNow = myGen === autoGen && !!(lastRes && lastRes !== before && lastRes.kind === 'fit');
+  stopCandFill(ci, okNow);
+ }
  if (myGen !== autoGen) return false;
  const ok = !!(lastRes && lastRes !== before && lastRes.kind === 'fit');
+ if (ok) {
+  c.refinedModel = clone(model);
+  c.refinedMse = lastRes.mse;
+  c.refinedThk = primaryFilmKpis().thk ?? c.thickness;
+  c.refinedRes = lastRes;
+ }
+ renderAutoCands();
  if (note) note.innerHTML = ok
-  ? `✓ ${verb}「${esc(c.label)}」，已更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
-  : `${verb}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
+  ? `✓ ${verb} ${idTag}「${esc(c.label)}」，完整擬合完成並更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  : `${verb} ${idTag}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
  return ok;
 }
 async function runQuickAltFits(myGen) {
@@ -2793,41 +2904,45 @@ async function runQuickAltFits(myGen) {
   for (let k = 0; k < picks.length; k++) {
    if (myGen !== autoGen) break;
    const {c, idx} = picks[k];
-   progLabel = `背景精修第 ${k + 2} 名（${k + 1}/${picks.length}）`;
-   box.textContent = `背景精修 MSE 第 ${k + 2} 小候選（${k + 1}/${picks.length}）：${c.label}…`;
+   const cid = candIdTag(c, idx);
+   progLabel = `背景精修 ${cid}（${k + 1}/${picks.length}）`;
+   box.textContent = `背景精修 ${cid}（${k + 1}/${picks.length}）：${c.label}…`;
    const altM = candToModel(c, base);
    const {job: altJob, refs: altRefs} = buildConfig(altM);
    altJob.model.fit.max_iter = getAutoIter().apply;
+   startCandFill(idx);
    try {
     const r = await call('fit', {cfg: JSON.stringify(altJob)});
-    if (myGen !== autoGen) break;
-    for (const [pk, pv] of Object.entries(r.params || {})) if (altRefs[pk] && (r.vary || []).includes(pk)) altRefs[pk].v = +(+pv).toPrecision(7);
+    if (myGen !== autoGen) { stopCandFill(idx, false); break; }
+    r.kind = 'fit'; r.max_iter = altJob.model.fit.max_iter; r.start = {}; r.layers_cfg = altJob.model.layers;
+    for (const [pk, pv] of Object.entries(r.params || {})) if (altRefs[pk]) { r.start[pk] = altRefs[pk].v; if ((r.vary || []).includes(pk)) altRefs[pk].v = +(+pv).toPrecision(7); }
     const filmL = altM.layers[c.film] || altM.layers[1];
     const altThk = filmL && filmL.thk ? num(filmL.thk.v, c.thickness) : c.thickness;
-    c.refinedModel = altM; c.refinedMse = r.mse; c.refinedThk = altThk;
+    c.refinedModel = altM; c.refinedMse = r.mse; c.refinedThk = altThk; c.refinedRes = r;
+    stopCandFill(idx, true);
+    renderAutoCands();
     const better = curMse != null && (r.mse < curMse * 0.95 || r.mse < curMse - 0.5);
     const diffThk = altThk != null && curThk != null && Math.abs(altThk - curThk) > Math.max(2.0, 0.1 * Math.max(altThk, curThk));
     const distinct = !better && diffThk && curMse != null && r.mse <= curMse * 1.35 + 1.0;
-    if (better || distinct) findings.push({idx, c, mse: r.mse, thk: altThk, kind: better ? 'better' : 'distinct', rank: k + 2});
-   } catch(e) { /* 單一候選失敗不中斷其他候選 */ }
+    if (better || distinct) findings.push({idx, c, cid, mse: r.mse, thk: altThk, kind: better ? 'better' : 'distinct', rank: k + 2});
+   } catch(e) { stopCandFill(idx, false); renderAutoCands(); /* 單一候選失敗不中斷其他候選 */ }
   }
  } finally {
-  progEl = null;
-  if (myGen === autoGen) { busy = false; setButtons(); }
+  if (myGen === autoGen) { progLabel = 'Auto fit'; progEl = null; busy = false; setButtons(); }
  }
  if (myGen !== autoGen) return;
  if (findings.length) {
   box.innerHTML = findings.map(f => {
    const head = f.kind === 'better'
-    ? `<b>💡 背景精修第 ${f.rank} 名候選找到更低 MSE：</b>`
-    : `<b>⚠ 背景精修第 ${f.rank} 名候選收斂到不同解：</b>`;
-   const btn = f.kind === 'better' ? '套用這個更佳解' : '切換比較這個解';
-   return `<div class="cand applied" style="margin:4px 0">${head}${esc(f.c.label)}（厚度 <b>${fmt(f.thk)} nm</b>、MSE <b>${fmt(f.mse)}</b>；目前厚度 ${fmt(curThk)} nm、MSE ${fmt(curMse)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${f.idx}" data-dismiss="1">${btn}</button></div></div>`;
+    ? `<b>💡 背景精修 ${f.cid} 找到更低 MSE：</b>`
+    : `<b>⚠ 背景精修 ${f.cid} 收斂到不同解：</b>`;
+   const btn = f.kind === 'better' ? `套用 ${f.cid}（更佳解）` : `切換比較 ${f.cid}`;
+   return `<div class="cand applied" style="margin:4px 0">${head}${esc(f.c.label)}（厚度 <b>${fmt(f.thk)} nm</b>、MSE <b>${fmt(f.mse)}</b>；目前 #1 厚度 ${fmt(curThk)} nm、MSE ${fmt(curMse)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${f.idx}" data-dismiss="1">${btn}</button></div></div>`;
   }).join('');
  } else {
   box.textContent = `背景精修前 ${picks.length + 1} 名候選完成，均收斂至相近解（無更優或明顯不同的替代解）。`;
  }
- renderQuickCands();
+ renderAutoCands();
 }
 async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  const box = $('bgExtraNote');
@@ -2847,8 +2962,7 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  } catch(e) {
   if (myGen === autoGen && box) box.textContent = '背景進階測試中止或失敗：' + (e.error || e);
  } finally {
-  progLabel = 'Auto fit'; progEl = null;
-  busy = false; setButtons();
+  if (myGen === autoGen) { progLabel = 'Auto fit'; progEl = null; busy = false; setButtons(); }
  }
  if (myGen !== autoGen || !ex) return;
  const added = ex.candidates || [];
@@ -2857,13 +2971,13 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
   return;
  }
  const startIdx = autoCands.length;
- added.forEach(c => autoCands.push({...c, film: baseOpts.film, quick: true, subOpaque: bestCand.subOpaque}));
+ added.forEach((c, k) => autoCands.push({...c, modelId: startIdx + k + 1, film: baseOpts.film, quick: true, subOpaque: bestCand.subOpaque}));
  // 將背景進階測試結果併入上方 Quick fit 候選清單，並依 MSE 由小到大排行
- renderQuickCands();
+ renderAutoCands();
  const bestExtraK = added.findIndex(c => c.better);
  if (bestExtraK >= 0) {
-  const bc = added[bestExtraK], bi = startIdx + bestExtraK;
-  box.innerHTML = `<div class="cand applied" style="margin:0"><b>💡 背景測試找到更好的模型：</b>${esc(bc.label)}（厚度 <b>${fmt(bc.thickness)} nm</b>、MSE ${fmt(curMse)} → <b>${fmt(bc.mse)}</b>，ΔAIC ${fmt(bc.dAIC)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${bi}" data-dismiss="1">套用這個更好的模型</button></div></div>`;
+  const bc = added[bestExtraK], bi = startIdx + bestExtraK, cid = candIdTag(autoCands[bi], bi);
+  box.innerHTML = `<div class="cand applied" style="margin:0"><b>💡 背景測試 ${cid} 找到更好的模型：</b>${esc(bc.label)}（厚度 <b>${fmt(bc.thickness)} nm</b>、MSE ${fmt(curMse)} → <b>${fmt(bc.mse)}</b>，ΔAIC ${fmt(bc.dAIC)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${bi}" data-dismiss="1">套用 ${cid}（更佳解）</button></div></div>`;
  } else {
   box.textContent = `背景進階測試完成（${ex.elapsed.toFixed(1)} 秒，已測：${(ex.tested || []).join('、')}），已併入下方候選清單並依 MSE 排序。`;
  }
@@ -2887,13 +3001,16 @@ async function autoB(extra) {
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
   if (extra) autoCands.unshift(extra);
+  autoCands.forEach((c, i) => { c.modelId = i + 1; });
   const L = model.layers[film];
   bestIdx = autoCands.findIndex(c => c.recommended);
   if (bestIdx < 0 && autoCands.length) bestIdx = 0;
+  appliedCandIdx = bestIdx;
   $('autoInfo').innerHTML = `<b>逐步建模完成</b>（${out.elapsed.toFixed(0)} 秒）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方可隨時切換其他候選：` +
    `<div id="applyNote"></div>` +
-   `<div class="scroll"><table><tr><th></th><th>候選</th><th class="num">厚度 nm</th><th class="num">MSE</th><th class="num">參數數</th><th class="num">最大相關</th></tr>` +
-   autoCands.map((c, i) => { const eg = candEg(c); return `<tr data-ci="${i}"><td><button class="sm" data-cand="${i}">套用</button></td><td>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}${c.recommended ? ' <span class="tag">建議</span>' : ''}${c.rejected && !c.note ? '（MSE 改善不夠或相關太高，未採用）' : ''}${c.note ? `<div class="note" style="margin:0">${esc(c.note)}</div>` : ''}</td><td class="num">${c.thickness == null ? '—' : fmt(c.thickness)}</td><td class="num">${fmt(c.mse)}</td><td class="num">${c.n_param ?? '—'}</td><td class="num" style="${(c.max_corr||0) > 0.95 ? 'color:var(--bad)' : ''}">${c.max_corr == null ? '—' : Math.min(c.max_corr, 1).toFixed(3)}</td></tr>`; }).join('') + `</table></div>`;
+   `<div id="fullCands"></div>` +
+   `<div class="note" style="margin-top:6px">燈號：🟢 收斂良好（MSE ≤ 5 且相關 ≤ 0.995）；🟡 可用但要留意（MSE 5–10、相關 > 0.995 或比最佳 MSE 高 1.5 倍以上）；🔴 不建議採用（MSE > 10 或未通過篩選）。</div>`;
+  renderFullCands();
   } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = '逐步建模失敗：' + (e.error || e); }
   finally { if (myGen === autoGen) { busy = false; setButtons(); } }
  if (bestIdx >= 0 && myGen === autoGen) await applyCandidate(bestIdx, {auto: true, gen: myGen});
@@ -2909,7 +3026,7 @@ $('autoInfo').addEventListener('click', async (e) => {
   if (host && !host.querySelector('.cand')) host.innerHTML = '';
  }
  await applyCandidate(+b.dataset.cand, {auto: false});
- renderQuickCands();
+ renderAutoCands();
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
 const AUTO_ITER_DEF = {quickCoarse: 10, quick: 60, fullCoarse: 12, full: 60, apply: 32};
@@ -3074,7 +3191,7 @@ async function autoQ() {
   const out = await call('quick', {cfg: JSON.stringify(job), opts: JSON.stringify(opts)});
   if (myGen !== autoGen) return;
   autoCands.length = 0;
-  for (const c of out.candidates) autoCands.push({...c, film, quick: true, subOpaque: out.substrate_opaque});
+  out.candidates.forEach((c, i) => autoCands.push({...c, modelId: i + 1, film, quick: true, subOpaque: out.substrate_opaque}));
   const L = model.layers[film]; best = autoCands[0] || null;
   $('autoInfo').innerHTML = !best ? 'Quick auto fit 沒有找到可用的結果' :
    `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方依 MSE 排行可隨時切換：` +
