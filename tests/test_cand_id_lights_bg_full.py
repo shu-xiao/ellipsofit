@@ -40,7 +40,15 @@ def test_compute_cand_light_and_js_syntax():
     if not node:
         pytest.skip("node not installed")
     html = INDEX_HTML.read_text(encoding="utf-8")
-    scripts = [s for s in re.findall(r"<script(?:\s+[^>]*)?>([\s\S]*?)</script>", html) if s.strip()]
+    scripts = [
+        s
+        for s in re.findall(
+            r"<script(?:\s+[^>]*)?>([\s\S]*?)</script>",
+            html,
+            flags=re.IGNORECASE,
+        )
+        if s.strip()
+    ]
     assert scripts
     with tempfile.TemporaryDirectory() as td:
         for i, code in enumerate(scripts):
