@@ -18,10 +18,12 @@
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;margin:0;line-height:1.1}
-header{background:var(--acc);color:#fff;padding:14px 20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}
+header{background:light-dark(var(--acc),#102a7a);color:#fff;padding:14px 20px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
 header h1{font-size:26px;font-weight:600}
 header p{margin:0;opacity:.85;font-size:14px;flex:1 1 260px}
 #status{font-size:13px;background:rgba(255,255,255,.14);padding:6px 10px;border-radius:6px}
+#btnTheme{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);color:#fff;font-size:13px;padding:5px 10px;min-height:32px;border-radius:6px;white-space:nowrap}
+#btnTheme:hover{background:rgba(255,255,255,.24)}
 main{display:grid;grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:0;max-width:1600px;margin:0 auto}
 @media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
 aside{border-right:1px solid var(--line);padding:14px 16px 40px}
@@ -105,7 +107,7 @@ body.m-auto .manual,body.m-man .autoonly{display:none!important}
 .epsLegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:13px}.epsLegend span{display:inline-flex;align-items:center;gap:5px}
 #epsEdit table{border-collapse:collapse;margin-top:6px;font-size:13px}#epsEdit td,#epsEdit th{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 #epsEdit input{width:6.5em;padding:2px 4px}#epsEdit tr.on{background:var(--zone)}
-#epsSvg .val{font-size:12px;paint-order:stroke;stroke:#fff;stroke-width:3px}
+#epsSvg .val{font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-width:3px}
 #autoInfo td:has(>button[data-cand])+td+td,#autoInfo tr:not(:has(td:nth-child(9))) td:has(>button[data-cand])+td{min-width:9em}
 .mini{height:260px;margin-top:6px}
 .advHead{margin:22px 0 6px;font-size:16px;color:var(--mute);border-top:1px solid var(--line);padding-top:14px}
@@ -126,6 +128,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
 @media(min-width:901px){body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;background:var(--bg);padding:8px 0 6px;border-top:1px solid var(--line);margin-top:8px}}
 @media(max-width:900px){body.m-auto #autoCta,body.m-man #manAct{padding:8px 0 6px;border-top:1px solid var(--line);margin-top:8px}}
 </style>
+<script>try{const t=localStorage.getItem('ef_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
 </head>
 <body>
 <noscript><section style="max-width:860px;margin:16px auto;padding:16px;border:1px solid #ccc;border-radius:8px">
@@ -142,6 +145,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
  <h1>ellipsofit 橢偏擬合</h1>
  <p>上傳 Ψ/Δ 資料，疊好膜層模型，直接在瀏覽器裡擬合。資料不會離開你的電腦。</p>
  <div id="status" role="status">準備中…</div>
+ <button type="button" id="btnTheme" aria-label="切換暗黑／明亮模式">🌙 暗黑模式</button>
 </header>
 <nav class="modebar" aria-label="模式">
  <span class="seg" role="radiogroup" aria-label="模式"><button type="button" role="radio" data-mode="auto">Auto fit<small>選幾個選項自動擬合</small></button><button type="button" role="radio" data-mode="man">手動建模<small>自己疊模型、設參數</small></button></span>
@@ -3429,6 +3433,30 @@ if ($('fProj')) $('fProj').onchange = async (e) => {
  }
  e.target.value = '';
 };
+
+// ---------- 主題切換（暗黑／明亮模式）----------
+function activeTheme() {
+ const d = document.documentElement.dataset.theme;
+ if (d === 'dark' || d === 'light') return d;
+ return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function syncThemeBtn() {
+ const b = $('btnTheme'); if (!b) return;
+ const dark = activeTheme() === 'dark';
+ b.textContent = dark ? '☀️ 明亮模式' : '🌙 暗黑模式';
+ b.title = dark ? '目前為暗黑模式，點此切換為明亮模式' : '目前為明亮模式，點此切換為暗黑模式';
+ b.setAttribute('aria-pressed', dark ? 'true' : 'false');
+}
+function setTheme(mode) {
+ if (mode !== 'dark' && mode !== 'light') return;
+ document.documentElement.dataset.theme = mode;
+ try { localStorage.setItem('ef_theme', mode); } catch(e) {}
+ syncThemeBtn();
+ if (typeof draw === 'function' && $('plot') && !$('plot').hidden) draw();
+ if (typeof refreshEps === 'function' && tab === 'eps') refreshEps();
+}
+if ($('btnTheme')) $('btnTheme').onclick = () => setTheme(activeTheme() === 'dark' ? 'light' : 'dark');
+syncThemeBtn();
 
 const DEMO = `__DEMO__`;
 const DEMO_T = `__DEMO_T__`;
