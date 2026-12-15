@@ -487,8 +487,10 @@ def generate(cfg_json: str, opts_json: str) -> str:
     cfg = json.loads(cfg_json)
     o = json.loads(opts_json)
     w0, w1, dw = float(o['wmin']), float(o['wmax']), float(o['step'])
-    if not (dw > 0 and w1 > w0):
+    if not (math.isfinite(w0) and math.isfinite(w1) and math.isfinite(dw) and w0 > 0 and dw > 0 and w1 > w0):
         raise ValueError('波長範圍或間隔不對')
+    if (w1 - w0) / dw > 5000:
+        raise ValueError('波長點太多（上限 5000），請加大間隔')
     wl = np.arange(w0, w1 + dw / 2, dw)
     if wl.size > 5000:
         raise ValueError('波長點太多（上限 5000），請加大間隔')

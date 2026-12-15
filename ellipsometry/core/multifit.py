@@ -272,3 +272,40 @@ class MultiFitter(Fitter):
             params_fom90=fom, params_stat90=stat, correlation=corr, corr_names=names if corr is not None else None,
             samples=samples, sample_names=self.sample_names, couplings=self.couplings,
             global_results=global_results, engine=self.engine, stop_reason=info['reason'])
+
+    def uniqueness_fit(self, param: str, values, max_iter: int = 20,
+                       base_params=None, verbose: bool = False,
+                       compute_stats: bool = True) -> list:
+        """多樣品聯合擬合的 Uniqueness Fit：固定 param 後重新擬合其餘參數"""
+        base = self.params.copy()
+        if base_params is not None:
+            for k, v in base_params.items():
+                if k in base:
+                    base[k].value = float(v)
+        if param not in base:
+            raise KeyError(f'找不到參數 {param}（可用：{self._vary_names(base)}）')
+        rows = []
+        for v in values:
+            p0 = base.copy()
+            p0[param].set(value=float(v), vary=False)
+            p_fit, _ = self._local_fit(self._residual_both, p0, max_iter, None, False)
+            names = self._vary_names(p_fit)
+            mse = self._joint_mse(p_fit, len(names))
+            mse0 = self._joint_mse(p_fit, 0)
+            fom = None
+            if compute_stats and names:
+                x = np.array([p_fit[n].value for n in names])
+                st = wvase_statistics(
+                    self._params_fun(p_fit, names, self._wvase_stat_residual),
+                    x, [p_fit[n].min for n in names], [p_fit[n].max for n in names], mse,
+                    self.convergence['derivative_increment'])
+                fom = dict(zip(names, st['fom90']))
+            rows.append({'value': float(v), 'mse': mse, 'mse0': mse0,
+                         'params': {n: p_fit[n].value for n in p_fit}, 'fom90': fom})
+            if verbose:
+                print(f'  {param} = {v:.5g}: MSE {mse:.4g}  MSE0 {mse0:.4g}')
+        m0 = min(r['mse0'] for r in rows) if rows else 1.0
+        for r in rows:
+            r['mse0rel'] = (r['mse0'] / m0 if m0 > 0
+                            else (1.0 if r['mse0'] == 0 else np.inf))
+        return rows

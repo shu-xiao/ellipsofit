@@ -381,9 +381,18 @@ PRUNE_MSE_TOL = 0.01     # 拿掉後 MSE 變差不超過 1% 也算「幾乎不�
 PRUNE_KEEP_TYPES = ('drude',)   # Drude 不在這裡拿：振幅為 0 時另有「拿掉 Drude」的步驟與說明
 
 
+def _bound_tol(lo: float, hi: float, side: str = 'lo', rel: float = 1e-5) -> float:
+    """邊界判定容差：當下界為 0 且跨度很大（如 amp=(0, 1e4)）時，避免 rel*span=0.1 誤殺合法弱振盪器"""
+    span = max(abs(hi - lo), 1e-12)
+    tol = rel * span
+    if side == 'lo' and lo == 0.0:
+        return min(tol, 1e-3)
+    return tol
+
+
 def _is_dead(o) -> bool:
     lo, hi = OSC_BOUNDS['amp']
-    return float(o.get('amp', 1.0)) <= lo + 1e-5 * (hi - lo)
+    return float(o.get('amp', 1.0)) <= lo + _bound_tol(lo, hi, 'lo')
 
 
 def _prune_oscillators(r, state, oscs_of, drop, refit, corr_of, say, tag):
@@ -1330,8 +1339,9 @@ def _at_bounds(r, spec, idx, thk_bounds, rel=1e-5) -> list:
         v = r.params.get(f'L{idx}__' + path.replace('[', '_').replace(']', '').replace('.', '__'))
         if v is None:
             continue
-        span = max(abs(hi - lo), 1e-12)
-        if abs(v - lo) < rel * span or abs(v - hi) < rel * span:
+        tol_lo = _bound_tol(lo, hi, 'lo', rel)
+        tol_hi = _bound_tol(lo, hi, 'hi', rel)
+        if abs(v - lo) < tol_lo or abs(v - hi) < tol_hi:
             hits.append(path)
     t = r.params.get(f'L{idx}__thickness')
     if t is not None and (t <= thk_bounds[0] * (1 + rel) or t >= thk_bounds[1] * (1 - rel)):
@@ -1622,7 +1632,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         # 這組參數一定停在邊界（紅燈）。去掉這些振盪器再試一次
         hit = cands[0]['at_bounds']
         dead = [j for j, o in enumerate(cands[0]['oscillators'])
-                if f'oscillators[{j}].amp' in hit and o.get('amp', 1.0) <= QUICK_BOUNDS['amp'][0] + 1e-5 * (QUICK_BOUNDS['amp'][1] - QUICK_BOUNDS['amp'][0])]   # 下限那一側（同 _at_bounds 的容差）
+                if f'oscillators[{j}].amp' in hit and o.get('amp', 1.0) <= QUICK_BOUNDS['amp'][0] + _bound_tol(*QUICK_BOUNDS['amp'], 'lo')]   # 下限那一側（同 _at_bounds 的容差）
         if dead and len(dead) < len(rep_b['oscs']):
             names = '、'.join(sorted({OSC_NAME.get(rep_b['oscs'][j]['type'], rep_b['oscs'][j]['type']) for j in dead}))
             rb = _quick_read_back(rbest, idx, rep_b)[1]
@@ -1896,7 +1906,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                 ft2, rep_out2 = _quick_read_back(r2, idx + 1, rep_b)
                 lo_a, hi_a = QUICK_BOUNDS['amp']
                 alive = [o for o in rep_out2['oscs']
-                         if o['type'] == 'drude' or float(o.get('amp', 1.0)) > lo_a + 1e-5 * (hi_a - lo_a)]
+                         if o['type'] == 'drude' or float(o.get('amp', 1.0)) > lo_a + _bound_tol(lo_a, hi_a, 'lo')]
                 pole_dead = bool(rep_out2.get('pole')) and float(rep_out2['pole'].get('magnitude', 1.0)) <= 1e-4
                 if (alive and len(alive) < len(rep_out2['oscs'])) or pole_dead:
                     rep_trim = {**rep_out2, 'oscs': alive or rep_out2['oscs'],

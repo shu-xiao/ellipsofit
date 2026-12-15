@@ -523,7 +523,7 @@ class _NumpyTable:
         body = [ln.split('%')[0].split() for i, ln in enumerate(lines) if i not in skip]
         body = [t for t in body if t]
         columns = None
-        if has_header:
+        if has_header and body:
             columns, body = body[0], body[1:]
         rows = []
         for t in body:
@@ -532,7 +532,11 @@ class _NumpyTable:
             except ValueError:
                 continue                       # 同 pandas on_bad_lines='skip'
         ncol = len(columns) if columns else max((len(r) for r in rows), default=0)
+        if ncol == 0:
+            return cls(np.empty((0, 0), dtype=float), [])
         rows = [r for r in rows if len(r) == ncol]
+        if not rows:
+            return cls(np.empty((0, ncol), dtype=float), columns if columns else list(range(ncol)))
         data = np.array(rows, dtype=float).reshape(-1, ncol)
         return cls(data, columns if columns else list(range(ncol)))
 
