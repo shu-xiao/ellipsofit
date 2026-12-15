@@ -1210,7 +1210,13 @@ class MaterialLibrary:
             model: DispersionModel = Constant(n=1.0, k=0.0)
         else:
             real_name = 'Al2O3' if name == 'sapphire' else name
-            path = cls._MATERIALS_DIR / f'{real_name}.csv'
+            if (not isinstance(real_name, str) or not real_name
+                    or '/' in real_name or '\\' in real_name or '..' in real_name):
+                raise ValueError(f'不合法的材料名稱: {name!r}')
+            base_dir = cls._MATERIALS_DIR.resolve()
+            path = (base_dir / f'{real_name}.csv').resolve()
+            if path.parent != base_dir:
+                raise ValueError(f'材料路徑超出允許目錄: {name!r}')
             if path.exists():
                 model = Pointwise.from_csv(path, method=method, name=name)
             else:

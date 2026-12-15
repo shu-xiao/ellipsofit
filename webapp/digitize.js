@@ -658,6 +658,7 @@
    */
   function buildDarknessMap(rectRgba, W, H, opts) {
     opts = opts || {};
+    var excludeRed = opts.excludeRed !== false;
     var redRG = opts.redRG !== undefined ? opts.redRG : 24;
     var redRB = opts.redRB !== undefined ? opts.redRB : 22;
     var rV = opts.bgRadiusV !== undefined ? opts.bgRadiusV : 9;
@@ -673,7 +674,7 @@
       var p = i * 4;
       var r = rectRgba[p], g = rectRgba[p + 1], b = rectRgba[p + 2];
       lumRaw[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (r - g > redRG && r - b > redRB) {
+      if (excludeRed && r - g > redRG && r - b > redRB) {
         redRaw[i] = 1;
       }
     }
