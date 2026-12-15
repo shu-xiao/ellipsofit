@@ -62,7 +62,7 @@ def register_material(name: str, path: str) -> str:
         model = read_wvase_mat(path)
     else:
         from ellipsometry.core.dispersion import Pointwise
-        df = np.genfromtxt(path, delimiter=',', names=True, dtype=float, encoding='utf-8')
+        df = np.genfromtxt(path, delimiter=',', names=True, dtype=float, encoding='utf-8-sig')
         wl = np.atleast_1d(np.asarray(df['wavelength_nm'], dtype=float))
         n_arr = np.atleast_1d(np.asarray(df['n'], dtype=float))
         k_arr = np.atleast_1d(np.asarray(df['k'], dtype=float))

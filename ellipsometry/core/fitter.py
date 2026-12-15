@@ -1393,7 +1393,10 @@ class Fitter:
 
         names = self._vary_names(params_fit)
         nvarys = len(names)
-        ndata = int(np.sum(self._psi_ok) + np.sum(self._del_ok)) + n_T_valid
+        n_depol_valid = (int(np.sum(np.isfinite(self.data.depol)))
+                         if self.use_depol and final_calc.depol is not None and self.data.depol is not None
+                         else 0)
+        ndata = int(np.sum(self._psi_ok) + np.sum(self._del_ok)) + n_T_valid + n_depol_valid
 
         # WVASE-style MSE / MSE0（永遠獨立計算，可直接與 WVASE 對比）
         mse_wvase = self._compute_wvase_mse(final_calc.psi, final_calc.delta, final_calc.T, nvarys,

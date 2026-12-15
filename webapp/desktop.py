@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,21 +40,44 @@ ALLOWED = {'materials', 'register_material', 'load_reflection', 'load_transmissi
            'clear_transmission', 'simulate', 'fit', 'material_nk', 'material_eps', 'staged',
            'load_sample', 'remove_sample', 'multi_fit', 'generate', 'quick', 'quick_extra', 'advanced',
            'load_reflection_split'}
+MAX_BODY_BYTES = 64 * 1024 * 1024
+
+
+def _ensure_stdio(log_path: Path | None = None):
+    """pythonw.exe 無主控台時 sys.stdout / sys.stderr 為 None，補導向避免 print() 報錯"""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    stream = None
+    if log_path is not None:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            stream = open(log_path, 'a', encoding='utf-8', buffering=1)
+        except OSError:
+            stream = None
+    if stream is None:
+        stream = open(os.devnull, 'w', encoding='utf-8')
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
 
 
 # ---------------------------------------------------------------------------
 # 計算子程序：對應網頁版的 worker.js
 # ---------------------------------------------------------------------------
-def backend_main(conn):
+def backend_main(conn, upload_dir: str | None = None):
+    _ensure_stdio()
     sys.path[:0] = [str(ROOT), str(HERE)]
     send = conn.send
+    if upload_dir is None:
+        upload_dir = tempfile.mkdtemp(prefix='ellipsofit_')
     try:
         send({'type': 'status', 'text': '載入 ellipsofit', 'step': 3})
         import webapi
-        upload_dir = tempfile.mkdtemp(prefix='ellipsofit_')
         send({'type': 'ready', 'materials': json.loads(webapi.materials())})
     except Exception as e:  # noqa: BLE001
         send({'type': 'fatal', 'error': f'{type(e).__name__}: {e}'})
+        shutil.rmtree(upload_dir, ignore_errors=True)
         return
     upload_seq = 0
     try:
@@ -100,8 +124,10 @@ class Backend:
     def __init__(self, gen: int):
         self.gen = gen
         self.events: queue.Queue = queue.Queue()
-        self.conn, child = mp.Pipe()
-        self.proc = mp.Process(target=backend_main, args=(child,), daemon=True)
+        self.upload_dir = tempfile.mkdtemp(prefix='ellipsofit_')
+        ctx = mp.get_context('spawn')
+        self.conn, child = ctx.Pipe()
+        self.proc = ctx.Process(target=backend_main, args=(child, self.upload_dir), daemon=True)
         self.proc.start()
         child.close()
         self.lock = threading.Lock()
@@ -131,10 +157,14 @@ class Backend:
             if self.proc.is_alive():
                 self.proc.terminate()
                 self.proc.join(3)
+                if self.proc.is_alive():
+                    self.proc.kill()
+                    self.proc.join(1)
             try:
                 self.conn.close()
             except OSError:
                 pass
+            shutil.rmtree(self.upload_dir, ignore_errors=True)
         self.events.put(None)
 
 
@@ -171,8 +201,14 @@ window.EFLocalWorker = class {
     if (m.cmd === 'upload') m = {id: m.id, cmd: 'upload', args: {name: m.args.name, b64: efB64(m.args.bytes)}};
     this._tx = this._tx.then(() => {
       if (!this.alive || this.gen == null) return;
-      return efPost('/api/msg', {gen: this.gen, msg: m});
-    }).catch(() => {});
+      return efPost('/api/msg', {gen: this.gen, msg: m}).then((r) => {
+        if (!r.ok && this.alive && this.onerror) {
+          this.onerror({message: '傳送指令至本機計算程序失敗（HTTP ' + r.status + '）'});
+        }
+      });
+    }).catch((e) => {
+      if (this.alive && this.onerror) this.onerror({message: String(e && e.message || e)});
+    });
   }
   terminate() {
     this.alive = false;
@@ -181,13 +217,24 @@ window.EFLocalWorker = class {
   }
 };
 window.EF_STORE = (() => {
-  const x = new XMLHttpRequest(); x.open('GET', '/api/db?token=' + EF_TOKEN, false); x.send();
-  const r = JSON.parse(x.responseText); let cache = r.db; let writeQ = Promise.resolve();
-  return {path: r.path, read: () => JSON.parse(JSON.stringify(cache)),
+  let r = {db: {fits: {}, presets: {}}, path: ''};
+  try {
+    const x = new XMLHttpRequest(); x.open('GET', '/api/db?token=' + EF_TOKEN, false); x.send();
+    if (x.status === 200) r = JSON.parse(x.responseText);
+  } catch (e) { console.error('讀取本機資料庫失敗', e); }
+  let cache = r.db || {fits: {}, presets: {}}; let writeQ = Promise.resolve();
+  const reportErr = (msg) => {
+    console.error(msg);
+    const el = document.getElementById('dbNote');
+    if (el) el.textContent = msg;
+  };
+  return {path: r.path || '', read: () => JSON.parse(JSON.stringify(cache)),
           write: (o) => {
             const snap = JSON.parse(JSON.stringify(o));
             cache = snap;
-            writeQ = writeQ.then(() => efPost('/api/db', snap)).catch(() => {});
+            writeQ = writeQ.then(() => efPost('/api/db', snap).then((res) => {
+              if (!res.ok) reportErr('儲存本機紀錄失敗（HTTP ' + res.status + '）');
+            })).catch((e) => reportErr('儲存本機紀錄失敗：' + (e && e.message || e)));
           }};
 })();
 </script>
@@ -328,6 +375,9 @@ def make_handler(app: App, port: int):
             if path == '/jsmat.json':
                 return self._send(200, app.jsmat(), 'application/json')
             if path == '/plotly-basic.min.js':
+                p = HERE / 'plotly-basic.min.js'
+                if p.is_file():
+                    return self._send(200, p.read_bytes(), 'text/javascript; charset=utf-8')
                 return self.send_error(404)
             if not self._ok_token(q):
                 return
@@ -361,7 +411,7 @@ def make_handler(app: App, port: int):
                             return
                         self.wfile.write(b'data: ' + json.dumps(m, ensure_ascii=False).encode('utf-8') + b'\n\n')
                         self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     return
             self.send_error(404)
 
@@ -369,7 +419,15 @@ def make_handler(app: App, port: int):
             if not (self._ok_host() and self._ok_token()):
                 return
             path, _ = self._query()
-            n = int(self.headers.get('Content-Length') or 0)
+            raw_len = self.headers.get('Content-Length')
+            try:
+                n = int(raw_len) if raw_len is not None and raw_len.strip() != '' else 0
+            except ValueError:
+                return self._json({'error': 'bad content-length'}, 400)
+            if n < 0:
+                return self._json({'error': 'bad content-length'}, 400)
+            if n > MAX_BODY_BYTES:
+                return self._json({'error': 'payload too large'}, 413)
             try:
                 body = json.loads(self.rfile.read(n) or b'{}')
             except ValueError:
@@ -377,11 +435,15 @@ def make_handler(app: App, port: int):
             if path == '/api/start':
                 return self._json({'gen': app.start()})
             if path == '/api/msg':
+                if not isinstance(body, dict) or 'msg' not in body:
+                    return self._json({'error': 'bad body'}, 400)
                 b = app.get_backend(body.get('gen'))
                 if not b or not b.send(body['msg']):
                     return self._json({'error': '計算程序已停止'}, 409)
                 return self._json({'ok': True})
             if path == '/api/stop':
+                if not isinstance(body, dict):
+                    return self._json({'error': 'bad body'}, 400)
                 b = app.pop_backend(body.get('gen'))
                 if b:
                     b.stop()
@@ -395,6 +457,37 @@ def make_handler(app: App, port: int):
             self.send_error(404)
 
     return H
+
+
+def find_bundled_browser() -> Path | None:
+    """偵測離線獨立包內附的可攜式 Chromium（browser/chrome.exe）"""
+    cand = ROOT / 'browser' / 'chrome.exe'
+    return cand if cand.is_file() else None
+
+
+def launch_bundled_browser(chrome: Path, url: str, data_dir: Path, srv: ThreadingHTTPServer):
+    """以 --app 模式啟動內附 Chromium，關窗後自動結束本機伺服器"""
+    profile = data_dir / 'profile'
+    profile.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(chrome),
+        f'--app={url}',
+        f'--user-data-dir={profile}',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        '--disable-background-mode',
+    ]
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc.wait()
+    except OSError:
+        webbrowser.open(url)
+        return
+    # 若秒退（< 1.5s），通常是轉交給既有 Chromium 視窗，避免誤關本機伺服器
+    if time.monotonic() - t0 >= 1.5:
+        srv.shutdown()
 
 
 def open_browser(url: str):
@@ -420,7 +513,9 @@ def main(argv=None):
     ap.add_argument('--no-browser', action='store_true')
     ap.add_argument('--data-dir', default=str(Path.home() / '.ellipsofit'))
     a = ap.parse_args(argv)
-    app = App(Path(a.data_dir))
+    data_dir = Path(a.data_dir)
+    _ensure_stdio(data_dir / 'desktop.log')
+    app = App(data_dir)
     srv = None
     for port in range(a.port, a.port + 20):
         try:
@@ -434,7 +529,15 @@ def main(argv=None):
     url = f'http://127.0.0.1:{port}/'
     print(f'ellipsofit 電腦版：{url}\n擬合紀錄存在 {app.db_path}\n按 Ctrl+C 結束')
     if not a.no_browser:
-        threading.Timer(0.5, open_browser, args=(url,)).start()
+        bundled = find_bundled_browser()
+        if bundled is not None:
+            threading.Thread(
+                target=launch_bundled_browser,
+                args=(bundled, url, data_dir, srv),
+                daemon=True,
+            ).start()
+        else:
+            threading.Timer(0.5, open_browser, args=(url,)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

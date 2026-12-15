@@ -1005,6 +1005,7 @@ def _read_wvase_wide(path: Path, x_unit: str = 'auto') -> EllipsometryData:
         delta = delta[order]
         if sigma_psi is not None:
             sigma_psi = sigma_psi[order]
+        if sigma_delta is not None:
             sigma_delta = sigma_delta[order]
 
     return EllipsometryData(

@@ -109,7 +109,7 @@ class Pointwise(DispersionModel):
     def from_csv(cls, path: Union[str, Path], method: str = 'pchip',
                  name: str = '') -> 'Pointwise':
         # 不用 pandas（瀏覽器版不載），numpy 讀有欄名的 CSV
-        df = np.genfromtxt(path, delimiter=',', names=True, dtype=float, encoding='utf-8')
+        df = np.genfromtxt(path, delimiter=',', names=True, dtype=float, encoding='utf-8-sig')
         return cls(df['wavelength_nm'], df['n'], df['k'],
                    method=method, name=name or Path(path).stem)
 

@@ -262,11 +262,14 @@ class MultiFitter(Fitter):
             layers, res = f._forward(sub, fresh_layers=True)
             nv_k = sum(1 for n in names if n.startswith(_prefix(k)))
             n_t = int(np.sum(np.isfinite(f.T_data.T))) if f.T_data is not None else 0
+            n_dep = (int(np.sum(np.isfinite(f.data.depol)))
+                     if f.use_depol and res.depol is not None and f.data.depol is not None
+                     else 0)
             samples.append(FitResult(
                 success=bool(info['success']), message=info['message'],
                 mse=f._compute_wvase_mse(res.psi, res.delta, res.T, nv_k, res.depol),
                 chi_square=float('nan'),
-                n_data=int(np.sum(f._psi_ok) + np.sum(f._del_ok)) + n_t,
+                n_data=int(np.sum(f._psi_ok) + np.sum(f._del_ok)) + n_t + n_dep,
                 n_param=nv_k, n_iter=info['n_iter'],
                 params={n: sub[n].value for n in sub},
                 params_stderr={n: None for n in sub},
