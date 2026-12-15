@@ -330,6 +330,29 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
         best = {'thickness': float(grid[i_best]), 'mse': float(mse[i_best]), 'params': params[i_best]}
     else:
         raise ValueError('厚度掃描所有點皆產生非有限 MSE')
+    best_d = best.get('refined_thickness', best['thickness'])
+    best_m = best.get('refined_mse', best['mse'])
+    if continuation == 'smart' and refine > 0 and np.isfinite(best_d) and best_m > 2.0:
+        # 對數粗掃由薄格點往後延續時，若使用者初始振盪器尚未擬合（前向 MSE 很高），
+        # smart 比較會一路沿用 1 nm 格點撞界的變形參數；在已定出的最佳厚度處補試一次原始初值
+        try:
+            r_fr = f.uniqueness_fit(name, [best_d], max_iter=max_iter, base_params=None,
+                                    compute_stats=False)[0]
+            p0 = f.params.copy()
+            for k, v in r_fr['params'].items():
+                if k in p0:
+                    p0[k].value = float(v)
+            p0[name].set(value=float(best_d), vary=True)
+            pf, _ = f._local_fit(f._residual_both, p0, n_it, None, False)
+            _, res = f._forward(pf)
+            m_fr = f._compute_wvase_mse(res.psi, res.delta, res.T,
+                                        len(f._vary_names(pf)), res.depol)
+            if np.isfinite(m_fr) and m_fr < best_m:
+                best = {'thickness': float(best_d), 'mse': float(r_fr['mse']),
+                        'refined_thickness': float(pf[name].value), 'refined_mse': float(m_fr),
+                        'params': {k: pf[k].value for k in pf}}
+        except Exception:
+            pass
     return {'thickness': grid.tolist(), 'mse': mse.tolist(), 'minima': minima,
             'best': best.get('refined_thickness', best['thickness']),
             'best_mse': best.get('refined_mse', best['mse']), 'best_params': best['params']}
@@ -379,6 +402,15 @@ def hampel_mask(y, window: int = 11, nsig: float = 4.0, sigma=None) -> np.ndarra
     return bad
 
 
+def _unwrap_deg_finite(arr: np.ndarray) -> np.ndarray:
+    """只對有限元素做角度 unwrap，避免單一 NaN 污染後續整個陣列"""
+    out = np.asarray(arr, dtype=float).copy()
+    ok = np.isfinite(out)
+    if np.sum(ok) >= 2:
+        out[ok] = np.degrees(np.unwrap(np.radians(out[ok])))
+    return out
+
+
 def hampel_reflection(d: EllipsometryData, window: int = 11, nsig: float = 4.0) -> np.ndarray:
     """任一角度的 Ψ 或 Δ（先 unwrap）是尖刺，就標記整個波長；回傳波長方向的 bool 陣列"""
     order = np.argsort(d.wavelength)
@@ -386,7 +418,7 @@ def hampel_reflection(d: EllipsometryData, window: int = 11, nsig: float = 4.0) 
     for j in range(len(d.angles)):
         sp = d.sigma_psi[order, j] if d.sigma_psi is not None else None
         sd = d.sigma_delta[order, j] if d.sigma_delta is not None else None
-        for y, sg in ((d.psi[order, j], sp), (np.degrees(np.unwrap(np.radians(d.delta[order, j]))), sd)):
+        for y, sg in ((d.psi[order, j], sp), (_unwrap_deg_finite(d.delta[order, j]), sd)):
             bad[order] |= hampel_mask(y, window, nsig, sg)
     return bad
 
@@ -397,10 +429,12 @@ def drop_wavelengths(d: EllipsometryData, bad) -> EllipsometryData:
     return EllipsometryData(wavelength=d.wavelength[keep], angles=list(d.angles),
                             psi=d.psi[keep], delta=d.delta[keep],
                             sigma_psi=sub(d.sigma_psi), sigma_delta=sub(d.sigma_delta),
-                            source=d.source, depol=sub(d.depol), sigma_depol=sub(d.sigma_depol))
+                            source=d.source, depol=sub(d.depol), sigma_depol=sub(d.sigma_depol),
+                            x_unit=d.x_unit)
 
 
 def drop_transmission(t: TransmissionData, bad) -> TransmissionData:
     keep = ~np.asarray(bad, bool)
     return TransmissionData(wavelength=t.wavelength[keep], T=t.T[keep], angle=t.angle,
-                            sigma_T=t.sigma_T[keep] if t.sigma_T is not None else None)
+                            sigma_T=t.sigma_T[keep] if t.sigma_T is not None else None,
+                            source=t.source, unit=t.unit, x_unit=t.x_unit)

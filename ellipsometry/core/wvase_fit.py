@@ -120,15 +120,25 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
             break
         J, n_extra = numerical_jacobian(fun, x, r, lo, hi, deriv_inc)
         nfev += n_extra
+        if not np.all(np.isfinite(J)):
+            reason = 'non_finite'
+            break
         A = J.T @ J
         g = J.T @ r
+        if not (np.all(np.isfinite(A)) and np.all(np.isfinite(g))):
+            reason = 'non_finite'
+            break
         accepted = False
         for _ in range(12):
             D = np.diag(np.maximum(np.diag(A), 1e-30))
             try:
                 step = -np.linalg.solve(A + lam * D, g)
             except np.linalg.LinAlgError:
-                step = -np.linalg.lstsq(A + lam * D, g, rcond=None)[0]
+                try:
+                    step = -np.linalg.lstsq(A + lam * D, g, rcond=None)[0]
+                except np.linalg.LinAlgError:
+                    lam *= 10.0
+                    continue
             x_try = np.clip(x + step, lo, hi)
             r_try = fun(x_try)
             nfev += 1
@@ -220,8 +230,14 @@ def wvase_lm(fun: Callable, x0, lo, hi,
             break
         J, n_extra = numerical_jacobian(fun, x, r, lo, hi, deriv_inc)
         nfev += n_extra
+        if not np.all(np.isfinite(J)):
+            reason = 'non_finite'
+            break
         A = J.T @ J
         g = J.T @ r
+        if not (np.all(np.isfinite(A)) and np.all(np.isfinite(g))):
+            reason = 'non_finite'
+            break
         tol = 1e-12 * span
         pinned = ((x - lo <= tol) & (g > 0)) | ((hi - x <= tol) & (g < 0))
         free = ~pinned & (np.diag(A) > 0)
@@ -238,7 +254,11 @@ def wvase_lm(fun: Callable, x0, lo, hi,
             try:
                 step[free] = -np.linalg.solve(Af + lam * Df, gf)
             except np.linalg.LinAlgError:
-                step[free] = -np.linalg.lstsq(Af + lam * Df, gf, rcond=None)[0]
+                try:
+                    step[free] = -np.linalg.lstsq(Af + lam * Df, gf, rcond=None)[0]
+                except np.linalg.LinAlgError:
+                    lam *= 10.0
+                    continue
             x_try = x + step
             below, above = x_try < lo, x_try > hi
             x_try[below] = x[below] - tau * (x[below] - lo[below])
@@ -292,8 +312,12 @@ def grid_points(lo, hi, guesses) -> list:
     return axes
 
 
+MAX_GRID_STARTS = 50000
+
+
 def global_starts(x0, lo, hi, method: str = 'grid', guesses=None,
-                  n_random: int = 50, seed: int = 42) -> np.ndarray:
+                  n_random: int = 50, seed: int = 42,
+                  max_grid: int = MAX_GRID_STARTS) -> np.ndarray:
     """回傳起點矩陣 (n_starts, n_params)
 
     method:
@@ -313,6 +337,11 @@ def global_starts(x0, lo, hi, method: str = 'grid', guesses=None,
     guesses = guesses if guesses is not None else [1] * x0.size
     axes = grid_points(lo, hi, guesses)
     grids = [ax if ax is not None else np.array([x0[i]]) for i, ax in enumerate(axes)]
+    total = 1
+    for g_ax in grids:
+        total *= len(g_ax)
+        if total > max_grid:
+            raise ValueError(f'Grid Global 起點總數超過上限（>{max_grid}），請減少每參數猜測數或改用 Random Global')
     mesh = np.meshgrid(*grids, indexing='ij')
     return np.stack([g.ravel() for g in mesh], axis=1)
 

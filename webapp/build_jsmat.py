@@ -46,7 +46,11 @@ def main(pylib_path, out_path):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(txt, encoding='utf-8')
         sys.path.insert(0, tmp)
-        out = table()
+        try:
+            out = table()
+        finally:
+            if tmp in sys.path:
+                sys.path.remove(tmp)
     Path(out_path).write_text(json.dumps(out, separators=(',', ':')), encoding='utf-8')
     print(f'jsmat.json: {len(out)} materials, {Path(out_path).stat().st_size / 1e6:.2f} MB')
 

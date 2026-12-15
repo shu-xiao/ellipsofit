@@ -33,9 +33,10 @@ def fetch_pyodide(dist: Path):
     for name, target in [(f, f) for f in PYODIDE_FILES] + [(f, f + '.wasm') for f in PYODIDE_RENAMED]:
         dst = out / target
         if not dst.exists():
-            with urllib.request.urlopen(PYODIDE_CDN + name) as r:
+            with urllib.request.urlopen(PYODIDE_CDN + name, timeout=60) as r:
                 dst.write_bytes(r.read())
-    slim_scipy(out / ('scipy-1.14.1-cp313-cp313-pyemscripten_2025_0_wasm32.whl.wasm'))
+    scipy_whl = next(n for n in PYODIDE_RENAMED if n.startswith('scipy-'))
+    slim_scipy(out / (scipy_whl + '.wasm'))
     # 最大的檔案 pyodide.asm.wasm（8.6 MB）多存一份 gzip（約 2.8 MB）：主機不一定會壓縮 .wasm，
     # worker.js 用瀏覽器內建的 DecompressionStream 自己解開；不支援時才下載原檔
     import gzip

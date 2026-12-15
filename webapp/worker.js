@@ -21,7 +21,9 @@ async function fetchWasmGz(input, init) {
   try {
     const r = await netFetch(PYO + 'pyodide.asm.gz.wasm');
     if (!r.ok || !r.body) return netFetch(input, init);
-    return new Response(r.body.pipeThrough(new DecompressionStream('gzip')), {status: 200, headers: {'Content-Type': 'application/wasm'}});
+    const buf = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    if (!buf.byteLength) return netFetch(input, init);
+    return new Response(buf, {status: 200, headers: {'Content-Type': 'application/wasm'}});
   } catch (e) { return netFetch(input, init); }
 }
 // pyodide/ 底下的檔案：先查 Cache Storage，沒有才下載（pyodide.asm.wasm 走 gzip 版）
@@ -124,6 +126,12 @@ import webapi
   post({type: 'ready', materials: JSON.parse(mats), cacheHits});
 }
 
+const ALLOWED = new Set([
+  'materials', 'register_material', 'load_reflection', 'load_transmission',
+  'clear_transmission', 'simulate', 'fit', 'material_nk', 'material_eps', 'staged',
+  'load_sample', 'remove_sample', 'multi_fit', 'generate', 'quick', 'quick_extra', 'advanced',
+  'load_reflection_split',
+]);
 const ready = init().catch(e => post({type: 'fatal', error: String(e && e.message || e)}));
 let uploadSeq = 0;
 const uploadHistory = [];
@@ -167,6 +175,7 @@ self.onmessage = async (ev) => {
       const progress = (s) => post({type: 'progress', id, data: JSON.parse(s)});
       out = api.staged(args.cfg, args.opts, progress);
     } else {
+      if (!ALLOWED.has(cmd)) throw new Error('不支援的指令：' + cmd);
       out = api[cmd](...(args || []));
     }
     post({type: 'result', id, data: typeof out === 'string' && cmd !== 'upload' ? JSON.parse(out) : out});

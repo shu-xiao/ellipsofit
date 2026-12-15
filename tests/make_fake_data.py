@@ -18,7 +18,6 @@ from __future__ import annotations  # Python 3.8：list[dict] 型別註記
 import os
 import sys
 import numpy as np
-import pandas as pd
 import tmm
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -95,8 +94,8 @@ def calc_psi_delta_T(layers: list[dict], wavelength_nm: np.ndarray,
                 rp = tmm.inc_tmm('p', n_list, d_list, c_list, theta, wl)
                 Rs, Rp = rs['R'], rp['R']
                 psi[i, j] = np.rad2deg(np.arctan(np.sqrt(max(Rp / max(Rs, 1e-30), 0))))
-                # Δ：用相干版本取相位近似（背面非相干主要影響振幅）
-                r = tmm.ellips(n_list, d_list, theta, wl)
+                # Δ：對半無限基板相干堆疊計算相位（避免 1 mm 厚基板引入高頻相干 Fabry-Perot 混疊）
+                r = tmm.ellips(n_list[:-1], d_list[:-2] + [np.inf], theta, wl)
                 delta[i, j] = np.rad2deg(r['Delta'])
             else:
                 r = tmm.ellips(n_list, d_list, theta, wl)

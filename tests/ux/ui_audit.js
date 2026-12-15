@@ -30,12 +30,16 @@ const MIME = {
 };
 
 function startStaticServer(siteDir) {
+  const rootDir = path.resolve(siteDir);
+  const rootPrefix = rootDir.endsWith(path.sep) ? rootDir : rootDir + path.sep;
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
-      const urlPath = decodeURIComponent(req.url.split('?')[0]);
+      let urlPath;
+      try { urlPath = decodeURIComponent(req.url.split('?')[0]); }
+      catch (e) { res.writeHead(400); res.end('Bad request'); return; }
       const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-      const full = path.join(siteDir, rel);
-      if (!full.startsWith(siteDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      const full = path.resolve(rootDir, rel);
+      if ((full !== rootDir && !full.startsWith(rootPrefix)) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
         res.writeHead(404); res.end('Not found'); return;
       }
       res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
@@ -141,6 +145,7 @@ async function inspectPage(page) {
     const p = await ctx.newPage();
     const errs = [];
     p.on('pageerror', (e) => errs.push(e.message));
+    p.on('console', (m) => { if (m.type() === 'error') errs.push('console.error: ' + m.text()); });
     await p.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await p.waitForTimeout(800);
     await c.setup(p);

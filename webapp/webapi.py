@@ -62,7 +62,18 @@ def register_material(name: str, path: str) -> str:
         model = read_wvase_mat(path)
     else:
         from ellipsometry.core.dispersion import Pointwise
-        model = Pointwise.from_csv(path, method='pchip', name=name)
+        df = np.genfromtxt(path, delimiter=',', names=True, dtype=float, encoding='utf-8')
+        wl = np.atleast_1d(np.asarray(df['wavelength_nm'], dtype=float))
+        n_arr = np.atleast_1d(np.asarray(df['n'], dtype=float))
+        k_arr = np.atleast_1d(np.asarray(df['k'], dtype=float))
+        ok = np.isfinite(wl) & np.isfinite(n_arr) & np.isfinite(k_arr)
+        wl, n_arr, k_arr = wl[ok], n_arr[ok], k_arr[ok]
+        order = np.argsort(wl)
+        wl_u, uniq_idx = np.unique(wl[order], return_index=True)
+        if wl_u.size < 2:
+            raise ValueError(f'材料檔 {name} 有效不重複波長點數不足 2 點')
+        model = Pointwise(wl_u, n_arr[order][uniq_idx], k_arr[order][uniq_idx],
+                          method='pchip', name=name)
     for method in ('pchip', 'linear', 'cubic'):
         MaterialLibrary._cache[(name, method)] = model
     MaterialLibrary._user = getattr(MaterialLibrary, '_user', set()) | {name}
@@ -70,12 +81,15 @@ def register_material(name: str, path: str) -> str:
 
 
 def _patch_list_available():
+    if getattr(MaterialLibrary, '_webapi_patched', False):
+        return
     orig = MaterialLibrary.list_available.__func__
 
     @classmethod
     def list_available(cls):
         return sorted(set(orig(cls)) | getattr(cls, '_user', set()))
     MaterialLibrary.list_available = list_available
+    MaterialLibrary._webapi_patched = True
 
 
 _patch_list_available()
@@ -130,21 +144,25 @@ def _prepare_pair(d, T, cfg):
     rng = cfg.get('wavelength_range')
     if rng:
         d = d.crop_wavelength(*rng)
+    if d.n_wavelength == 0:
+        raise ValueError('所選波長範圍內沒有任何量測資料點，請調整波長上下限')
     if T is not None:
         # 對齊到反射波長；超出 T 實測範圍的點設為 NaN（不外插），sigma_T 一併內插
         T = align_transmission(T, d.wavelength)
     sel = cfg.get('angles')
     if sel:
         idx = [i for i, a in enumerate(d.angles) if any(abs(a - s) < 1e-6 for s in sel)]
-        if idx:
-            d = EllipsometryData(
-                wavelength=d.wavelength, angles=[d.angles[i] for i in idx],
-                psi=d.psi[:, idx], delta=d.delta[:, idx],
-                sigma_psi=d.sigma_psi[:, idx] if d.sigma_psi is not None else None,
-                sigma_delta=d.sigma_delta[:, idx] if d.sigma_delta is not None else None,
-                source=d.source,
-                depol=d.depol[:, idx] if d.depol is not None else None,
-                sigma_depol=d.sigma_depol[:, idx] if d.sigma_depol is not None else None)
+        if not idx:
+            raise ValueError(f'所選入射角 {sel} 與資料檔中的角度 {d.angles} 沒有交集')
+        d = EllipsometryData(
+            wavelength=d.wavelength, angles=[d.angles[i] for i in idx],
+            psi=d.psi[:, idx], delta=d.delta[:, idx],
+            sigma_psi=d.sigma_psi[:, idx] if d.sigma_psi is not None else None,
+            sigma_delta=d.sigma_delta[:, idx] if d.sigma_delta is not None else None,
+            source=d.source,
+            depol=d.depol[:, idx] if d.depol is not None else None,
+            sigma_depol=d.sigma_depol[:, idx] if d.sigma_depol is not None else None,
+            x_unit=d.x_unit)
     return d, T
 
 
@@ -246,16 +264,25 @@ def _auto_thickness(cfg, d, T, say=None):
 def fit(cfg_json: str, progress=None) -> str:
     cfg = json.loads(cfg_json)
     d, T = _prepare(cfg)
-    auto = _auto_thickness(cfg, d, T, (lambda m: progress(json.dumps({'msg': m, 'calls': 0, 'elapsed': 0})))
+    t_start = time.time()
+    auto = _auto_thickness(cfg, d, T,
+                           (lambda m: progress(json.dumps({'msg': m, 'calls': 0, 'elapsed': time.time() - t_start})))
                            if progress is not None else None)
     f = Fitter(cfg['model'], d, T)
     for _, _, start in auto:
         for k, v in start.items():
             if k in f.params and f.params[k].vary and not f.params[k].expr:
+                if v is None or not math.isfinite(float(v)):
+                    continue
                 p = f.params[k]
-                # 掃描結果可能正好在界上（例如振幅 0）；起點放在界上 lmfit 會動不了，往內移一點
-                eps = 1e-4 * (p.max - p.min) if np.isfinite(p.max - p.min) else 0.0
-                p.value = float(min(max(v, p.min + eps), p.max - eps))
+                # 掃描結果可能正好在界上（例如振幅 0）；起點放在界上 lmfit 會動不了，往內移一點，
+                # 但下界為 0 且跨度很大時限制內縮量，避免將合法弱振盪器硬推高
+                span = (p.max - p.min) if np.isfinite(p.max - p.min) else 0.0
+                eps_hi = 1e-4 * span
+                eps_lo = min(eps_hi, 1e-3) if p.min == 0.0 else eps_hi
+                if span > 0 and p.min + eps_lo >= p.max - eps_hi:
+                    eps_lo = eps_hi = 0.25 * span
+                p.value = float(min(max(float(v), p.min + eps_lo), p.max - eps_hi))
     t0 = time.time()
     count = [0]
 
@@ -299,6 +326,8 @@ def material_eps(spec_json: str, e_json: str) -> str:
     """材料在能量格點上的 ε1、ε2；GenOsc 另外回傳每個振盪器單獨的 ε2（拖曳把手用）"""
     spec = json.loads(spec_json)
     E = np.asarray(json.loads(e_json), dtype=float)
+    if E.size == 0 or not np.all(np.isfinite(E) & (E > 0)):
+        raise ValueError('能量格點 E 必須全部為有限正值 (eV > 0)')
     wl = HC_eVnm / E
     m = create_dispersion(spec)
     eps = m.n_complex(wl) ** 2
@@ -421,7 +450,7 @@ def remove_sample(name: str) -> str:
     return '{}'
 
 
-_INDEPENDENT = re.compile(r'^(L\d+__thickness|MO__angle_offset|MO__thickness_nonuniformity)$')
+_INDEPENDENT = re.compile(r'^(L\d+__thickness|MO__angle_offset|MO__thickness_nonuniformity|MO__backside_reflections|MO__first_reflection)$')
 
 
 def multi_fit(cfg_json: str, progress=None) -> str:
@@ -468,7 +497,7 @@ def multi_fit(cfg_json: str, progress=None) -> str:
            'params': r.params, 'fom90': r.params_fom90 or {},
            'stat90': r.params_stat90 or {},
            'vary': mf._vary_names(mf.params), 'correlation': r.correlation,
-           'corr_names': r.corr_names, 'global_results': [], 'shared': shared,
+           'corr_names': r.corr_names, 'global_results': [[m, p] for m, p in (r.global_results or [])][:10], 'shared': shared,
            'sample_names': r.sample_names, 'samples': []}
     for k, sr in enumerate(r.samples):
         out['samples'].append({
@@ -505,6 +534,8 @@ def generate(cfg_json: str, opts_json: str) -> str:
     angles = [float(a) for a in o['angles']]
     if not angles:
         raise ValueError('至少要一個入射角')
+    if any(not (math.isfinite(a) and 0.0 <= a < 90.0) for a in angles):
+        raise ValueError('入射角必須介於 0° 到 90°（不含 90°）之間')
     inc_T = bool(o.get('include_T'))
     d, T = generate_data(cfg['model'], wl, angles,
                          noise_psi=float(o.get('noise_psi') or 0),

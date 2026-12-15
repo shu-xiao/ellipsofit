@@ -767,7 +767,7 @@ function renderLoadedFiles() {
  el.hidden = !pills.length;
  el.innerHTML = pills.join('');
 }
-if ($('useT')) $('useT').addEventListener('change', renderLoadedFiles);
+if ($('useT')) $('useT').addEventListener('change', () => { renderLoadedFiles(); livePreview(); });
 async function setReflection(f, xUnit = 'auto') {
  setStatus('讀取資料…');
  if (f.name !== 'demo_R.dat' && clearDemoSub()) { save(); renderLayers(); }
@@ -1294,7 +1294,8 @@ async function computeEnz() {
  for (let i = 0; i < wl.length; i++) { if (wl[i] < lo) lo = wl[i]; if (wl[i] > hi) hi = wl[i]; }
  const found = [];
  for (let i = 1; i < n - 1; i++) {
-  const spec = EFCore.resolveMaterialSpec(job.model.layers, i);
+  let spec;
+  try { spec = EFCore.resolveMaterialSpec(job.model.layers, i); } catch(e) { continue; }
   let d; try { d = await jsOrPy(() => EFCore.materialEps(spec, E), 'material_eps', [JSON.stringify(spec), JSON.stringify(E)]); } catch(e) { continue; }
   if (myEnz !== enzGen) return;
   const e1 = d.e1, name = model.layers[i] && model.layers[i].name || 'L' + i;
@@ -2063,7 +2064,15 @@ async function flushPhotoBuf(msg, fname) {
   const lo = Math.max(P[0][0], D[0][0]), hi = Math.min(P[P.length-1][0], D[D.length-1][0]);
   const grid = [...new Set(P.concat(D).map(x => x[0]))].filter(w => w >= lo && w <= hi).sort((x, y) => x - y);
   if (a === angs[0]) var base = grid;
-  for (const w of base) lines.push([w, a, interp(w, P.map(x => x[0]), P.map(x => x[1])), interp(w, D.map(x => x[0]), D.map(x => x[1]))].join('\t'));
+  const dw = D.map(x => x[0]), dv = D.map(x => x[1]);
+  let off = 0;
+  for (let k = 1; k < dv.length; k++) {
+   let diff = (dv[k] + off) - dv[k - 1];
+   while (diff > 180) { off -= 360; diff -= 360; }
+   while (diff < -180) { off += 360; diff += 360; }
+   dv[k] += off;
+  }
+  for (const w of base) lines.push([w, a, interp(w, P.map(x => x[0]), P.map(x => x[1])), ((interp(w, dw, dv) % 360) + 360) % 360].join('\t'));
   nw = base.length;
  }
  const bytes = new TextEncoder().encode(lines.join('\n') + '\n').buffer;
@@ -2405,10 +2414,15 @@ async function refreshEps() {
  const i = +$('epsLayer').value; if (!(i > 0)) return;
  const {job} = buildConfig();
  eps.busy = true;
- const spec = EFCore.resolveMaterialSpec(job.model.layers, i);
- try { eps.data = await jsOrPy(() => EFCore.materialEps(spec, EGRID), 'material_eps', [JSON.stringify(spec), JSON.stringify(EGRID)]); $('epsMsg').textContent = ''; drawEps(); }
- catch(e) { $('epsMsg').textContent = '算不出這個材料：' + (e.error || e); }
- eps.busy = false;
+ try {
+  const spec = EFCore.resolveMaterialSpec(job.model.layers, i);
+  eps.data = await jsOrPy(() => EFCore.materialEps(spec, EGRID), 'material_eps', [JSON.stringify(spec), JSON.stringify(EGRID)]);
+  $('epsMsg').textContent = ''; drawEps();
+ } catch(e) {
+  $('epsMsg').textContent = '算不出這個材料：' + (e.error || e.message || e);
+ } finally {
+  eps.busy = false;
+ }
  if (eps.queued) { eps.queued = false; refreshEps(); }
 }
 $('epsLayer').onchange = () => refreshEps();
@@ -2854,7 +2868,13 @@ function candToModel(c, start) {
    m.layers.splice(c.film, 0, rl);
   }
   if (c.model_options) {
-   if (c.model_options.backside_reflections != null) m.mo.back = c.model_options.backside_reflections;
+   if (c.model_options.backside_reflections != null) {
+    m.mo.back = c.model_options.backside_reflections;
+    const subL = m.layers[m.layers.length - 1];
+    if (subL && (c.substrate_thickness_mm > 0 || ((+m.mo.back > 0 || String(m.mo.back).trim().toLowerCase() === 'inf') && !(num(subL.subThk, 0) > 0)))) {
+     subL.subThk = String(c.substrate_thickness_mm > 0 ? c.substrate_thickness_mm : 1);
+    }
+   }
    if (c.model_options.angle_offset != null) m.mo.aoi = P(+(+c.model_options.angle_offset).toPrecision(5), true, -2, 2);
   }
  } else {
@@ -3243,7 +3263,7 @@ async function autoQ() {
    `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方依 MSE 排行可隨時切換：` +
    `<div id="applyNote"></div><div id="bgAltNote" class="bgNote"></div><div id="bgExtraNote" class="bgNote"></div>` +
    `<div id="quickCands"></div>` +
-   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或參數相關 > 0.995）。每張卡片最下面一行是原因。</div>` +
+   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98 或 > 0.995、MSE > 5、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或 MSE > 10）。每張卡片最下面一行是原因。</div>` +
    (best.advice ? `<div>${esc(best.advice)}</div>` : '');
   appliedCandIdx = 0;
   renderQuickCands();
@@ -3456,6 +3476,7 @@ function buildProjectPayload() {
   uiMode,
   tab,
   xUnit,
+  pMode,
   autoSpeed: typeof autoSpeed !== 'undefined' ? autoSpeed : 'Q',
   model: JSON.parse(JSON.stringify(model)),
   settings: {
@@ -3463,8 +3484,12 @@ function buildProjectPayload() {
    wmin: val('wmin'), wmax: val('wmax'), tWeight: val('tWeight'), useT: chk('useT'),
    angles,
    autoMat: val('autoMat'), autoThk: val('autoThk'), autoSub: val('autoSub'),
+   autoSoiThk: val('autoSoiThk'), autoSoiFit: chk('autoSoiFit'),
    autoBack: chk('autoBack'), autoBackThk: val('autoBackThk'),
-   autoQIter: val('autoQIter'), autoFIter: val('autoFIter')
+   stScan: chk('stScan'), stPbpAll: chk('stPbpAll'), stExtras: chk('stExtras'),
+   iterQuickCoarse: val('iterQuickCoarse'), iterQuick: val('iterQuick'),
+   iterFullCoarse: val('iterFullCoarse'), iterFull: val('iterFull'),
+   iterApply: val('iterApply')
   },
   data,
   lastRes: lastRes || null
@@ -3527,14 +3552,24 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  setVal('glob', st.glob); setVal('guess', st.guess);
  setVal('tWeight', st.tWeight);
  setVal('autoMat', st.autoMat); setVal('autoThk', st.autoThk);
- setVal('autoQIter', st.autoQIter); setVal('autoFIter', st.autoFIter);
+ setVal('autoSoiThk', st.autoSoiThk); setChk('autoSoiFit', st.autoSoiFit);
+ setChk('stScan', st.stScan); setChk('stPbpAll', st.stPbpAll); setChk('stExtras', st.stExtras);
+ setVal('iterQuickCoarse', st.iterQuickCoarse);
+ setVal('iterQuick', st.iterQuick ?? st.autoQIter);
+ setVal('iterFullCoarse', st.iterFullCoarse);
+ setVal('iterFull', st.iterFull ?? st.autoFIter);
+ setVal('iterApply', st.iterApply);
+ saveAutoIter(false);
  if (proj.autoSpeed && typeof autoSpeed !== 'undefined') autoSpeed = proj.autoSpeed;
  if (proj.xUnit === 'nm' || proj.xUnit === 'eV') { xUnit = proj.xUnit; syncXUnit(); }
+ if (proj.pMode === 'wvase' || proj.pMode === 'report') { pMode = proj.pMode; syncPMode(); }
  if (proj.uiMode === 'auto' || proj.uiMode === 'man') setMode(proj.uiMode);
- // 4. 還原 T 與 R 資料
+ // 4. 還原 T 與 R 資料（專案不含 T 時清除 Python 端殘留的舊 T）
  if (pData.T && pData.T.b64) {
   const tf = {name: pData.T.name || 'T.dat', bytes: b64ToAb(pData.T.b64)};
   try { await setTransmission(tf, pData.T.unit || 'auto', pData.T.x_unit || 'auto'); } catch(e) {}
+ } else if (pyReady) {
+  try { await rawCall('clear_transmission', []); } catch(e) {}
  }
  if (pData.R) {
   if (Array.isArray(pData.R.split) && pData.R.split.length) {
@@ -3559,10 +3594,10 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  if (st.autoSub && $('autoSub')) $('autoSub').value = st.autoSub;
  setChk('autoBack', st.autoBack);
  setVal('autoBackThk', st.autoBackThk);
- syncAutoMode();
+ syncAutoMode(); showRange(); syncGlobHint(); syncSlowWarn(); renderLoadedFiles();
  // 6. 還原擬合結果快照（不需重跑 fit 即可立刻檢視圖表與參數）
  if (proj.tab) {
-  const tb = document.querySelector(`.tabs button[data-t="${proj.tab}"]`);
+  const tb = [...document.querySelectorAll('.tabs button')].find(b => b.dataset.t === proj.tab);
   if (tb) { document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === tb ? 'true' : 'false')); tab = proj.tab; }
  }
  if (proj.lastRes) {

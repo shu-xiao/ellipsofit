@@ -4,7 +4,7 @@
 
 - 擬合紀錄、材料預設：Claude 雲端資料庫 → 瀏覽器 localStorage，可匯出 / 匯入 JSON
 - 下載：Claude downloads 權限 → 一般瀏覽器下載（.dat）
-- 拍照讀數據要呼叫 Claude，獨立版沒有 window.claude，這一區會自動隱藏
+- 拍照讀數據：獨立版沒有 window.claude，提供本機曲線追蹤與自備 API Key（BYOK）AI 讀圖
 - 電腦版（desktop.py）先注入 window.EF_LOCAL / EF_STORE：計算改走本機 Python，紀錄存本機檔案
 """
 import sys, re
@@ -34,8 +34,15 @@ def transform(h: str) -> str:
     end = h.index(endtok) + len(endtok)
     LOCAL = r"""// 獨立版：紀錄和預設存在瀏覽器的 localStorage（不會上傳），可匯出 / 匯入 JSON
     const LDB = 'ef_db_v1';
+    function ldbPrune(o) {
+     if (o && o.fits && typeof o.fits === 'object') {
+      const entries = Object.entries(o.fits).sort((a, b) => ((b[1] && b[1].created) || 0) - ((a[1] && a[1].created) || 0));
+      if (entries.length > 200) o.fits = Object.fromEntries(entries.slice(0, 200));
+     }
+     return o;
+    }
     function ldbRead() { try { const o = JSON.parse(localStorage.getItem(LDB)); if (o && o.fits && o.presets) return o; } catch(e) {} return {fits: {}, presets: {}}; }
-    function ldbWrite(o) { localStorage.setItem(LDB, JSON.stringify(o)); }
+    function ldbWrite(o) { localStorage.setItem(LDB, JSON.stringify(ldbPrune(o))); }
     dbx = {doc: (path) => { const [c, id] = path.split('/'); return {
       set: async (v) => { const o = ldbRead(); o[c][id] = v; ldbWrite(o); },
       delete: async () => { const o = ldbRead(); delete o[c][id]; ldbWrite(o); }}; }};
@@ -57,8 +64,14 @@ def transform(h: str) -> str:
      try {
       const inc = JSON.parse(await f.text()), o = ldbRead();
       let n = 0;
+      const badKeys = new Set(['__proto__', 'constructor', 'prototype']);
       for (const c of ['fits', 'presets']) for (const [id, v] of Object.entries((inc && inc[c]) || {})) {
-       if (v && typeof v === 'object' && (c === 'presets' ? typeof v.name === 'string' && typeof v.layer === 'string' : typeof v.model === 'string')) { o[c][id] = {...v, id}; n++; }
+       if (badKeys.has(id)) continue;
+       if (v && typeof v === 'object' && (c === 'presets' ? typeof v.name === 'string' && typeof v.layer === 'string' : typeof v.model === 'string')) {
+        const rec = {...v, id};
+        if (c === 'fits' && !(typeof rec.created === 'number' && isFinite(rec.created))) rec.created = Date.now();
+        o[c][id] = rec; n++;
+       }
       }
       ldbWrite(o); dbLoad(); setStatus(`已匯入 ${n} 筆`);
      } catch(err) { setStatus('匯入失敗：' + (err.message || err)); }
@@ -80,7 +93,7 @@ def transform(h: str) -> str:
         start = h.index("// 下載要透過 Claude 的 downloads 權限")
         end = h.index("const genBytes = ")
         h = h[:start] + "// 獨立版：一般瀏覽器下載（報告匯出等用 downloads 判斷能不能下載）\nconst downloads = true;\n" + SAVEBLOB + \
-            "async function download(name, text) { const isCsv = /\\.csv$/i.test(name); const payload = isCsv && !text.startsWith('\\uFEFF') ? '\\uFEFF' + text : text; saveBlob(new Blob([payload], {type: isCsv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8'}), name); setStatus(`已下載：${name}`); }\n" + h[end:]
+            "async function download(name, text) { const isCsv = /\\.csv$/i.test(name); const mime = isCsv ? 'text/csv;charset=utf-8' : /\\.html?$/i.test(name) ? 'text/html;charset=utf-8' : /\\.json$/i.test(name) ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8'; const payload = isCsv && !text.startsWith('\\uFEFF') ? '\\uFEFF' + text : text; saveBlob(new Blob([payload], {type: mime}), name); setStatus(`已下載：${name}`); }\n" + h[end:]
         rep("download('generated_R.txt', genOut.R_text)", "download('generated_R.dat', genOut.R_text)")
         rep("download('generated_T.txt', genOut.T_text)", "download('generated_T.dat', genOut.T_text)")
         rep('<p class="note" id="genDlNote" hidden>下載的檔案是橢偏儀 .dat 格式的文字檔，只能存成 .txt；要給其他軟體讀時把副檔名改成 .dat。這個網頁可以直接讀 .txt。</p>', '')
@@ -95,8 +108,8 @@ def transform(h: str) -> str:
         "worker = window.EF_LOCAL ? new EFLocalWorker() : new Worker('worker.js');")
     rep("function ldbRead() { try { const o = JSON.parse(localStorage.getItem(LDB));",
         "function ldbRead() { try { const o = window.EF_STORE ? EF_STORE.read() : JSON.parse(localStorage.getItem(LDB));")
-    rep("function ldbWrite(o) { localStorage.setItem(LDB, JSON.stringify(o)); }",
-        "function ldbWrite(o) { if (window.EF_STORE) EF_STORE.write(o); else localStorage.setItem(LDB, JSON.stringify(o)); }")
+    rep("function ldbWrite(o) { localStorage.setItem(LDB, JSON.stringify(ldbPrune(o))); }",
+        "function ldbWrite(o) { ldbPrune(o); if (window.EF_STORE) EF_STORE.write(o); else localStorage.setItem(LDB, JSON.stringify(o)); }")
     rep("只存在你的電腦，換瀏覽器或清除網站資料就會不見。",
         "${window.EF_STORE ? '存在電腦的 ' + EF_STORE.path + '。' : '只存在這個瀏覽器，換瀏覽器或清除網站資料就會不見。'}")
     rep("<summary>擬合紀錄與材料預設（存在這個瀏覽器）</summary>", "<summary>擬合紀錄與材料預設</summary>")
@@ -107,7 +120,8 @@ def transform(h: str) -> str:
 
 
 if __name__ == '__main__':
-    src, dst = sys.argv[1], sys.argv[2]
-    out = transform(open(src, encoding='utf-8').read())
-    open(dst, 'w', encoding='utf-8').write(out)
+    from pathlib import Path
+    src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+    out = transform(src.read_text(encoding='utf-8'))
+    dst.write_text(out, encoding='utf-8')
     print('ok', len(out))
