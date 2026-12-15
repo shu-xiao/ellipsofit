@@ -65,6 +65,19 @@ def _ensure_stdio(log_path: Path | None = None):
 # ---------------------------------------------------------------------------
 # 計算子程序：對應網頁版的 worker.js
 # ---------------------------------------------------------------------------
+def _assert_in_upload_dir(path_str: str, upload_dir: str) -> str:
+    """確保讀檔 RPC 的目標路徑位於該次工作階段的 upload_dir 內，阻擋任意本機讀檔。"""
+    base = os.path.realpath(upload_dir)
+    target = os.path.realpath(str(path_str))
+    try:
+        inside = os.path.commonpath([base, target]) == base
+    except ValueError:
+        inside = False
+    if not inside or target == base:
+        raise PermissionError('不允許讀取上傳目錄以外的檔案')
+    return target
+
+
 def backend_main(conn, upload_dir: str | None = None):
     _ensure_stdio()
     sys.path[:0] = [str(ROOT), str(HERE)]
@@ -101,6 +114,15 @@ def backend_main(conn, upload_dir: str | None = None):
                     continue
                 if cmd not in ALLOWED:
                     raise ValueError(f'不支援的指令：{cmd}')
+                # 強制檢查所有會讀取本機檔案路徑的 RPC 參數
+                if cmd in ('load_reflection', 'load_transmission') and args:
+                    _assert_in_upload_dir(args[0], upload_dir)
+                elif cmd in ('register_material', 'load_sample') and args and len(args) >= 2:
+                    _assert_in_upload_dir(args[1], upload_dir)
+                elif cmd == 'load_reflection_split' and args:
+                    for item in json.loads(args[0]):
+                        if isinstance(item, dict) and 'path' in item:
+                            _assert_in_upload_dir(item['path'], upload_dir)
                 fn = getattr(webapi, cmd)
                 if cmd in ('fit', 'multi_fit'):
                     out = fn(args['cfg'], progress)

@@ -158,6 +158,23 @@ def check_tauc_lorentz_bounds(layers: list) -> list:
     return diags
 
 
+def check_active_bounds(params_fit: lmfit.Parameters) -> list:
+    """檢查擬合參數是否停在上下限邊界（active bound），回傳診斷警告清單。"""
+    diags = []
+    for name, p in params_fit.items():
+        if not getattr(p, 'vary', False):
+            continue
+        v = float(p.value)
+        lo, hi = p.min, p.max
+        span = abs(hi - lo) if (np.isfinite(lo) and np.isfinite(hi)) else 0.0
+        tol = 1e-6 * max(1.0, abs(v), span)
+        if np.isfinite(lo) and abs(v - lo) <= tol:
+            diags.append(f"Parameter '{name}' hit lower bound ({lo:g})")
+        elif np.isfinite(hi) and abs(v - hi) <= tol:
+            diags.append(f"Parameter '{name}' hit upper bound ({hi:g})")
+    return diags
+
+
 # =============================================================================
 # 參數路徑展開（處理 [*] 萬用字元）
 # =============================================================================
@@ -875,6 +892,7 @@ class Fitter:
             'default_guesses': g.get('default_guesses', 1),
             'n_random': g.get('n_random', 50),
             'iterations': g.get('iterations', 5),
+            'top_k': g.get('top_k', 3),
             'seed': g.get('seed', 42),
         }
 
@@ -1369,12 +1387,22 @@ class Fitter:
                           'chisqr': float(getattr(r, 'chisqr', float('nan')) or float('nan')),
                           'lmfit': r}
 
+    def _eval_global_mse(self, p_fit, residual_fn, n_vary: int) -> float:
+        """計算與主擬合一致的 MSE（target='both' 使用 WVASE 2N-M 定義，避免 sin_cos 3N 分母低估）。"""
+        if residual_fn == self._residual_both:
+            _, calc = self._forward(p_fit)
+            return float(self._compute_wvase_mse(calc.psi, calc.delta, calc.T, n_vary, calc.depol))
+        r = residual_fn(p_fit)
+        if not np.all(np.isfinite(r)):
+            return float('nan')
+        return float(np.sqrt(np.sum(r**2) / max(r.size - n_vary, 1)))
+
     def _global_search(self, residual_fn, params_init, abort_check, verbose):
         """Global fit：回傳 (最佳起點 params, [(MSE, {name: value}), ...])"""
         g = self.global_cfg
         names = self._vary_names(params_init)
+        n_vary = len(names)
         if g['method'] == 'de':
-            n_vary = len(names)
             if verbose:
                 print('  Global: differential_evolution 全域搜索...')
             de_budget = 300 if n_vary <= 3 else 100 * n_vary
@@ -1382,7 +1410,7 @@ class Fitter:
                                 max_nfev=de_budget, tol=0.01, seed=g['seed'], polish=False,
                                 workers=self.de_workers,
                                 updating='deferred' if self.de_workers != 1 else 'immediate')
-            mse = float(np.sqrt(np.sum(de.residual**2) / max(de.residual.size - n_vary, 1)))
+            mse = self._eval_global_mse(de.params, residual_fn, n_vary)
             return de.params, [(mse, {n: de.params[n].value for n in names})]
 
         lo = [params_init[n].min for n in names]
@@ -1401,21 +1429,33 @@ class Fitter:
             print(f'  Global ({g["method"]}): {len(starts)} 個起點 × {g["iterations"]} 次 LM 迭代')
         if len(starts) > 2000 and verbose:
             print(f'  ⚠️  起點數 {len(starts)} 很多，會跑很久')
-        results = []
-        best = None
+        candidates = []
         for k, x in enumerate(starts):
             if abort_check is not None and abort_check():
                 break
             p0 = self._to_params(params_init, names, x)
             p_fit, _ = self._local_fit(residual_fn, p0, g['iterations'], abort_check, False)
-            r = residual_fn(p_fit)
-            mse = float(np.sqrt(np.sum(r**2) / max(r.size - len(names), 1)))
-            results.append((mse, {n: p_fit[n].value for n in names}))
-            if np.isfinite(mse) and (best is None or mse < best[0]):
-                best = (mse, p_fit)
-        results.sort(key=lambda t: t[0] if np.isfinite(t[0]) else np.inf)
+            mse = self._eval_global_mse(p_fit, residual_fn, n_vary)
+            candidates.append((mse, p_fit))
+        candidates.sort(key=lambda t: t[0] if np.isfinite(t[0]) else np.inf)
+        # Top-K 精修：避免只跑少數步就過早淘汰窄谷候選
+        top_k = min(int(g.get('top_k', 3)), len(candidates))
+        refine_iters = max(int(g['iterations']) * 2, 15)
+        for idx in range(top_k):
+            if abort_check is not None and abort_check():
+                break
+            c_mse, c_p = candidates[idx]
+            if not np.isfinite(c_mse):
+                break
+            p_ref, _ = self._local_fit(residual_fn, c_p, refine_iters, abort_check, False)
+            m_ref = self._eval_global_mse(p_ref, residual_fn, n_vary)
+            if np.isfinite(m_ref) and m_ref < c_mse:
+                candidates[idx] = (m_ref, p_ref)
+        candidates.sort(key=lambda t: t[0] if np.isfinite(t[0]) else np.inf)
+        results = [(m, {n: p[n].value for n in names}) for m, p in candidates]
+        best = candidates[0] if candidates and np.isfinite(candidates[0][0]) else None
         if verbose and results:
-            print(f'    最佳起點 MSE(optimizer) = {results[0][0]:.4g}')
+            print(f'    最佳起點 MSE = {results[0][0]:.4g}')
         return (best[1] if best else params_init), results
 
     def fit(self, verbose: bool = True, abort_check=None, compute_stats: bool = True) -> FitResult:
@@ -1525,7 +1565,7 @@ class Fitter:
         resid_lag1 = float(np.mean(lag1_vals)) if lag1_vals else float('nan')
         resid_dw = float(np.mean(dw_vals)) if dw_vals else float('nan')
 
-        fit_warnings = check_tauc_lorentz_bounds(final_layers)
+        fit_warnings = check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
         if getattr(final_calc, 'approx_delta', False):
             fit_warnings.append(
                 "Intermediate incoherent film: Δ is approximated from the top coherent sub-stack only."

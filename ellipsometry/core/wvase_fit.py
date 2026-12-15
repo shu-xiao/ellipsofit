@@ -330,8 +330,17 @@ def global_starts(x0, lo, hi, method: str = 'grid', guesses=None,
     if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
         raise ValueError('Global fit 需要每個擬合參數都有有限的 min/max')
     if method == 'random':
-        rng = np.random.default_rng(seed)
-        return lo + (hi - lo) * rng.random((int(n_random), x0.size))
+        n_pts = int(n_random)
+        if n_pts <= 0:
+            return np.empty((0, x0.size), dtype=float)
+        try:
+            from scipy.stats import qmc
+            sampler = qmc.LatinHypercube(d=x0.size, seed=seed)
+            u = sampler.random(n=n_pts)
+        except Exception:
+            rng = np.random.default_rng(seed)
+            u = rng.random((n_pts, x0.size))
+        return lo + (hi - lo) * u
     if method != 'grid':
         raise ValueError(f'未知 global method: {method}')
     guesses = guesses if guesses is not None else [1] * x0.size

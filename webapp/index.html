@@ -1481,8 +1481,14 @@ function showResult() {
  if (r.kind === 'fit') {
   const lim = r.max_iter || num($('maxit').value, 50);
   k.push(`<div>迭代次數<b>${r.n_iter} / ${lim}</b></div>`);
+  if (r.resid_dw != null && isFinite(r.resid_dw)) {
+   const dw = +r.resid_dw, l1 = r.resid_lag1 != null && isFinite(r.resid_lag1) ? (+r.resid_lag1).toFixed(2) : '—';
+   const dwWarn = dw < 1.2 ? ' style="color:var(--warn,#d97706)"' : '';
+   k.push(`<div title="Durbin-Watson（白雜訊≈2；<1.2 代表殘差具明顯正自相關，誤差棒可能偏樂觀），lag-1 自相關 = ${l1}">殘差 DW<b${dwWarn}>${dw.toFixed(2)}</b></div>`);
+  }
  }
- $('kpis').innerHTML = k.join('');
+ $('kpis').innerHTML = k.join('') + (r.kind === 'fit' && Array.isArray(r.warnings) && r.warnings.length
+  ? `<div class="note" style="flex-basis:100%;color:var(--bad);margin:4px 0 0">⚠ 診斷警告：${r.warnings.map(w => esc(w)).join('；')}</div>` : '');
  if (r.kind === 'fit') {
   // 停在上下限、或 ±90% 比值本身大很多（幾乎無約束）就標出來
   const warn = (n) => {
@@ -1718,10 +1724,13 @@ $('btnHp').onclick = async () => {
   (r.n_bad || r.n_bad_T ? ' 看過圖覺得對，再按「排除這些點」。' : '');
  setButtons();
 };
+let hpApplied = null;
 $('btnHpApply').onclick = async () => {
  $('hpInfo').dataset.label = 'Hampel';
  if (jsData.R && !jsData._rawR) { jsData._rawR = jsData.R; jsData._rawT = jsData.T; }
- const r = await advRun('hampel', {window: num($('hpW').value, 11), nsig: num($('hpS').value, 4), apply: true}, $('hpInfo')); if (!r) return;
+ const hpOpts = {window: num($('hpW').value, 11), nsig: num($('hpS').value, 4)};
+ const r = await advRun('hampel', {...hpOpts, apply: true}, $('hpInfo')); if (!r) return;
+ hpApplied = hpOpts;
  if (jsData.T && r.T_bad) { const badT = new Set(r.T_bad_wavelengths.map(w => +(+w).toFixed(6))); const T0 = jsData._rawT || jsData.T;
   const idx = T0.wavelength.map((w, i) => badT.has(+(+w).toFixed(6)) ? -1 : i).filter(i => i >= 0);
   jsData.T = {...T0, wavelength: idx.map(i => T0.wavelength[i]), T: idx.map(i => T0.T[i]), sigma_T: T0.sigma_T ? idx.map(i => T0.sigma_T[i]) : null}; }
@@ -1732,6 +1741,7 @@ $('btnHpApply').onclick = async () => {
 $('btnHpUndo').onclick = async () => {
  $('hpInfo').dataset.label = 'Hampel';
  const r = await advRun('hampel_undo', {}, $('hpInfo')); if (!r) return;
+ hpApplied = null;
  if (jsData._rawR) { jsData.R = jsData._rawR; jsData.T = jsData._rawT; delete jsData._rawR; delete jsData._rawT; }
  applyFilteredData(r.data); $('hpInfo').textContent = '已復原原始資料'; $('btnHpUndo').disabled = true; setButtons();
 };
@@ -2790,10 +2800,10 @@ function computeCandLight(c, bestMse) {
  const mse = candEffMse(c), mc = c.max_corr != null ? +c.max_corr : 0;
  if (c.rejected || c.unphysical_e2 || !isFinite(mse) || mse > 10.0) return 'red';
  if (c.light) {
-  if (c.light === 'green' && (mse > 5.0 || mc > 0.995)) return 'yellow';
+  if (c.light === 'green' && (mse > 5.0 || mc > 0.95)) return 'yellow';
   return c.light;
  }
- if (mse > 5.0 || mc > 0.995 || (bestMse != null && isFinite(bestMse) && bestMse > 0 && mse > 1.5 * bestMse)) return 'yellow';
+ if (mse > 5.0 || mc > 0.95 || (bestMse != null && isFinite(bestMse) && bestMse > 0 && mse > 1.5 * bestMse)) return 'yellow';
  return 'green';
 }
 function candStatusTag(c) {
@@ -3105,7 +3115,7 @@ async function autoB(extra) {
   $('autoInfo').innerHTML = `<b>逐步建模完成</b>（${out.elapsed.toFixed(0)} 秒）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方可隨時切換其他候選：` +
    `<div id="applyNote"></div>` +
    `<div id="fullCands"></div>` +
-   `<div class="note" style="margin-top:6px">燈號：🟢 收斂良好（MSE ≤ 5 且相關 ≤ 0.995）；🟡 可用但要留意（MSE 5–10、相關 > 0.995 或比最佳 MSE 高 1.5 倍以上）；🔴 不建議採用（MSE > 10 或未通過篩選）。</div>`;
+   `<div class="note" style="margin-top:6px">燈號：🟢 收斂良好（MSE ≤ 5 且相關 ≤ 0.95）；🟡 可用但要留意（MSE 5–10、相關 > 0.95 或比最佳 MSE 高 1.5 倍以上）；🔴 不建議採用（MSE > 10 或未通過篩選）。</div>`;
   renderFullCands();
   } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = '逐步建模失敗：' + (e.error || e); }
   finally { if (myGen === autoGen) { busy = false; setButtons(); } }
@@ -3293,7 +3303,7 @@ async function autoQ() {
    `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方依 MSE 排行可隨時切換：` +
    `<div id="applyNote"></div><div id="bgAltNote" class="bgNote"></div><div id="bgExtraNote" class="bgNote"></div>` +
    `<div id="quickCands"></div>` +
-   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.98 或 > 0.995、MSE > 5、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或 MSE > 10）。每張卡片最下面一行是原因。</div>` +
+   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.95、MSE > 5、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或 MSE > 10）。每張卡片最下面一行是原因。</div>` +
    (best.advice ? `<div>${esc(best.advice)}</div>` : '');
   appliedCandIdx = 0;
   renderQuickCands();
@@ -3502,7 +3512,9 @@ function buildProjectPayload() {
  return {
   format: 'ellipsofit_project',
   version: 1,
+  app_version: '0.1.0',
   saved_at: new Date().toISOString(),
+  hampel_applied: hpApplied ? {...hpApplied} : null,
   uiMode,
   tab,
   xUnit,
@@ -3551,7 +3563,7 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  // 1. 還原自訂材料檔（讓後續模型與資料解析能找到自訂材料）
  uploaded = {R: null, T: null, mats: []};
  jsData = {R: null, T: null};
- dataInfo = null; lastRes = null; splitBuf = {psi: [], delta: []};
+ dataInfo = null; lastRes = null; hpApplied = null; splitBuf = {psi: [], delta: []};
  $('splitBox').hidden = true;
  $('dataInfo').textContent = '';
  if ($('autoInfo')) $('autoInfo').innerHTML = '';
