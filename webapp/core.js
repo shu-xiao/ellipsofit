@@ -1178,21 +1178,39 @@ const PD = (() => {
     return Math.sqrt(Math.max(s, 0));
   }
   // layers：config.layers；res：{params, vary, correlation, corr_names, start}；errors：{fom90: {...}, stat: {...}}
-  function paramRows(layers, res, mode, errors) {
+  function paramRows(layers, res, mode, errors, opts) {
     if (mode !== 'wvase' && mode !== 'report') throw new Error('未知顯示模式 ' + mode);
     errors = errors || {};
-    const params = res.params || {}, start = res.start || null;
-    return buildRows(layers, res.vary || [], mode).map((row) => {
+    opts = opts || {};
+    const params = res.params || {}, start = res.start || null, vary = res.vary || [];
+    const varySet = new Set(vary);
+    const toOut = (row, isFixed) => {
       const value = evalRow(row, layers, params);
-      const st = start ? evalRow(row, layers, Object.assign({}, params, start)) : null;
+      const st = !isFixed && start ? evalRow(row, layers, Object.assign({}, params, start)) : null;
       const err = {};
-      if (row.param != null) for (const [k, e] of Object.entries(errors)) err[k] = (e || {})[row.param] ?? null;
-      else {
+      if (isFixed) {
+        for (const k of Object.keys(errors)) err[k] = null;
+      } else if (row.param != null) {
+        for (const [k, e] of Object.entries(errors)) err[k] = (e || {})[row.param] ?? null;
+      } else {
         const J = jac(row, layers, params, row.deps.filter((n) => n in params));
         for (const [k, e] of Object.entries(errors)) err[k] = propagate(J, e, res.correlation, res.corr_names);
       }
-      return {key: row.key, layer: row.layer, label: row.label, unit: row.unit, direct: row.param != null, value, start: st, err};
+      return {key: row.key, layer: row.layer, label: row.label, unit: row.unit, direct: row.param != null, fixed: !!isFixed, value, start: st, err};
+    };
+    const fitted = buildRows(layers, vary, mode).map((row) => toOut(row, false));
+    if (!opts.includeFixed) return fitted;
+    const fittedKeys = new Set(fitted.map((r) => r.key));
+    // 納入所有固定參數（略過值為 0 且未擬合的全域選項如 angle_offset / thickness_nonuniformity）
+    const fixedNames = Object.keys(params).filter((n) => {
+      if (varySet.has(n)) return false;
+      if (n.startsWith('MO__') && (+params[n] === 0 || !isFinite(+params[n]))) return false;
+      return true;
     });
+    const fixedRows = buildRows(layers, fixedNames, mode)
+      .filter((row) => !fittedKeys.has(row.key))
+      .map((row) => toOut(row, true));
+    return fitted.concat(fixedRows);
   }
   return {paramRows, wvaseUnit, oscTag, resolveLayer};
 })();
