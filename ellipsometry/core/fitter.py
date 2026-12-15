@@ -846,10 +846,14 @@ class Fitter:
         sigma_del = _safe_sigma(self.data.sigma_delta, self.sigma_delta)
         self._sigma_psi_eff = sigma_psi
         self._sigma_del_eff = sigma_del
-        self._psi_scale = self._ew_factor / sigma_psi
-        self._del_scale = self._ew_factor / sigma_del
-        self._del_rad_scale = self._ew_factor / np.deg2rad(sigma_del)
-        self._delta_meas_rad = np.deg2rad(self.data.delta)
+        self._psi_ok = np.isfinite(self.data.psi)
+        self._del_ok = np.isfinite(self.data.delta)
+        self._psi_meas_safe = np.where(self._psi_ok, self.data.psi, 0.0)
+        self._del_meas_safe = np.where(self._del_ok, self.data.delta, 0.0)
+        self._psi_scale = np.where(self._psi_ok, self._ew_factor / sigma_psi, 0.0)
+        self._del_scale = np.where(self._del_ok, self._ew_factor / sigma_del, 0.0)
+        self._del_rad_scale = np.where(self._del_ok, self._ew_factor / np.deg2rad(sigma_del), 0.0)
+        self._delta_meas_rad = np.deg2rad(self._del_meas_safe)
 
         self._T_ok = None
         self._T_has_ok = False
@@ -922,24 +926,24 @@ class Fitter:
         """target=both 殘差分開回傳 (r_E, r_T)，供單樣品與多樣品依 WVASE eq. 11.22–11.24 合併"""
         _, res = self._forward(params)
 
-        r_psi = (res.psi - self.data.psi) * self._psi_scale
+        r_psi = (res.psi - self._psi_meas_safe) * self._psi_scale
 
         if self.delta_residual_mode == 'sin_cos':
             # 拆 sin/cos 兩個分量 — 跨過 ±180° 時連續，不會像 wrap 一樣跳號
             # (r_sin, r_cos) = g(w) · (cos μ, −sin μ) / σ，  w = wrap(Δc − Δm)，μ = Δm + w/2
             # |w| ≤ 10° 時 g(w) = w（弧長），平方和恰為 (w/σ)²：收斂點附近最佳化器最小化的
             # 就是回報的 MSE。|w| > 10° 時 g 平滑變平（g'(±180°) = 0）。
-            w = np.deg2rad(_delta_residual(res.delta, self.data.delta, True))
+            w = np.deg2rad(_delta_residual(res.delta, self._del_meas_safe, True))
             g_scaled = _sincos_magnitude(w) * self._del_rad_scale
             mu = self._delta_meas_rad + 0.5 * w
             r_sin = g_scaled * np.cos(mu)
             r_cos = -g_scaled * np.sin(mu)
             e_parts = [r_psi.ravel(), r_sin.ravel(), r_cos.ravel()]
         elif self.delta_residual_mode == 'wrap':
-            r_del = _delta_residual(res.delta, self.data.delta, True) * self._del_scale
+            r_del = _delta_residual(res.delta, self._del_meas_safe, True) * self._del_scale
             e_parts = [r_psi.ravel(), r_del.ravel()]
         else:   # raw
-            r_del = (res.delta - self.data.delta) * self._del_scale
+            r_del = (res.delta - self._del_meas_safe) * self._del_scale
             e_parts = [r_psi.ravel(), r_del.ravel()]
 
         if self.use_depol and res.depol is not None:

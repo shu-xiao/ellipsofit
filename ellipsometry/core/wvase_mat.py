@@ -138,6 +138,12 @@ def _parse_tabulated(lines: list[str], name: str) -> Pointwise:
     elif unit in ('a', 'angstroms'):
         wl_nm = x / 10.0
     else:
+        valid_e = np.isfinite(x) & (x > 0)
+        x = x[valid_e]
+        c1 = c1[valid_e]
+        c2 = c2[valid_e]
+        if x.size == 0:
+            raise ValueError(f'{name}: 沒有有效的正能量（eV > 0）數據')
         wl_nm = eV_to_nm(x)
 
     if data_type == 'NK':
@@ -150,10 +156,17 @@ def _parse_tabulated(lines: list[str], name: str) -> Pointwise:
     else:
         raise ValueError(f'{name}: 未知 data type {data_type!r}')
 
-    # 反轉成升冪
+    valid = np.isfinite(wl_nm) & (wl_nm > 0) & np.isfinite(n_arr) & np.isfinite(k_arr)
+    wl_nm, n_arr, k_arr = wl_nm[valid], n_arr[valid], k_arr[valid]
+    if wl_nm.size == 0:
+        raise ValueError(f'{name}: 沒有有效的光學常數數據')
+
+    # 反轉成升冪並去除重複波長（PchipInterpolator 要求嚴格遞增）
     order = np.argsort(wl_nm)
+    wl_s, n_s, k_s = wl_nm[order], n_arr[order], k_arr[order]
+    wl_u, uniq_idx = np.unique(wl_s, return_index=True)
     return Pointwise(
-        wl_nm[order], n_arr[order], k_arr[order],
+        wl_u, n_s[uniq_idx], k_s[uniq_idx],
         method='pchip', name=name,
     )
 
@@ -183,6 +196,8 @@ def _parse_genosc(lines: list[str], name: str) -> GenOsc:
             break
     if gen_idx is None:
         raise ValueError(f'{name}: 找不到 GENOSC 標記')
+    if gen_idx + 2 >= len(lines):
+        raise ValueError(f'{name}: GENOSC 檔案不完整（缺少參數行）')
 
     # Line gen_idx+1: flags (14 numbers)
     flags = _parse_floats(lines[gen_idx + 1])
@@ -250,12 +265,14 @@ def _parse_osc_line(vals: list[float], name: str):
     # 前三個整數：[1, TYPE, 0/other]
     osc_type_code = int(vals[1])
     osc_name = _WVASE_OSC_TYPES.get(osc_type_code)
+    is_fallback = False
 
     if osc_name is None:
         warnings.warn(f'{name}: 未支援的 WVASE 振盪器 type={osc_type_code}, '
                       f'用 lorentz 近似 (前 3 個參數)',
                       stacklevel=3)
         osc_name = 'lorentz'
+        is_fallback = True
 
     # 參數從 index 3 開始
     p = vals[3:]
@@ -278,7 +295,15 @@ def _parse_osc_line(vals: list[float], name: str):
     # 第三欄 = WVASE style（0/1/2 eV、5/6/7 cm⁻¹；手冊 Vol2 8-9）。
     # 例：MgO_g.mat 的 '1 0 5 …' = Lor.5（En 396.66 cm⁻¹ = MgO TO 聲子）
     # Drude：Drd.0 / Drd.1（eV）、Drd.5 / Drd.6（cm⁻¹）；手冊 Vol2 8-20
-    style = int(vals[2]) if osc_name in ('lorentz', 'gaussian', 'harmonic', 'drude') else None
+    raw_style = int(vals[2])
+    if is_fallback:
+        style = None
+    elif osc_name in ('lorentz', 'gaussian', 'harmonic'):
+        style = raw_style if raw_style in (0, 1, 2, 5, 6, 7) else None
+    elif osc_name == 'drude':
+        style = raw_style if raw_style in (0, 1, 5, 6) else None
+    else:
+        style = None
     return GenOscOscillator(
         type=osc_name, amp=amp, en=en, br=br, Eg=eg, active=True, style=style, **extra,
     )

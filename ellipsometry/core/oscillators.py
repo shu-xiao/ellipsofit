@@ -143,9 +143,13 @@ def cody_lorentz_eps2(E, A, E0, br, Eg, Ep, Et, Eu):
     """Cody-Lorentz ε2（Ferlauto 2002；WVASE 的 Et 為相對 Eg 的偏移，Vol2 8-24）"""
     E = np.asarray(E, dtype=float)
 
+    br_eff = max(abs(float(br)), 1e-12)
+
     def GL(x):
-        G = (x - Eg) ** 2 / ((x - Eg) ** 2 + Ep ** 2)
-        L = A * E0 * br * x / ((x ** 2 - E0 ** 2) ** 2 + br ** 2 * x ** 2)
+        dx2 = (x - Eg) ** 2
+        den_g = dx2 + Ep ** 2
+        G = np.where(den_g > 0.0, dx2 / np.where(den_g > 0.0, den_g, 1.0), 0.0)
+        L = A * E0 * br_eff * x / ((x ** 2 - E0 ** 2) ** 2 + br_eff ** 2 * x ** 2)
         return G * L
 
     Et_abs = Eg + Et
@@ -194,7 +198,10 @@ def gaussian_eps(E, amp, en, br):
     ε1 = (2A/√π)[D((E+En)/σ) − D((E−En)/σ)]，D = Dawson 函數，σ = Br/(2√ln2)
     """
     E = np.asarray(E, dtype=float)
-    s = br / (2 * np.sqrt(np.log(2)))
+    br_abs = abs(float(br))
+    if br_abs < 1e-12:
+        return np.zeros(E.shape, dtype=complex)
+    s = br_abs / (2 * np.sqrt(np.log(2)))
     e2 = amp * (np.exp(-((E - en) / s) ** 2) - np.exp(-((E + en) / s) ** 2))
     e1 = 2 * amp / np.sqrt(np.pi) * (dawsn((E + en) / s) - dawsn((E - en) / s))
     return e1 + 1j * e2
@@ -203,11 +210,12 @@ def gaussian_eps(E, amp, en, br):
 def cppb_eps(E, phi, Eg, br, mu, phase):
     """CPPB（Aspnes）：Φ·e^{iθ}·(Γ/(2Eg − 2E − iΓ))^μ（μ = ±½），μ = 0 時 Φ·e^{iθ}·ln(2Eg − 2E − iΓ)"""
     E = np.asarray(E, dtype=float)
-    z = 2 * Eg - 2 * E - 1j * br
+    br_eff = max(abs(float(br)), 1e-12)
+    z = 2 * Eg - 2 * E - 1j * br_eff
     pre = phi * np.exp(1j * phase)
     if abs(mu) < 1e-12:
         return pre * np.log(z)
-    return pre * (br / z) ** mu
+    return pre * (br_eff / z) ** mu
 
 
 def cpm_eps(E, kind: int, A, En, br):
@@ -222,7 +230,8 @@ def cpm_eps(E, kind: int, A, En, br):
     E = np.asarray(E, dtype=float)
     if En <= 0:
         return np.zeros(E.shape, dtype=complex)
-    chi = (E + 1j * br) / En
+    br_eff = max(abs(float(br)), 1e-12)
+    chi = (E + 1j * br_eff) / En
     small = np.abs(chi) < 1e-4
     chi_safe = np.where(small, 0.5, chi)
     sign = 1.0 if kind in (0, 1) else -1.0

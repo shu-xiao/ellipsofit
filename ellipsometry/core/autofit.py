@@ -577,7 +577,24 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
     mo = model_option_values(cfg, None)
     has_nonideal = any(float(mo[k]) != 0.0 for k in ('thickness_nonuniformity', 'bandwidth', 'angle_spread'))
     films_coherent = all(ld.get('coherent', True) for ld in layers_cfg[1:-1])
-    if len(layers_cfg) < 3 or not (1 <= idx <= len(layers_cfg) - 2) or not films_coherent or has_nonideal:
+    # 若有其他 EMA 層動態耦合到 idx（例如粗糙層參考 'below'），退回 Fitter fallback 維持耦合一致
+    def _ema_refs_idx(li, ld):
+        m = ld.get('material')
+        if not (isinstance(m, dict) and str(m.get('model', '')).lower() == 'ema'):
+            return False
+        p = m.get('params', m)
+        for k in ('material_a', 'material_b'):
+            ref = p.get(k)
+            if ref == 'below' and li + 1 == idx:
+                return True
+            if ref == 'above' and li - 1 == idx:
+                return True
+            if isinstance(ref, int) and ref == idx:
+                return True
+        return False
+
+    ema_coupled = any(_ema_refs_idx(li, ld) for li, ld in enumerate(layers_cfg) if li != idx)
+    if len(layers_cfg) < 3 or not (1 <= idx <= len(layers_cfg) - 2) or not films_coherent or has_nonideal or ema_coupled:
         return _point_by_point_fallback(cfg, idx, data, thk, nk0, order, say=say)
 
     # 迴圈外預計算固定層複數折射率（僅算 order 中需要的波長；展開 EMA 耦合參照）
@@ -603,8 +620,10 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
     w_cfg = fit_cfg.get('weighting', {}) or {}
     ang_w = np.array([w_cfg.get('angle_weights', {}).get(a, 1.0) for a in data.angles], dtype=float)
     ang_factor = np.sqrt(ang_w)
-    sigma_psi_def = float(w_cfg.get('sigma_psi', 1.0))
-    sigma_del_def = float(w_cfg.get('sigma_delta', 1.0))
+    sp_def_raw = float(w_cfg.get('sigma_psi', 1.0))
+    sd_def_raw = float(w_cfg.get('sigma_delta', 1.0))
+    sigma_psi_def = sp_def_raw if (np.isfinite(sp_def_raw) and sp_def_raw > 0) else 1.0
+    sigma_del_def = sd_def_raw if (np.isfinite(sd_def_raw) and sd_def_raw > 0) else 1.0
 
     if sub_finite and sub_coh:
         fwd_d = [np.inf] + films_d + [d_sub, np.inf]
@@ -645,16 +664,22 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
             rb_s, _ = _iface('s', n_sub, c_sub, 1.0 + 0j, c_exit)
             rb_p, _ = _iface('p', n_sub, c_sub, 1.0 + 0j, c_exit)
 
-        psi_m = data.psi[i]
-        del_m = data.delta[i]
-        del_m_rad = np.deg2rad(del_m)
+        psi_m = np.asarray(data.psi[i], dtype=float)
+        del_m = np.asarray(data.delta[i], dtype=float)
+        ok_p = np.isfinite(psi_m)
+        ok_d = np.isfinite(del_m)
+        if not (np.any(ok_p) or np.any(ok_d)):
+            continue
+        psi_m_safe = np.where(ok_p, psi_m, 0.0)
+        del_m_safe = np.where(ok_d, del_m, 0.0)
+        del_m_rad = np.deg2rad(del_m_safe)
         sp_raw = data.sigma_psi[i] if data.sigma_psi is not None else sigma_psi_def
         sd_raw = data.sigma_delta[i] if data.sigma_delta is not None else sigma_del_def
         sp = np.where(np.isfinite(sp_raw) & (sp_raw > 0), sp_raw, sigma_psi_def)
         sd = np.where(np.isfinite(sd_raw) & (sd_raw > 0), sd_raw, sigma_del_def)
-        psi_scale = ang_factor / sp
-        del_scale = ang_factor / sd
-        del_rad_scale = ang_factor / np.deg2rad(sd)
+        psi_scale = np.where(ok_p, ang_factor / sp, 0.0)
+        del_scale = np.where(ok_d, ang_factor / sd, 0.0)
+        del_rad_scale = np.where(ok_d, ang_factor / np.deg2rad(sd), 0.0)
 
         def res_fn(x):
             nc = complex(x[0], x[1])
@@ -663,9 +688,8 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
 
             if not sub_finite or sub_coh:
                 rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w)
-                rho = -rp / rs
-                psi_c = np.rad2deg(np.arctan(np.abs(rho)))
-                del_c = np.rad2deg(np.angle(rho))
+                psi_c = np.rad2deg(np.arctan2(np.abs(rp), np.abs(rs)))
+                del_c = np.rad2deg(np.angle(-rp * np.conj(rs)))
             elif not use_backside:
                 rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w)
                 Spp = first_frac * (rp.real * rp.real + rp.imag * rp.imag)
@@ -696,15 +720,15 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
                 psi_r, del_r, _ = stokes_to_ellips(Spp, Sss, Sps)
                 psi_c, del_c = np.rad2deg(psi_r), np.rad2deg(del_r)
 
-            r_psi = (psi_c - psi_m) * psi_scale
+            r_psi = (psi_c - psi_m_safe) * psi_scale
             if delta_mode == 'sin_cos':
-                dw = np.deg2rad(_delta_residual(del_c, del_m, True))
+                dw = np.deg2rad(_delta_residual(del_c, del_m_safe, True))
                 g_s = _sincos_magnitude(dw) * del_rad_scale
                 mu = del_m_rad + 0.5 * dw
                 return np.concatenate([r_psi, g_s * np.cos(mu), -g_s * np.sin(mu)])
             if delta_mode == 'wrap':
-                return np.concatenate([r_psi, _delta_residual(del_c, del_m, True) * del_scale])
-            return np.concatenate([r_psi, (del_c - del_m) * del_scale])
+                return np.concatenate([r_psi, _delta_residual(del_c, del_m_safe, True) * del_scale])
+            return np.concatenate([r_psi, (del_c - del_m_safe) * del_scale])
 
         x0 = np.array([float(np.clip(n, 0.05, 11.999)), float(np.clip(k, 0.0, 11.999))])
         try:
@@ -712,7 +736,8 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
                 res_fn, x0, bounds=([0.02, 0.0], [12.0, 12.0]),
                 xtol=1e-6, ftol=1e-6, gtol=1e-6, max_nfev=60,
             )
-            if np.all(np.isfinite(sol.x)):
+            converged = bool(sol.success) or (sol.status == 0 and np.isfinite(sol.cost) and sol.cost < 1e3)
+            if converged and np.all(np.isfinite(sol.x)):
                 n, k = float(sol.x[0]), float(sol.x[1])
                 n_out[i], k_out[i], ok[i] = n, k, True
         except Exception:

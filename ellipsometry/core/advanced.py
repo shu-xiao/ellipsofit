@@ -59,13 +59,13 @@ def profile_likelihood(config: dict, data: EllipsometryData, T: TransmissionData
     在掃描範圍內沒有約束 → 參數可能和別的參數簡併）、以及 WVASE 式 ±90% 供比較。
     """
     f = Fitter(config, data, T)
+    if param not in f.params:
+        raise ValueError(f'參數 {param} 目前沒有勾選擬合，請先勾選它再算 Profile')
     fom = fom90
     if base_params is None:
         r = f.fit(verbose=False)
         base_params = r.params
         fom = (r.params_fom90 or {}).get(param)
-    if param not in f.params:
-        raise ValueError(f'參數 {param} 目前沒有勾選擬合，請先勾選它再算 Profile')
     p = f.params[param]
     center = float(base_params.get(param, p.value))
     auto_grid = values is None
@@ -103,9 +103,13 @@ def _profile_scan(f, param, values, base_params, max_iter, progress):
     for r in rows:
         c, npts = _chi2(f, r['params'])
         chi2.append(c)
-    chi2 = np.array(chi2)
+    chi2 = np.array(chi2, dtype=float)
     m_full = len(f._vary_names(f.params))
-    i0 = int(np.argmin(chi2))
+    if not np.any(np.isfinite(chi2)):
+        return {'values': values.tolist(), 'chi2': chi2.tolist(),
+                'mse': [r['mse'] for r in rows], 'best': float(values[0]) if len(values) else float('nan'),
+                'threshold': float('nan'), 'ci90': [None, None], 'n_points': npts, 'bounded': False}
+    i0 = int(np.nanargmin(chi2))
     s2 = chi2[i0] / max(npts - m_full, 1)
     thr = chi2[i0] + DCHI2_90 * s2
     lo = _crossing(values, chi2, thr, i0, -1)
@@ -113,15 +117,16 @@ def _profile_scan(f, param, values, base_params, max_iter, progress):
     # 交點就在最小值旁邊一格內時，線性內插太粗：改用三點拋物線
     if 0 < i0 < len(values) - 1:
         x3, y3 = values[i0 - 1:i0 + 2], chi2[i0 - 1:i0 + 2]
-        a2, a1, a0 = np.polyfit(x3, y3, 2)
-        if a2 > 0:
-            xm = -a1 / (2 * a2)
-            ym = a0 - a1 ** 2 / (4 * a2)
-            dx = np.sqrt(max(thr - ym, 0.0) / a2)
-            if lo is not None and lo >= x3[0]:
-                lo = float(xm - dx)
-            if hi is not None and hi <= x3[2]:
-                hi = float(xm + dx)
+        if np.unique(x3).size == 3 and np.all(np.isfinite(y3)):
+            a2, a1, a0 = np.polyfit(x3, y3, 2)
+            if a2 > 0:
+                xm = -a1 / (2 * a2)
+                ym = a0 - a1 ** 2 / (4 * a2)
+                dx = np.sqrt(max(thr - ym, 0.0) / a2)
+                if lo is not None and lo >= x3[0]:
+                    lo = float(xm - dx)
+                if hi is not None and hi <= x3[2]:
+                    hi = float(xm + dx)
     return {'values': values.tolist(), 'chi2': chi2.tolist(),
             'mse': [r['mse'] for r in rows], 'best': float(values[i0]),
             'threshold': float(thr), 'ci90': [lo, hi], 'n_points': npts,
@@ -140,7 +145,7 @@ def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
     表示逐點解不物理（多半是厚度錯、或有多重解跳支），或模型漏了吸收。
     """
     wl = np.asarray(wavelength, dtype=float)
-    ok = np.isfinite(n) & np.isfinite(k)
+    ok = np.isfinite(wl) & (wl > 0) & np.isfinite(n) & np.isfinite(k)
     E = HC / wl[ok]
     order = np.argsort(E)
     E = E[order]
@@ -161,12 +166,17 @@ def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
         step_hi = np.log(np.abs((emax + h - E) / (emax + h + E)))
         step_lo = np.log(np.abs((E - emin + h) / (E + emin - h)))
     for Euv in (uv_positions or [emax + d for d in (0.5, 1.5, 3.0, 6.0)]):
-        A = np.column_stack([np.ones_like(E), 1.0 / (Euv ** 2 - E ** 2), -1.0 / E ** 2, step_hi, step_lo])
+        den = Euv ** 2 - E ** 2
+        if np.any(np.abs(den) < 1e-12):
+            continue
+        A = np.column_stack([np.ones_like(E), 1.0 / den, -1.0 / E ** 2, step_hi, step_lo])
         coef, *_ = np.linalg.lstsq(A, e1 - kk, rcond=None)
         fit = kk + A @ coef
         rms = float(np.sqrt(np.mean((fit - e1) ** 2)))
         if best is None or rms < best[0]:
             best = (rms, Euv, coef, fit)
+    if best is None:
+        raise ValueError('所有候選 UV pole 位置都落在量測能量點上，無法進行 KK 擬合')
     rms, Euv, coef, fit = best
     scale = float(max(np.ptp(e1), np.max(np.abs(e2)), 1e-6))
     rel = rms / scale
@@ -312,7 +322,14 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
         minima.append(m)
     pool = minima + [dict(thickness=float(grid[i]), mse=float(mse[i]), **r)
                      for i, r in refined.items() if i not in mins]
-    best = min(pool, key=lambda m: m.get('refined_mse', m['mse']))
+    finite_pool = [m for m in pool if np.isfinite(m.get('refined_mse', m['mse']))]
+    if finite_pool:
+        best = min(finite_pool, key=lambda m: m.get('refined_mse', m['mse']))
+    elif np.any(np.isfinite(mse)):
+        i_best = int(np.nanargmin(mse))
+        best = {'thickness': float(grid[i_best]), 'mse': float(mse[i_best]), 'params': params[i_best]}
+    else:
+        raise ValueError('厚度掃描所有點皆產生非有限 MSE')
     return {'thickness': grid.tolist(), 'mse': mse.tolist(), 'minima': minima,
             'best': best.get('refined_thickness', best['thickness']),
             'best_mse': best.get('refined_mse', best['mse']), 'best_params': best['params']}
@@ -351,7 +368,7 @@ def hampel_mask(y, window: int = 11, nsig: float = 4.0, sigma=None) -> np.ndarra
         mad = 1.4826 * np.median(np.abs(others - med))
         dev = abs(r[i] - med)
         floor = nsig * np.sqrt(1.5) * float(np.atleast_1d(sigma)[min(i, np.size(sigma) - 1)]) if sigma is not None else 0.0
-        if not mad > 0 or dev <= max(nsig * mad, floor):
+        if dev <= max(nsig * mad, floor, 1e-12):
             continue
         # 非極大抑制：尖刺旁邊的點 r 也會偏，只留偏最多的那點
         if any(1 <= i + s < n - 1 and np.isfinite(r[i + s]) and abs(r[i + s] - med) > dev for s in (-1, 1)):

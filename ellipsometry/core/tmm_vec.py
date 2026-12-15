@@ -18,6 +18,7 @@ API 對 tmm.coh_tmm / tmm.ellips 相容（介面類似）。
 """
 from __future__ import annotations
 
+from typing import Optional
 import numpy as np
 
 
@@ -124,6 +125,16 @@ def coh_tmm_vec(polarization: str,
     return {'r': r_eff, 'R': R, 't': t, 'T': T, 'cos_th': cos_list}
 
 
+def _rho_to_psi_delta(rp, rs):
+    """複數反射係數 (rp, rs) → (Ψ, Δ) (rad)，安全處理 rs == 0 避免 0/0 產生 NaN"""
+    abs_rp = np.abs(rp)
+    abs_rs = np.abs(rs)
+    both_zero = (abs_rp == 0.0) & (abs_rs == 0.0)
+    psi = np.where(both_zero, 0.0, np.arctan2(abs_rp, abs_rs))
+    delta = np.where(both_zero, 0.0, np.angle(-rp * np.conj(rs)))
+    return psi, delta
+
+
 def ellips_vec(n_list: list, d_list: list,
                theta_first: float, wl_arr: np.ndarray) -> dict:
     """向量化版的 tmm.ellips：一次回傳所有波長的 Ψ, Δ
@@ -135,9 +146,7 @@ def ellips_vec(n_list: list, d_list: list,
     """
     res_s = coh_tmm_vec('s', n_list, d_list, theta_first, wl_arr)
     res_p = coh_tmm_vec('p', n_list, d_list, theta_first, wl_arr)
-    rho = -res_p['r'] / res_s['r']     # tmm 慣例
-    psi = np.arctan(np.abs(rho))
-    delta = np.angle(rho)
+    psi, delta = _rho_to_psi_delta(res_p['r'], res_s['r'])
     return {'psi': psi, 'Delta': delta, 'r_s': res_s['r'], 'r_p': res_p['r']}
 
 
@@ -210,7 +219,7 @@ def _coh_r_sp_parratt(n_list: list, d_list: list, cos_list: list, wl_arr):
 
 
 def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr,
-               cos_list: list | None = None):
+               cos_list: Optional[list] = None):
     """相干堆疊的振幅 r, t，整批波長向量化（tmm.coh_tmm 的 transfer matrix 寫法）
 
     n_list : list of (Nw,) complex，第一、最後一層為半無限
@@ -226,27 +235,47 @@ def coh_rt_vec(pol: str, n_list: list, d_list: list, nsin, wl_arr,
 
     # Mtilde = (1/t01)[[1, r01],[r01, 1]] · Π_i M_i
     r01, t01 = _iface(pol, n_list[0], cos_list[0], n_list[1], cos_list[1])
-    inv_t01 = 1.0 / t01
+    t01_zero = np.abs(t01) < 1e-300
+    any_t_zero = t01_zero
+    inv_t01 = np.where(t01_zero, 1.0, 1.0 / np.where(t01_zero, 1.0, t01))
     a = inv_t01
     b = r01 * inv_t01
     c = b
     d = inv_t01
+    log_scale = None
     for i in range(1, N - 1):
         delta = (2.0 * np.pi * d_list[i]) * (n_list[i] * cos_list[i]) / wl_arr
         # 與 tmm.coh_tmm 相同：單程吸收超過 e^-35 視為不透光，夾住 Im(δ) 避免溢位成 NaN
         delta = np.where(delta.imag > 35, delta.real + 35j, delta)
         r_i, t_i = _iface(pol, n_list[i], cos_list[i], n_list[i + 1], cos_list[i + 1])
+        ti_zero = np.abs(t_i) < 1e-300
+        any_t_zero = any_t_zero | ti_zero
         # e^{+iδ} = 1 / e^{-iδ}，每層只需算 1 次複數 exp（原本 2 次）
         e_neg = np.exp(-1j * delta)
-        inv_t = 1.0 / t_i
+        inv_t = np.where(ti_zero, 1.0, 1.0 / np.where(ti_zero, 1.0, t_i))
         em = e_neg * inv_t
         ep = inv_t / e_neg
         # M_i = [[em, r·em], [r·ep, ep]]
         m00, m01, m10, m11 = em, r_i * em, r_i * ep, ep
         a, b, c, d = (a * m00 + b * m10, a * m01 + b * m11,
                       c * m00 + d * m10, c * m01 + d * m11)
+        # 多層厚吸收膜（>15 層）避免矩陣元素累積超過 float64 上限溢位成 NaN
+        if N > 10:
+            mag = np.maximum(np.abs(a), np.abs(c))
+            if np.any(mag > 1e100):
+                s = np.where(mag > 1e100, mag, 1.0)
+                a, b, c, d = a / s, b / s, c / s, d / s
+                log_s = np.log(s)
+                log_scale = log_s if log_scale is None else (log_scale + log_s)
     r = c / a
     t = 1.0 / a
+    if log_scale is not None:
+        t = t * np.exp(-log_scale)
+    if np.any(any_t_zero):
+        rs_p, rp_p = _coh_r_sp_parratt(n_list, d_list, cos_list, wl_arr)
+        r_safe = rs_p if pol == 's' else rp_p
+        r = np.where(any_t_zero, r_safe, r)
+        t = np.where(any_t_zero, 0.0 + 0j, t)
     return r, t, cos_list
 
 
@@ -452,9 +481,8 @@ def coherent_full_vec(n_list: list, d_list: list, theta0, wl_arr,
 
     if not want_T:
         rs, rp = _coh_r_sp_parratt(n_list, d_list, cos_list, wl_arr)
-        rho = -rp / rs
-        psi = np.arctan(np.abs(rho))
-        return dict(psi=psi, delta=np.angle(rho),
+        psi, delta = _rho_to_psi_delta(rp, rs)
+        return dict(psi=psi, delta=delta,
                     Spp=rp.real * rp.real + rp.imag * rp.imag,
                     Sss=rs.real * rs.real + rs.imag * rs.imag,
                     Sps=rp * np.conj(rs),
@@ -465,9 +493,8 @@ def coherent_full_vec(n_list: list, d_list: list, theta0, wl_arr,
         r, t, cl = coh_rt_vec(pol, n_list, d_list, nsin, wl_arr, cos_list=cos_list)
         res[pol] = (r, t, cl)
     rs, rp = res['s'][0], res['p'][0]
-    rho = -rp / rs
-    psi = np.arctan(np.abs(rho))
-    out = dict(psi=psi, delta=np.angle(rho),
+    psi, delta = _rho_to_psi_delta(rp, rs)
+    out = dict(psi=psi, delta=delta,
                Spp=rp.real * rp.real + rp.imag * rp.imag,
                Sss=rs.real * rs.real + rs.imag * rs.imag,
                Sps=rp * np.conj(rs),

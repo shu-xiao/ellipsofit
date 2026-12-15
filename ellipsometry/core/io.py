@@ -106,6 +106,8 @@ class EllipsometryData:
         )
 
     def __repr__(self):
+        if self.n_wavelength == 0:
+            return f'EllipsometryData(0 λ, angles={self.angles})'
         return (f'EllipsometryData({self.n_wavelength} λ, angles={self.angles}, '
                 f'range=[{self.wavelength.min():.0f}, {self.wavelength.max():.0f}] nm)')
 
@@ -582,8 +584,10 @@ def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     # 解析每個區段：[wavelength, psi, delta, (err_psi, err_delta)]
     parsed = []
     for aoi, data_lines in sections:
+        if not data_lines:
+            raise ValueError(f'AOI={aoi}° 區段沒有數據列')
         rows = np.array([list(map(float, ln.split())) for ln in data_lines])
-        if rows.shape[1] < 3:
+        if rows.ndim != 2 or rows.shape[1] < 3:
             raise ValueError(f'AOI={aoi}° 區段欄位 < 3（需至少 nm, Psi, Delta）')
         parsed.append((aoi, rows))
 
@@ -591,7 +595,7 @@ def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     resolved_x = _header_x_unit(lines[:20]) if x_unit == 'auto' else x_unit
     ref_w = parsed[0][1][:, 0]
     for aoi, rows in parsed[1:]:
-        if not np.allclose(rows[:, 0], ref_w, atol=1e-6):
+        if len(rows) != len(ref_w) or not np.allclose(rows[:, 0], ref_w, atol=1e-6):
             raise ValueError(f'AOI={aoi}° 與第一段的波長不一致')
 
     angles = [aoi for aoi, _ in parsed]
@@ -606,13 +610,13 @@ def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
 
     if resolved_x != 'nm':
         ref_w = to_nm(ref_w, resolved_x)
-        order = np.argsort(ref_w)
-        ref_w = ref_w[order]
-        psi = psi[order]
-        delta = delta[order]
-        if sigma_psi is not None:
-            sigma_psi = sigma_psi[order]
-            sigma_delta = sigma_delta[order]
+    order = np.argsort(ref_w)
+    ref_w = ref_w[order]
+    psi = psi[order]
+    delta = delta[order]
+    if sigma_psi is not None:
+        sigma_psi = sigma_psi[order]
+        sigma_delta = sigma_delta[order]
 
     return EllipsometryData(
         wavelength=ref_w, angles=angles,
@@ -789,7 +793,12 @@ def _read_wvase_real(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     if has_dp:
         for j, aoi in enumerate(unique_aois):
             m = aoi_all == aoi
-            s_ = np.argsort(wl_all[m])
+            w_m = wl_all[m]
+            s_ = np.argsort(w_m)
+            if len(w_m) != Nw or not np.allclose(w_m[s_], ref_wl):
+                raise ValueError(
+                    f'AOI={aoi}° 的波長與第一個 AOI 不一致 '
+                    f'(Nw={len(w_m)} vs {Nw})')
             dp[:, j] = arr[m, 6][s_]
             sdp[:, j] = arr[m, 7][s_]
     for vals in dpol_rows:
@@ -806,7 +815,7 @@ def _read_wvase_real(path: Path, x_unit: str = 'auto') -> EllipsometryData:
         w = wl_all[m]
         # 按波長排序保持一致
         s = np.argsort(w)
-        if not np.allclose(w[s], ref_wl):
+        if len(w) != Nw or not np.allclose(w[s], ref_wl):
             raise ValueError(
                 f'AOI={aoi}° 的波長與第一個 AOI 不一致 '
                 f'(Nw={len(w)} vs {Nw})')
