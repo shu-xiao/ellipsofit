@@ -18,10 +18,12 @@
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;margin:0;line-height:1.1}
-header{background:var(--acc);color:#fff;padding:14px 20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}
+header{background:light-dark(var(--acc),#102a7a);color:#fff;padding:14px 20px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
 header h1{font-size:26px;font-weight:600}
 header p{margin:0;opacity:.85;font-size:14px;flex:1 1 260px}
 #status{font-size:13px;background:rgba(255,255,255,.14);padding:6px 10px;border-radius:6px}
+#btnTheme{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);color:#fff;font-size:13px;padding:5px 10px;min-height:32px;border-radius:6px;white-space:nowrap}
+#btnTheme:hover{background:rgba(255,255,255,.24)}
 main{display:grid;grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:0;max-width:1600px;margin:0 auto}
 @media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
 aside{border-right:1px solid var(--line);padding:14px 16px 40px}
@@ -80,7 +82,8 @@ textarea{width:100%;min-height:120px;background:var(--field);border:1px solid va
 .seg button{border:0;border-radius:0;margin:0}
 .seg button.on{background:var(--acc);color:#fff}
 .lbl{font-weight:600}
-nav.modebar{display:flex;justify-content:center;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--zone)}
+nav.modebar{display:flex;justify-content:center;align-items:center;gap:12px 18px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--zone)}
+.projBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 nav.modebar .seg{border-width:2px;border-color:var(--acc)}
 nav.modebar .seg button{min-height:48px;padding:10px 28px;font-size:17px;font-weight:600;background:var(--field)}
 nav.modebar .seg button.on{background:var(--acc);color:#fff}
@@ -89,16 +92,32 @@ nav.modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 #ptab tr.og2{background:light-dark(rgba(12,166,120,.055),rgba(110,231,183,.07))}
 #ptab tr.og3{background:light-dark(rgba(232,89,12,.055),rgba(251,146,60,.08))}
 #ptab tr.og4{background:light-dark(rgba(174,62,201,.055),rgba(216,180,254,.08))}
+#ptab tr.fixedRow{color:var(--mute)}
+.fixedTag{font-size:11px;background:var(--zone);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:6px;color:var(--mute);font-weight:500;white-space:nowrap}
+.fileBar{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:7px 11px;margin:0 0 10px;background:var(--zone);border:1px solid var(--line);border-radius:8px;font-size:13px}
+.filePill{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%}
+.filePill b{color:var(--ink);font-weight:600;word-break:break-all}
+.filePill .ftag{font-size:11px;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--mute);white-space:nowrap}
 body.m-auto .manual,body.m-man .autoonly{display:none!important}
 #autoInfo button{white-space:nowrap}
-.cand{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--bg)}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
+.cand{position:relative;overflow:hidden;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--bg)}.cand.applied{border-color:var(--acc,#1240e0);box-shadow:0 0 0 2px rgba(18,64,224,.15)}
+.cand.full-done{border-left:4px solid light-dark(#0ca678,#34d399)}
+.cand.filling::before{content:'';position:absolute;left:0;right:0;bottom:0;height:var(--fill,12%);background:linear-gradient(180deg,light-dark(rgba(18,64,224,.17),rgba(125,155,255,.24)) 0%,light-dark(rgba(18,64,224,.06),rgba(125,155,255,.09)) 100%);border-top:2px solid light-dark(rgba(18,64,224,.45),rgba(125,155,255,.55));pointer-events:none;transition:height .35s ease;z-index:0;animation:waterWave 2.2s ease-in-out infinite}
+.cand.filling>*{position:relative;z-index:1}
+@keyframes waterWave{0%,100%{opacity:.82}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.cand.filling::before{animation:none;transition:none}}
+.mId{display:inline-flex;align-items:center;justify-content:center;min-width:2em;padding:1px 6px;border-radius:10px;font:600 12px/1.2 "Space Grotesk",sans-serif;background:var(--zone);border:1px solid var(--line);color:var(--ink)}
 .cand-hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.cand-hd b{font-size:14px}.cand .tag,#autoInfo td .tag{font-size:11px;background:var(--zone);border-radius:4px;padding:1px 6px}
+.cand .tag.fullDone,#autoInfo td .tag.fullDone{background:light-dark(#e6fcf5,#0b3b2c);color:light-dark(#087f5b,#6ee7b7);border:1px solid light-dark(#96f2d7,#10b981)}
+.cand .tag.fullRun,#autoInfo td .tag.fullRun{background:light-dark(#edf2ff,#172554);color:light-dark(#1240e0,#93c5fd);border:1px solid light-dark(#bac8ff,#3b82f6)}
+#autoInfo tr.filling{background:linear-gradient(90deg,light-dark(rgba(18,64,224,.14),rgba(125,155,255,.22)) var(--fill,15%),transparent var(--fill,15%))}
+#autoInfo tr.full-done td:first-child{box-shadow:inset 3px 0 0 light-dark(#0ca678,#34d399)}
 .cand-st{font-size:13px;margin-top:4px}.cand-why{font-size:12px;color:var(--mute);margin-top:2px}
 #applyNote:not(:empty),.bgNote:not(:empty){background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px;color:var(--ink)}#autoInfo td{vertical-align:middle}
 .epsLegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:13px}.epsLegend span{display:inline-flex;align-items:center;gap:5px}
 #epsEdit table{border-collapse:collapse;margin-top:6px;font-size:13px}#epsEdit td,#epsEdit th{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 #epsEdit input{width:6.5em;padding:2px 4px}#epsEdit tr.on{background:var(--zone)}
-#epsSvg .val{font-size:12px;paint-order:stroke;stroke:#fff;stroke-width:3px}
+#epsSvg .val{font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-width:3px}
 #autoInfo td:has(>button[data-cand])+td+td,#autoInfo tr:not(:has(td:nth-child(9))) td:has(>button[data-cand])+td{min-width:9em}
 .mini{height:260px;margin-top:6px}
 .advHead{margin:22px 0 6px;font-size:16px;color:var(--mute);border-top:1px solid var(--line);padding-top:14px}
@@ -109,7 +128,8 @@ button.big{min-height:52px;font-size:18px;padding:10px 28px;width:100%}
 #autoPanel .grid2>div[hidden]{display:none}
 .warn{background:light-dark(#fffbeb,#2b2108);border:1px solid light-dark(#f59e0b,#b45309);color:light-dark(#92400e,#fde68a);border-radius:8px;padding:7px 10px;font-size:13px;line-height:1.45;margin:0 0 8px}
 dialog#digDlg{width:min(96vw,960px);max-height:92vh;border:1px solid var(--line);border-radius:12px;padding:16px;background:var(--bg);color:var(--ink);overflow:auto}
-dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
+dialog#digDlg::backdrop,dialog#aiKeyDlg::backdrop{background:rgba(10,13,24,.55)}
+dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius:12px;padding:16px;background:var(--bg);color:var(--ink)}
 .digWrap{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-top:8px}
 .digCvs{width:100%;height:auto;max-height:56vh;border:1px solid var(--line);border-radius:8px;cursor:crosshair;touch-action:none;background:#111;display:block}
 .digChip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:14px;border:2px solid var(--line);background:var(--zone);font-size:13px;cursor:pointer}
@@ -118,6 +138,7 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
 @media(min-width:901px){body.m-auto #autoCta,body.m-man #manAct{position:sticky;bottom:0;z-index:5;background:var(--bg);padding:8px 0 6px;border-top:1px solid var(--line);margin-top:8px}}
 @media(max-width:900px){body.m-auto #autoCta,body.m-man #manAct{padding:8px 0 6px;border-top:1px solid var(--line);margin-top:8px}}
 </style>
+<script>try{const t=localStorage.getItem('ef_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
 </head>
 <body>
 <noscript><section style="max-width:860px;margin:16px auto;padding:16px;border:1px solid #ccc;border-radius:8px">
@@ -134,9 +155,11 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
  <h1>ellipsofit 橢偏擬合</h1>
  <p>上傳 Ψ/Δ 資料，疊好膜層模型，直接在瀏覽器裡擬合。資料不會離開你的電腦。</p>
  <div id="status" role="status">準備中…</div>
+ <button type="button" id="btnTheme" aria-label="切換暗黑／明亮模式">🌙 暗黑模式</button>
 </header>
 <nav class="modebar" aria-label="模式">
  <span class="seg" role="radiogroup" aria-label="模式"><button type="button" role="radio" data-mode="auto">Auto fit<small>選幾個選項自動擬合</small></button><button type="button" role="radio" data-mode="man">手動建模<small>自己疊模型、設參數</small></button></span>
+ <span class="projBar"><button type="button" class="sm" id="btnSaveProj" title="把目前的資料、模型、設定與擬合結果存成單一 .efproj.json 專案檔">💾 儲存專案</button><button type="button" class="sm" id="btnLoadProj" title="載入先前儲存的 .efproj.json 專案檔，直接還原資料、模型與結果">📂 載入專案</button><input type="file" id="fProj" accept=".json,.efproj.json" hidden></span>
 </nav>
 <main>
 <aside>
@@ -157,10 +180,10 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
   <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tXUnit" aria-label="穿透橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片／曲線圖</h3>
-  <div class="row" style="gap:6px;align-items:center"><button type="button" class="sm primary" id="btnDigitize">曲線圖取點（本機）</button><span class="note" style="margin:0">支援拍螢幕／Ctrl+V 貼圖，免 AI</span></div>
+  <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap"><button type="button" class="sm primary" id="btnDigitize">曲線圖取點（本機）</button><button type="button" class="sm" id="btnAiPhoto" title="使用自己的 Gemini / OpenAI / Anthropic API Key 自動讀圖">AI 讀圖（API Key）</button></div>
   <p class="note" id="photoNA" hidden style="margin:4px 0 0"></p>
   <div id="photoRow" hidden style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px">
-   <div class="row" style="gap:6px"><label for="imgKind">Claude 讀圖</label><select id="imgKind" style="width:auto"><option value="A">自動（R+T）</option><option value="R">只讀反射 Ψ/Δ</option><option value="T">只讀穿透 T</option></select><select id="imgSpeed" aria-label="讀圖速度" style="width:auto"><option value="fast">快速（預設）</option><option value="accurate">精準（較慢）</option></select></div>
+   <div class="row" style="gap:6px;align-items:center"><label for="imgKind" id="aiPhotoLabel">AI 讀圖</label><select id="imgKind" style="width:auto"><option value="A">自動（R+T）</option><option value="R">只讀反射 Ψ/Δ</option><option value="T">只讀穿透 T</option></select><select id="imgSpeed" aria-label="讀圖速度" style="width:auto"><option value="fast">快速（預設）</option><option value="accurate">精準（較慢）</option></select><button type="button" class="sm ghost" id="btnAiKey" hidden>設定 Key</button></div>
    <div class="file" style="margin-top:4px"><input type="file" id="fImg" accept="image/*" capture="environment" multiple aria-label="選擇照片"></div>
    <div class="row" style="margin-top:4px"><label for="imgAoi">沒標角度時用</label><input type="number" id="imgAoi" value="70" style="width:5em"><span class="note" style="margin:0">°</span></div>
    <div class="bar" id="imgBar" hidden><i id="imgProg"></i></div>
@@ -193,6 +216,7 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
   </div>
   <div class="grid2">
    <div><label for="autoSub">基板</label><select id="autoSub"></select></div>
+   <div id="autoSoiBox" hidden><label for="autoSoiThk">SOI 的 SiO₂ 厚度 nm</label><div class="row" style="gap:6px;align-items:center"><input type="number" step="any" id="autoSoiThk" value="300" min="0" placeholder="例如 300" style="flex:1;min-width:5em"><label class="row" style="margin:0;white-space:nowrap"><input type="checkbox" id="autoSoiFit"> 納入擬合</label></div></div>
    <div id="autoLayerBox"><label for="autoLayer">要擬合的膜</label><select id="autoLayer"></select></div>
    <div><label for="autoMat">薄膜材料類別</label><select id="autoMat"><option value="metal">金屬</option><option value="semiconductor">半導體</option><option value="insulator">絕緣體／透明</option></select></div>
    <div id="autoThkBox"><label for="autoThk">大約厚度 nm</label><input type="number" step="any" id="autoThk" placeholder="不知道就留空或填 0（自動）"></div>
@@ -368,6 +392,7 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
  </details>
 </aside>
 <div class="out">
+ <div id="loadedFiles" class="fileBar" hidden></div>
  <div class="row" id="msView" hidden style="margin-bottom:8px"></div>
  <div class="kpis" id="kpis"></div>
  <div class="note" id="enzInfo" style="margin:-4px 0 10px"></div>
@@ -490,6 +515,23 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
   <button type="button" class="primary" id="digCommit" disabled>套用這張曲線</button>
  </div>
 </dialog>
+<dialog id="aiKeyDlg" aria-label="AI 讀圖 API Key 設定">
+ <div class="row" style="justify-content:space-between;margin-bottom:8px">
+  <h2 style="font-size:17px">AI 讀圖 API Key 設定</h2>
+  <button type="button" class="sm" id="aiKeyClose">關閉</button>
+ </div>
+ <p class="note" style="margin:0 0 10px">在一般網頁版使用全自動 AI 讀圖，需填入自己的 API Key。推薦 <b>Google Gemini</b>（可至 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> 免費申請 API Key，有免費額度）。Key 只儲存在這台瀏覽器的本機空間，照片只會直接送到所選官方 API。</p>
+ <div style="display:grid;gap:8px">
+  <div><label for="aiProv">AI 服務</label><select id="aiProv"><option value="gemini">Google Gemini（推薦，免費額度）</option><option value="openai">OpenAI（GPT-4o）</option><option value="anthropic">Anthropic Claude</option></select></div>
+  <div><label for="aiKeyInput">API Key</label><div class="row" style="gap:6px"><input type="password" id="aiKeyInput" placeholder="貼上 API Key（例如 AIza...）" autocomplete="off" style="flex:1"><button type="button" class="sm" id="aiKeyToggle">顯示</button></div></div>
+  <div><label for="aiModelInput">自訂模型名稱（選填，留空使用預設）</label><input type="text" id="aiModelInput" placeholder="留空：快速 gemini-2.5-flash / 精準 gemini-2.5-pro"></div>
+ </div>
+ <p id="aiKeyMsg" class="note" style="margin:8px 0 0"></p>
+ <div class="row" style="gap:8px;justify-content:flex-end;margin-top:12px">
+  <button type="button" class="sm" id="aiKeyClear" style="margin-right:auto">清除 Key</button>
+  <button type="button" class="primary" id="aiKeySave">儲存並啟用</button>
+ </div>
+</dialog>
 <!-- Plotly 放在 Artifact 自己的檔案裡（basic 版，只有 scatter/bar/pie，本頁只用 scatter）；載不到才退回 CDN -->
 <script src="plotly-basic.min.js"></script>
 <script src="core.js"></script>
@@ -499,6 +541,8 @@ dialog#digDlg::backdrop{background:rgba(10,13,24,.55)}
 {
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const arrMin = (a) => { let m = Infinity; for (let i = 0; i < a.length; i++) if (a[i] < m) m = a[i]; return m; };
+const arrMax = (a) => { let m = -Infinity; for (let i = 0; i < a.length; i++) if (a[i] > m) m = a[i]; return m; };
 const OSC = {
  lorentz:['amp','en','br'], gaussian:['amp','en','br'], harmonic:['amp','en','br'], drude:['amp','br'], drude_rt:['rho','tau'],
  tauc_lorentz:['amp','en','br','Eg'], cody_lorentz:['amp','en','br','Eg','Ep','Et','Eu'],
@@ -597,8 +641,10 @@ function startWorker() {
  const pyFail = (msg) => {
   if (worker !== w) return;
   clearInterval(loadTimer); setStatus(msg);
+  for (const k in pending) { pending[k].rej({error: msg}); delete pending[k]; }
   if (pyWaitRej) { pyWaitRej({error: msg}); pyWaitRes = pyWaitRej = null; }
-  worker = null;
+  pyReady = false; worker = null;
+  if (busy) { busy = false; setButtons(); }
  };
  w.onerror = (e) => pyFail('Python 載入失敗：' + (e.message || '背景執行緒錯誤'));
  w.onmessage = (ev) => {
@@ -619,11 +665,28 @@ async function call(cmd, args) {
  return rawCall(cmd, args);
 }
 async function afterReady(w) {
- // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去；若期間 worker 已被停掉重啟則立刻退出
+ // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去；若期間使用者又換檔則補同步，若 worker 重啟則立刻退出
  if (worker !== w) return;
- for (const f of uploaded.mats) { try { const p = await rawCall('upload', f); if (worker !== w) return; await rawCall('register_material', [f.stem, p]); } catch(e) {} if (worker !== w) return; }
- if (uploaded.R) { try { const d = await pyLoadReflection(uploaded.R); if (worker !== w) return; if (!dataInfo) dataInfo = d; } catch(e) {} if (worker !== w) return; }
- if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); if (worker !== w) return; await rawCall('load_transmission', [p, uploaded.T.unit || 'auto', uploaded.T.x_unit || 'auto']); } catch(e) {} if (worker !== w) return; }
+ const sentMats = new Set();
+ let sentR = null, sentT = null;
+ for (let pass = 0; pass < 3; pass++) {
+  for (const f of [...uploaded.mats]) {
+   if (sentMats.has(f)) continue;
+   try { const p = await rawCall('upload', f); if (worker !== w) return; await rawCall('register_material', [f.stem, p]); sentMats.add(f); } catch(e) {}
+   if (worker !== w) return;
+  }
+  if (uploaded.R && uploaded.R !== sentR) {
+   const curR = uploaded.R;
+   try { const d = await pyLoadReflection(curR); if (worker !== w) return; sentR = curR; if (!dataInfo) dataInfo = d; } catch(e) {}
+   if (worker !== w) return;
+  }
+  if (uploaded.T && uploaded.T !== sentT) {
+   const curT = uploaded.T;
+   try { const p = await rawCall('upload', curT); if (worker !== w) return; await rawCall('load_transmission', [p, curT.unit || 'auto', curT.x_unit || 'auto']); sentT = curT; } catch(e) {}
+   if (worker !== w) return;
+  }
+  if (uploaded.R === sentR && uploaded.T === sentT && uploaded.mats.every(f => sentMats.has(f))) break;
+ }
  for (const s of msList) {
   try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (worker !== w) return; if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
   if (worker !== w) return;
@@ -686,6 +749,25 @@ function showRXUnit(resolvedX, isWvase, selected) {
  $('rXUnit').value = selected;
  $('rXUnitInfo').textContent = resolvedX === 'ev' ? '橫軸已由 eV 換算為 nm' : `橫軸：${resolvedX || 'nm'}`;
 }
+function renderLoadedFiles() {
+ const el = $('loadedFiles'); if (!el) return;
+ const pills = [];
+ if (uploaded.R) {
+  const wl = dataInfo && dataInfo.wavelength;
+  const meta = wl && wl.length ? `（${wl.length} 點，${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm，${(dataInfo.angles || []).join('°, ')}°）` : '';
+  pills.push(`<span class="filePill"><span class="ftag">反射 R</span><b>${esc(uploaded.R.name)}</b><span class="note" style="margin:0">${esc(meta)}</span></span>`);
+ }
+ if (uploaded.T) {
+  const used = $('useT') && $('useT').checked;
+  pills.push(`<span class="filePill"><span class="ftag">穿透 T</span><b>${esc(uploaded.T.name)}</b>${used ? '' : '<span class="note" style="margin:0">（未納入擬合）</span>'}</span>`);
+ }
+ if (uploaded.mats && uploaded.mats.length) {
+  pills.push(`<span class="filePill"><span class="ftag">自訂材料</span><b>${esc(uploaded.mats.map(m => m.name).join('、'))}</b></span>`);
+ }
+ el.hidden = !pills.length;
+ el.innerHTML = pills.join('');
+}
+if ($('useT')) $('useT').addEventListener('change', renderLoadedFiles);
 async function setReflection(f, xUnit = 'auto') {
  setStatus('讀取資料…');
  if (f.name !== 'demo_R.dat' && clearDemoSub()) { save(); renderLayers(); }
@@ -714,7 +796,8 @@ async function setReflection(f, xUnit = 'auto') {
   ensurePy();   // 有資料就可能要擬合：背景開始載 Python（不擋畫面）
   const wl = dataInfo.wavelength;
   $('angleBox').innerHTML = dataInfo.angles.map((a,i)=>`<label class="row"><input type="checkbox" class="ang" data-a="${a}" checked> ${esc(a)}°</label>`).join('');
-  $('dataInfo').textContent = `${f.name}：${wl.length} 個波長（${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm），角度 ${dataInfo.angles.join('°, ')}°` + (dataInfo.depol ? '，含 %Depol' : '');
+  $('dataInfo').innerHTML = `<b>${esc(f.name)}</b>：${wl.length} 個波長（${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm），角度 ${dataInfo.angles.join('°, ')}°` + (dataInfo.depol ? '，含 %Depol' : '');
+  renderLoadedFiles();
   rangeFromData();
   setStatus('資料已載入'); lastRes = null; enz = []; showEnz(); drawData();
  } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = readErrorHtml(f, e); }
@@ -823,6 +906,7 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
   save(); renderLayers(); syncAutoSub();
  }
  $('tXUnit').value = xUnit; showTUnit(resolved, isWvase, resolvedX, xUnit);
+ renderLoadedFiles();
  if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, 'auto', xUnit]); }
 }
 $('fT').onchange = async (e) => {
@@ -867,7 +951,7 @@ $('fMat').onchange = async (e) => {
     const t = EFCore.parseCsvTable(new TextDecoder().decode(f.bytes)); EFCore.registerTable(f.stem, t.wl, t.n, t.k);
     if (pyReady) { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); }
    } else { const p = await call('upload', f); await call('register_material', [f.stem, p]); }   // .mat 交給 Python 解析
-   uploaded.mats.push(f); if (!materials.includes(f.stem)) materials = [...materials, f.stem].sort(); setStatus(`材料 ${f.stem} 已加入`);
+   uploaded.mats.push(f); if (!materials.includes(f.stem)) materials = [...materials, f.stem].sort(); setStatus(`材料 ${f.stem} 已加入`); renderLoadedFiles();
   }
   catch(err) { setStatus(`材料 ${file.name} 讀取失敗：${err.error||err.message||err}`); }
  }
@@ -1119,7 +1203,7 @@ async function run(kind, opt = {}) {
 $('btnFit').onclick = () => { autoGen++; run('fit'); };
 $('btnSim').onclick = () => run('sim');
 $('btnStop').onclick = () => {
- autoGen++; runGen++;
+ autoGen++; runGen++; stopAllCandFills(); renderAutoCands();
  if (worker) worker.terminate(); worker = null; pyReady = false;
  for (const k in pending) { pending[k].rej({error:'已停止'}); delete pending[k]; }
  if (pyWaitRej) { pyWaitRej({error:'已停止'}); pyWaitRes = pyWaitRej = null; }
@@ -1169,7 +1253,7 @@ const enzIn = () => enz.filter(z => z.inRange);
 // 擬合範圍外的資料畫灰底（WVASE Range Select）
 function rangeShapes() {
  if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'psi' && tab !== 'del' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
- const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
+ const wl = dataInfo.wavelength, lo = arrMin(wl), hi = arrMax(wl);
  const a = num($('wmin').value, lo), b = num($('wmax').value, hi), out = [];
  const X = (w) => xUnit === 'eV' ? HC / w : w;
  const box = (w0, w1) => ({type:'rect', xref:'x', yref:'paper', x0:X(w0), x1:X(w1), y0:0, y1:1, fillcolor:'rgba(128,128,128,0.18)', line:{width:0}, layer:'below'});
@@ -1182,7 +1266,7 @@ const RANGE_DEFAULT = [300, 2000];
 function rangeFromData() {
  if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length) return;
  const wl = dataInfo.wavelength;
- let lo = Math.floor(Math.min(...wl) * 100) / 100, hi = Math.ceil(Math.max(...wl) * 100) / 100;
+ let lo = Math.floor(arrMin(wl) * 100) / 100, hi = Math.ceil(arrMax(wl) * 100) / 100;
  if (hi > RANGE_DEFAULT[0] && lo < RANGE_DEFAULT[1]) { lo = Math.max(lo, RANGE_DEFAULT[0]); hi = Math.min(hi, RANGE_DEFAULT[1]); }   // 資料完全在 300–2000 外才用資料範圍
  $('wmin').value = lo; $('wmax').value = hi;
  showRange();
@@ -1190,7 +1274,7 @@ function rangeFromData() {
 function showRange() {
  const el = $('autoRange'); if (!el) return;
  if (!dataInfo || !dataInfo.wavelength) { el.textContent = ''; return; }
- const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
+ const wl = dataInfo.wavelength, lo = arrMin(wl), hi = arrMax(wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
  const n = wl.filter((w) => w >= a && w <= b).length;
  el.textContent = `擬合範圍（Range Select）：${+a.toFixed(1)}–${+b.toFixed(1)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍或穿透權重：進階功能 →「擬合範圍與穿透權重」。';
  if (typeof syncSlowWarn === 'function') syncSlowWarn();
@@ -1324,16 +1408,27 @@ function syncPMode() { document.querySelectorAll('[data-pmode]').forEach(b => { 
 document.querySelectorAll('[data-pmode]').forEach(b => b.onclick = () => { pMode = b.dataset.pmode; try { localStorage.setItem('ef_pmode', pMode); } catch(e) {} syncPMode(); if (lastRes && lastRes.kind === 'fit') showResult(); });
 syncPMode();
 function layerLabel(i) { const n = model.layers.length, L = model.layers[i]; return i === n-1 ? '基板' : (L && L.name) || 'L'+i; }
-function pRows(r, mode) {
+function pRows(r, mode, includeFixed = true) {
  let layers = r.layers_cfg;
  if (!layers) { try { layers = buildConfig().job.model.layers; } catch(e) { layers = []; } }
- try { return EFCore.paramRows(layers, {params: r.params, vary: r.vary, correlation: r.correlation, corr_names: r.corr_names, start: r.start}, mode, {fom90: r.fom90 || {}, stat90: r.stat90 || {}}); }
- catch(e) { return r.vary.map(n => ({key: n, layer: null, label: null, unit: null, direct: true, value: r.params[n], start: (r.start || {})[n], err: {fom90: (r.fom90 || {})[n], stat90: (r.stat90 || {})[n]}})); }
+ try { return EFCore.paramRows(layers, {params: r.params, vary: r.vary, correlation: r.correlation, corr_names: r.corr_names, start: r.start}, mode, {fom90: r.fom90 || {}, stat90: r.stat90 || {}}, {includeFixed}); }
+ catch(e) {
+  const vary = r.vary || [], varySet = new Set(vary);
+  const rows = vary.map(n => ({key: n, layer: null, label: null, unit: null, direct: true, fixed: false, value: r.params[n], start: (r.start || {})[n], err: {fom90: (r.fom90 || {})[n], stat90: (r.stat90 || {})[n]}}));
+  if (includeFixed && r.params) {
+   for (const n of Object.keys(r.params)) {
+    if (varySet.has(n) || (n.startsWith('MO__') && +r.params[n] === 0)) continue;
+    rows.push({key: n, layer: null, label: null, unit: null, direct: true, fixed: true, value: r.params[n], start: null, err: {fom90: null, stat90: null}});
+   }
+  }
+  return rows;
+ }
 }
-const singleFilm = () => model.layers.length <= 3;
+const singleFilm = () => model.layers.slice(1, -1).filter(L => !L.soiOx).length <= 1;
 const rowName = (row) => {
  if (row.layer == null) return pname(row.key);
- const pre = singleFilm() && row.layer > 0 && row.layer < model.layers.length - 1 ? '' : `${layerLabel(row.layer)} · `;
+ const L = model.layers[row.layer];
+ const pre = singleFilm() && row.layer > 0 && row.layer < model.layers.length - 1 && !(L && L.soiOx) ? '' : `${layerLabel(row.layer)} · `;
  return `${pre}${row.label}${row.unit ? ' (' + row.unit + ')' : ''}`;
 };
 function rowGroupClass(row) {
@@ -1342,7 +1437,7 @@ function rowGroupClass(row) {
  return 'og' + ((+m[1] % 4) + 1);
 }
 function primaryFilmKpis() {
- const films = model.layers.slice(1, -1);
+ const films = model.layers.slice(1, -1).filter(L => !L.soiOx);
  const main = films.find(L => L.kind !== 'ema') || films[0];
  const thk = main && main.thk ? num(main.thk.v, null) : null;
  let eg = null;
@@ -1383,7 +1478,15 @@ function showResult() {
    const m = row.key.match(/^(L\d+__oscillators_\d+)#0$/);
    return m ? [...new Set(r.vary.filter(n => n.startsWith(m[1] + '__')).map(warn).filter(Boolean))].join('、') : '';
   };
-  $('ptab').tBodies[0].innerHTML = pRows(r, pMode).map(row => { const w = rowWarn(row), e = row.err.fom90, st = row.err.stat90, cls = [rowGroupClass(row), w ? 'pwarn' : ''].filter(Boolean).join(' '); return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${e!=null?'± '+fmt(e):'—'}</td><td class="num">${st!=null?'± '+fmt(st):'—'}</td><td class="num">${fmt(row.start)}</td></tr>`; }).join('') || '<tr><td colspan="5" class="note">沒有勾選要擬合的參數</td></tr>';
+  $('ptab').tBodies[0].innerHTML = pRows(r, pMode, true).map(row => {
+   const w = row.fixed ? '' : rowWarn(row), e = row.err.fom90, st = row.err.stat90;
+   const cls = [rowGroupClass(row), row.fixed ? 'fixedRow' : '', w ? 'pwarn' : ''].filter(Boolean).join(' ');
+   const badge = row.fixed ? '<span class="fixedTag">固定</span>' : '';
+   const fomCell = row.fixed ? '固定' : (e != null ? '± ' + fmt(e) : '—');
+   const statCell = row.fixed ? '—' : (st != null ? '± ' + fmt(st) : '—');
+   const startCell = row.fixed ? '—' : fmt(row.start);
+   return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${badge}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${fomCell}</td><td class="num">${statCell}</td><td class="num">${startCell}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="note">沒有參數</td></tr>';
   const cn = r.corr_names || [];
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
   const g = r.global_results || [];
@@ -1396,7 +1499,7 @@ function showResult() {
 $('copyRes').onclick = async () => {
  const r = lastRes; if (!r) return;
  const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差`];
- pRows(r, pMode).forEach(row => lines.push(`${rowName(row)}\t${row.value ?? ''}\t${row.err.fom90 ?? ''}\t${row.err.stat90 ?? ''}`));
+ pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : (row.err.fom90 ?? '')}\t${row.fixed ? '' : (row.err.stat90 ?? '')}`));
  copyText(lines.join('\n'), '結果');
 };
 $('copyCurve').onclick = () => {
@@ -1491,7 +1594,7 @@ async function e1e2Export() {
  const nk = await jsOrPy(() => { const z = EFCore.nComplex(spec, wl); return {n: z.map(c => c.re), k: z.map(c => c.im)}; }, 'material_nk', [JSON.stringify(spec), JSON.stringify(wl)]);
  const e1 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : n * n - nk.k[j] * nk.k[j]), e2 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : 2 * n * nk.k[j]);
  const name = (L.name || 'L' + i).replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || 'film';
- const dw = (lastRes || dataInfo || {}).wavelength, lo = dw ? Math.min(...dw) : null, hi = dw ? Math.max(...dw) : null;
+ const dw = (lastRes || dataInfo || {}).wavelength, lo = dw ? arrMin(dw) : null, hi = dw ? arrMax(dw) : null;
  const outside = dw && (wl[0] < lo - 1e-9 || wl[wl.length - 1] > hi + 1e-9);
  return {text: e1e2Text(wl, e1, e2), file: `e1e2_${name}.txt`, n: wl.length, layer: L.name || 'L' + i,
   note: `${L.name || 'L' + i}：${fmtG(wl[0], 6)}–${fmtG(wl[wl.length - 1], 6)} nm，${wl.length} 點` + (outside ? `（量測只到 ${+lo.toFixed(1)}–${+hi.toFixed(1)} nm，範圍外是模型外插）` : '') + (lastRes ? '' : '（還沒擬合，是目前起始值的模型）')};
@@ -1612,7 +1715,12 @@ $('btnHpUndo').onclick = async () => {
  applyFilteredData(r.data); $('hpInfo').textContent = '已復原原始資料'; $('btnHpUndo').disabled = true; setButtons();
 };
 // ---------- 報告匯出 ----------
-function csvCell(v) { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
+function csvCell(v) {
+ if (v == null) return '';
+ let s = String(v);
+ if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s) && !/^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(s.trim())) s = "'" + s;
+ return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
 function reportCsv() {
  const r = lastRes, L = [];
  const opt = ($('csvOpt') && $('csvOpt').value) || 'e12';
@@ -1676,27 +1784,187 @@ async function reportHtml() {
 $('btnRepCsv').onclick = () => { if (!lastRes) return; if (downloads) download('ellipsofit_report.csv', reportCsv()); else copyText(reportCsv(), '報告 CSV（這個畫面不能下載，已改成複製）'); };
 $('btnRepHtml').onclick = async () => { if (!lastRes) return; $('repInfo').textContent = '產生報告中…'; const h = await reportHtml(); $('repInfo').textContent = ''; if (downloads) download('ellipsofit_report.html', h); else copyText(h, 'HTML 報告（這個畫面不能下載，已改成複製）'); };
 
-// ---------- 拍照取數據（本機曲線追蹤 + Claude 讀圖）----------
+// ---------- 拍照取數據（本機曲線追蹤 + Claude / BYOK AI 讀圖）----------
 let sample = null;
 const CLAUDE_URL = 'https://claude.ai/artifact/RMfDxFmtpZefApxctdMVeV';
-function photoUnavailable() {
- $('photoNA').hidden = true;
- $('photoRow').hidden = true;
- if ($('digAiAxis')) $('digAiAxis').hidden = true;
+const AI_DEFAULTS = {
+ gemini: {name: 'Gemini', fast: 'gemini-2.5-flash', accurate: 'gemini-2.5-pro', keyPh: '貼上 Gemini API Key（例如 AIza...）', modPh: '留空：快速 gemini-2.5-flash / 精準 gemini-2.5-pro'},
+ openai: {name: 'OpenAI', fast: 'gpt-4o-mini', accurate: 'gpt-4o', keyPh: '貼上 OpenAI API Key（例如 sk-...）', modPh: '留空：快速 gpt-4o-mini / 精準 gpt-4o'},
+ anthropic: {name: 'Claude', fast: 'claude-haiku-4-5-20251001', accurate: 'claude-sonnet-4-6', keyPh: '貼上 Anthropic API Key（例如 sk-ant-...）', modPh: '留空：快速 claude-haiku-4-5 / 精準 claude-sonnet-4-6'}
+};
+function getAiCfg() {
+ const c = load('ef_ai_cfg');
+ const prov = c && AI_DEFAULTS[c.provider] ? c.provider : 'gemini';
+ return {provider: prov, key: String((c && c.key) || '').trim(), model: String((c && c.model) || '').trim()};
 }
+function saveAiCfg(cfg) {
+ try {
+  if (!cfg || !cfg.key) localStorage.removeItem('ef_ai_cfg');
+  else localStorage.setItem('ef_ai_cfg', JSON.stringify({provider: cfg.provider || 'gemini', key: cfg.key.trim(), model: (cfg.model || '').trim()}));
+ } catch(e) {}
+}
+function hasAiPhoto() { return Boolean(sample || getAiCfg().key); }
+function aiProviderLabel() {
+ if (sample) return 'Claude';
+ const cfg = getAiCfg();
+ return (AI_DEFAULTS[cfg.provider] && AI_DEFAULTS[cfg.provider].name) || 'AI';
+}
+function syncAiPhotoUi(revealRow = false) {
+ const cfg = getAiCfg();
+ if (sample) {
+  $('photoRow').hidden = false;
+  $('photoNA').hidden = true;
+  if ($('btnAiPhoto')) $('btnAiPhoto').hidden = true;
+  if ($('btnAiKey')) $('btnAiKey').hidden = true;
+  if ($('aiPhotoLabel')) $('aiPhotoLabel').textContent = 'Claude 讀圖';
+  if ($('digAiAxis')) $('digAiAxis').hidden = false;
+  return;
+ }
+ if ($('btnAiPhoto')) {
+  $('btnAiPhoto').hidden = false;
+  $('btnAiPhoto').textContent = cfg.key ? `AI 讀圖（${aiProviderLabel()} ✓）` : 'AI 讀圖（API Key）';
+ }
+ if ($('btnAiKey')) $('btnAiKey').hidden = false;
+ if ($('aiPhotoLabel')) $('aiPhotoLabel').textContent = cfg.key ? `${aiProviderLabel()} 讀圖` : 'AI 讀圖';
+ if ($('digAiAxis')) $('digAiAxis').hidden = !cfg.key;
+ if (revealRow && cfg.key) $('photoRow').hidden = false;
+ if (!cfg.key) $('photoRow').hidden = true;
+ $('photoNA').hidden = true;
+}
+function openAiKeyDlg() {
+ const cfg = getAiCfg();
+ $('aiProv').value = cfg.provider;
+ $('aiKeyInput').value = cfg.key;
+ $('aiKeyInput').type = 'password';
+ $('aiKeyToggle').textContent = '顯示';
+ $('aiModelInput').value = cfg.model;
+ const syncPh = () => {
+  const d = AI_DEFAULTS[$('aiProv').value] || AI_DEFAULTS.gemini;
+  $('aiKeyInput').placeholder = d.keyPh;
+  $('aiModelInput').placeholder = d.modPh;
+ };
+ $('aiProv').onchange = syncPh; syncPh();
+ $('aiKeyMsg').textContent = cfg.key ? `目前已設定 ${aiProviderLabel()} API Key。` : '';
+ $('aiKeyDlg').showModal();
+}
+if ($('btnAiPhoto')) $('btnAiPhoto').onclick = () => {
+ if (!getAiCfg().key) openAiKeyDlg();
+ else $('photoRow').hidden = !$('photoRow').hidden;
+};
+if ($('btnAiKey')) $('btnAiKey').onclick = () => openAiKeyDlg();
+if ($('aiKeyClose')) $('aiKeyClose').onclick = () => $('aiKeyDlg').close();
+if ($('aiKeyToggle')) $('aiKeyToggle').onclick = () => {
+ const isPw = $('aiKeyInput').type === 'password';
+ $('aiKeyInput').type = isPw ? 'text' : 'password';
+ $('aiKeyToggle').textContent = isPw ? '隱藏' : '顯示';
+};
+if ($('aiKeySave')) $('aiKeySave').onclick = () => {
+ const key = $('aiKeyInput').value.trim();
+ if (!key) { $('aiKeyMsg').innerHTML = '<span class="err">請先貼上 API Key。</span>'; return; }
+ saveAiCfg({provider: $('aiProv').value, key, model: $('aiModelInput').value.trim()});
+ syncAiPhotoUi(true);
+ $('aiKeyDlg').close();
+ $('imgInfo').textContent = `已啟用 ${aiProviderLabel()} AI 讀圖，現在可以直接選取照片。`;
+};
+if ($('aiKeyClear')) $('aiKeyClear').onclick = () => {
+ saveAiCfg(null);
+ syncAiPhotoUi(false);
+ $('aiKeyInput').value = '';
+ $('aiModelInput').value = '';
+ $('aiKeyMsg').textContent = '已清除本機儲存的 API Key。';
+};
+function photoUnavailable() { syncAiPhotoUi(false); }
 if (window.claude && claude.use) claude.use('sample').then(async (s) => {
  if (!s) return photoUnavailable();
  try { const lim = await s.limits(); if (!lim || !lim.images) return photoUnavailable(); } catch(e) { return photoUnavailable(); }
- sample = s; $('photoRow').hidden = false; $('photoNA').hidden = true;
- if ($('digAiAxis')) $('digAiAxis').hidden = false;
+ sample = s; syncAiPhotoUi(true);
 }).catch(photoUnavailable);
 else photoUnavailable();
+function blobToBase64(blob) {
+ return new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => {
+   const s = String(r.result || '');
+   const i = s.indexOf(',');
+   resolve({mime: blob.type || 'image/jpeg', b64: i >= 0 ? s.slice(i + 1) : s});
+  };
+  r.onerror = () => reject(r.error || new Error('讀取圖片失敗'));
+  r.readAsDataURL(blob);
+ });
+}
+function parseAiJsonText(raw) {
+ const txt = String(raw || '').trim();
+ if (!txt) throw new Error('AI 回傳空白內容');
+ const fenced = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
+ const body = fenced ? fenced[1].trim() : txt;
+ try { return JSON.parse(body); } catch(e) {}
+ const i = body.indexOf('{'), j = body.lastIndexOf('}');
+ if (i >= 0 && j > i) return JSON.parse(body.slice(i, j + 1));
+ throw new Error('AI 回傳不是有效的 JSON');
+}
+async function callByokJson(prompt, images, fast) {
+ const cfg = getAiCfg();
+ if (!cfg.key) throw new Error('尚未設定 API Key，請先按「AI 讀圖（API Key）」設定');
+ const def = AI_DEFAULTS[cfg.provider] || AI_DEFAULTS.gemini;
+ const modelName = cfg.model || (fast ? def.fast : def.accurate);
+ const encoded = await Promise.all(images.map(blobToBase64));
+ const reqOnce = async (mName) => {
+  let resp, data;
+  if (cfg.provider === 'gemini') {
+   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mName)}:generateContent?key=${encodeURIComponent(cfg.key)}`;
+   const parts = [{text: prompt}, ...encoded.map(im => ({inline_data: {mime_type: im.mime, data: im.b64}}))];
+   resp = await fetch(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({contents: [{parts}], generationConfig: {responseMimeType: 'application/json', temperature: 0.1}})
+   });
+   data = await resp.json().catch(() => ({}));
+   if (!resp.ok) throw new Error((data && data.error && data.error.message) || `Gemini API HTTP ${resp.status}`);
+   const partsOut = (data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+   return parseAiJsonText(partsOut.map(p => p.text || '').join(''));
+  }
+  if (cfg.provider === 'openai') {
+   const content = [{type: 'text', text: prompt}, ...encoded.map(im => ({type: 'image_url', image_url: {url: `data:${im.mime};base64,${im.b64}`}}))];
+   resp = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.key}`},
+    body: JSON.stringify({model: mName, response_format: {type: 'json_object'}, temperature: 0.1, messages: [{role: 'user', content}]})
+   });
+   data = await resp.json().catch(() => ({}));
+   if (!resp.ok) throw new Error((data && data.error && data.error.message) || `OpenAI API HTTP ${resp.status}`);
+   const msg = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+   return parseAiJsonText(msg);
+  }
+  if (cfg.provider === 'anthropic') {
+   const content = [...encoded.map(im => ({type: 'image', source: {type: 'base64', media_type: im.mime, data: im.b64}})), {type: 'text', text: prompt}];
+   resp = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'},
+    body: JSON.stringify({model: mName, max_tokens: 4096, messages: [{role: 'user', content}]})
+   });
+   data = await resp.json().catch(() => ({}));
+   if (!resp.ok) throw new Error((data && data.error && data.error.message) || `Anthropic API HTTP ${resp.status}`);
+   const txt = ((data && data.content) || []).map(b => b.text || '').join('');
+   return parseAiJsonText(txt);
+  }
+  throw new Error('不支援的 AI 服務：' + cfg.provider);
+ };
+ try { return await reqOnce(modelName); }
+ catch(err) {
+  if (!cfg.model && !fast && def.fast && def.fast !== modelName) return await reqOnce(def.fast);
+  throw err;
+ }
+}
 async function shrink(file, maxDim = 1400) {
  const img = await createImageBitmap(file);
- const k = Math.min(1, maxDim / Math.max(img.width, img.height));
- const c = new OffscreenCanvas(Math.round(img.width*k), Math.round(img.height*k));
- c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
- return c.convertToBlob({type:'image/jpeg', quality:0.88});
+ try {
+  const k = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const c = new OffscreenCanvas(Math.round(img.width*k), Math.round(img.height*k));
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return await c.convertToBlob({type:'image/jpeg', quality:0.88});
+ } finally {
+  if (img && typeof img.close === 'function') img.close();
+ }
 }
 function interp(x, xs, ys) {
  if (x <= xs[0]) return ys[0]; if (x >= xs[xs.length-1]) return ys[ys.length-1];
@@ -1718,18 +1986,21 @@ function photoProgress(on, label) {
  tick(); photoTimer = setInterval(tick, 500);
 }
 async function callSampleJson(prompt, images, fast) {
- if (fast) {
-  try { return await sample.json(prompt, {images, modelTier: 'standard'}); }
-  catch(e) { return await sample.json(prompt, {images, modelTier: 'complex'}); }
+ if (sample) {
+  if (fast) {
+   try { return await sample.json(prompt, {images, modelTier: 'standard'}); }
+   catch(e) { return await sample.json(prompt, {images, modelTier: 'complex'}); }
+  }
+  return await sample.json(prompt, {images, modelTier: 'complex'});
  }
- return await sample.json(prompt, {images, modelTier: 'complex'});
+ return await callByokJson(prompt, images, fast);
 }
 $('fImg').onchange = async (e) => {
- const files = [...e.target.files]; if (!files.length || !sample) return;
+ const files = [...e.target.files]; if (!files.length || !hasAiPhoto()) return;
  const aoi0 = num($('imgAoi').value, 70);
  const fast = !$('imgSpeed') || $('imgSpeed').value === 'fast';
  const nPtsR = fast ? 36 : 60, nPtsT = fast ? 45 : 80, maxDim = fast ? 1400 : 2000;
- photoProgress(true, `Claude 正在讀 ${files.length} 張照片`);
+ photoProgress(true, `${aiProviderLabel()} 正在讀 ${files.length} 張照片`);
  try {
   const images = await Promise.all(files.map(f => shrink(f, maxDim)));
   const kind = $('imgKind').value;
@@ -1822,7 +2093,7 @@ async function photoTRows(raw, unit, src) {
  let rows = (raw || []).filter(r => Array.isArray(r) && r.length >= 2 && r.slice(0,2).every(v => typeof v === 'number' && isFinite(v)));
  if (rows.length < 3) return '';
  rows.sort((a,b)=>a[0]-b[0]);
- const pct = unit === 'percent' || Math.max(...rows.map(r=>r[1])) > 1.5;
+ const pct = unit === 'percent' || arrMax(rows.map(r=>r[1])) > 1.5;
  const txt = ['% photo transmission', '% wavelength_nm T'].concat(rows.map(r => `${r[0]}\t${pct ? r[1]/100 : r[1]}`)).join('\n') + '\n';
  const f = {name:'photo_T.dat', bytes:new TextEncoder().encode(txt).buffer};
  await setTransmission(f);
@@ -1962,6 +2233,7 @@ async function digLoadImage(file) {
  dig.file = file; dig.guides = {}; dig.traces = {};
  const t0 = performance.now();
  const bmp = await createImageBitmap(file);
+ if (dig.img && typeof dig.img.close === 'function') dig.img.close();
  const sc = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
  dig.srcW = Math.round(bmp.width * sc); dig.srcH = Math.round(bmp.height * sc); dig.img = bmp;
  const tmp = document.createElement('canvas'); tmp.width = dig.srcW; tmp.height = dig.srcH;
@@ -2036,7 +2308,7 @@ $('digQuadCvs').addEventListener('pointerup', () => {
  dig.dragCorner = -1; digRectifyAndMap(); digRetraceAll(); digDrawQuad();
 });
 $('digAiAxis').onclick = async () => {
- if (!sample || !dig.file) return;
+ if (!hasAiPhoto() || !dig.file) return;
  $('digStatus').textContent = 'AI 辨識座標軸上下限中（約 1–3 秒）…';
  try {
   const img = await shrink(dig.file, 1024);
@@ -2143,7 +2415,7 @@ $('epsLayer').onchange = () => refreshEps();
 function epsScale() {
  const svg = $('epsSvg'), W = svg.clientWidth || 600, H = svg.clientHeight || 400, d = eps.data;
  const ys = d.e1.concat(d.e2).filter(v => v !== null && isFinite(v));
- let lo = Math.min(0, ...ys), hi = Math.max(...ys); const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+ let lo = Math.min(0, arrMin(ys)), hi = arrMax(ys); const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
  const m = {l:48, r:14, t:14, b:40};
  return {W, H, m, lo, hi, x:(E) => m.l + (E - EGRID[0]) / (EGRID[EGRID.length-1] - EGRID[0]) * (W - m.l - m.r),
   y:(v) => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b),
@@ -2296,8 +2568,9 @@ function autoPreset(L) {
 
 // ---------- Auto fit（模式 A：從紀錄挑起點）----------
 async function autoA(final = true) {
+ const myGen = ++autoGen;
  busy = true; setButtons();
- const info = (t) => { $('autoInfo').textContent = t; };
+ const info = (t) => { if (myGen === autoGen) $('autoInfo').textContent = t; };
  const start = clone(model);
  const nf = model.layers.length - 2, sub = subOf(model);
  const cands = [{label: '目前模型', m: clone(model)}];
@@ -2307,37 +2580,45 @@ async function autoA(final = true) {
  if (usedPre) cands.push({label: '目前模型＋材料預設', m: withPre});
  for (const r of records) if (r.nfilm === nf && r.sub === sub) { try { cands.push({label: `${r.label}（${new Date(r.created).toLocaleDateString()}，${r.file || ''}）`, m: parseModel(r.model)}); } catch(e) {} }
  const seen = new Set(), list = cands.filter(c => { const k = JSON.stringify(c.m.layers); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 25);
+ let top = [];
  try {
   for (let i = 0; i < list.length; i++) {
+   if (myGen !== autoGen) return;
    info(`Auto fit 1/3：評估起點 ${i+1}/${list.length}（${list[i].label}）`);
    const {job} = buildConfig(list[i].m);
    try { list[i].mse = (await call('simulate', [JSON.stringify(job)])).mse ?? Infinity; } catch(e) { list[i].mse = Infinity; }
+   if (myGen !== autoGen) return;
   }
   list.sort((a, b) => a.mse - b.mse);
-  const top = list.filter(c => isFinite(c.mse)).slice(0, 3);
+  top = list.filter(c => isFinite(c.mse)).slice(0, 3);
   if (!top.length) throw {error: '沒有可用的起點'};
   for (let i = 0; i < top.length; i++) {
+   if (myGen !== autoGen) return;
    info(`Auto fit 2/3：短擬合候選 ${i+1}/${top.length}（${top[i].label}）`);
    const {job, refs} = buildConfig(top[i].m); job.model.fit.max_iter = 8;
-   try { const r = await call('fit', {cfg: JSON.stringify(job)}); for (const k of r.vary) if (refs[k]) refs[k].v = +(+r.params[k]).toPrecision(7); top[i].mse2 = r.mse; }
+   try { const r = await call('fit', {cfg: JSON.stringify(job)}); if (myGen !== autoGen) return; for (const k of r.vary) if (refs[k]) refs[k].v = +(+r.params[k]).toPrecision(7); top[i].mse2 = r.mse; }
    catch(e) { top[i].mse2 = Infinity; }
+   if (myGen !== autoGen) return;
   }
   top.sort((a, b) => a.mse2 - b.mse2);
-  if (!final) { busy = false; setButtons(); return top[0]; }
-  model = top[0].m; renderLayers(); save();
-  busy = false; setButtons();
-  info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
-  await run('fit', {undo: start, maxIter: getAutoIter().apply});
-  $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
+  if (!final) return top[0];
  } catch(e) {
-  info('Auto fit 失敗：' + (e.error || e.message || e));
-  busy = false; setButtons();
+  if (myGen === autoGen) info('Auto fit 失敗：' + (e.error || e.message || e));
+  return;
+ } finally {
+  if (myGen === autoGen) { busy = false; setButtons(); }
  }
+ if (myGen !== autoGen || !top.length) return;
+ model = top[0].m; renderLayers(); save();
+ info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
+ await run('fit', {undo: start, maxIter: getAutoIter().apply});
+ if (myGen === autoGen) $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
 }
 function fillAutoLayers() {
  const n = model.layers.length, cur = $('autoLayer').value;
- $('autoLayer').innerHTML = model.layers.map((L, i) => i > 0 && i < n-1 ? `<option value="${i}">${esc(L.name || 'L'+i)}</option>` : '').join('');
- if (cur && +cur > 0 && +cur < n-1) $('autoLayer').value = cur;
+ const opts = model.layers.map((L, i) => i > 0 && i < n-1 && !L.soiOx ? `<option value="${i}">${esc(L.name || 'L'+i)}</option>` : '').filter(Boolean);
+ $('autoLayer').innerHTML = opts.join('');
+ if (cur && +cur > 0 && +cur < n-1 && !(model.layers[+cur] && model.layers[+cur].soiOx)) $('autoLayer').value = cur;
 }
 let autoSpeed = 'Q';
 const autoModeNow = () => autoSpeed === 'Q' ? 'Q' : 'AB';   // Full：從過去紀錄找起點 + 逐步建模，一起比較
@@ -2368,25 +2649,71 @@ function syncAutoMode() {
  fillAutoLayers(); syncAutoSub();
  if (typeof syncSlowWarn === 'function') syncSlowWarn();
 }
-// 基板下拉選單 ↔ 模型最後一層
+// 基板下拉選單 ↔ 模型最後一層（含 SOI = SiO₂ 埋氧層 + Si 基板）
+function findSoiOxIndex() {
+ const n = model.layers.length;
+ if (n < 4) return -1;
+ const ox = model.layers[n - 2], sub = model.layers[n - 1];
+ if (ox && ox.soiOx && sub && /^Si(licon|_Palik)?$/i.test(sub.material || '')) return n - 2;
+ return -1;
+}
 function syncAutoSub() {
  const n = model.layers.length, S = model.layers[n-1];
+ const soiIdx = findSoiOxIndex();
  const common = SUBS.filter(([m]) => materials.includes(m) || materials.length <= 2); // Python 載入前清單還沒回來，常用基板照樣列出
- const o = (m, l) => `<option value="${esc(m)}" ${m === S.material ? 'selected' : ''}>${esc(l || m)}</option>`;
- $('autoSub').innerHTML = `<optgroup label="常用基板">${common.map(([m, l]) => o(m, l)).join('')}</optgroup><optgroup label="全部材料">${materials.filter(m => m !== 'air' && !common.some(c => c[0] === m)).map(m => o(m)).join('')}</optgroup>`;
+ const o = (m, l, sel) => `<option value="${esc(m)}" ${sel ? 'selected' : ''}>${esc(l || m)}</option>`;
+ const soiOpt = o('__SOI__', 'SOI（SiO₂ / Si）', soiIdx >= 0);
+ $('autoSub').innerHTML = `<optgroup label="常用基板">${common.map(([m, l]) => o(m, l, soiIdx < 0 && m === S.material)).join('')}${soiOpt}</optgroup><optgroup label="全部材料">${materials.filter(m => m !== 'air' && !common.some(c => c[0] === m)).map(m => o(m, m, soiIdx < 0 && m === S.material)).join('')}</optgroup>`;
+ if ($('autoSoiBox')) {
+  $('autoSoiBox').hidden = soiIdx < 0;
+  if (soiIdx >= 0) {
+   if ($('autoSoiThk')) $('autoSoiThk').value = model.layers[soiIdx].thk.v;
+   if ($('autoSoiFit')) $('autoSoiFit').checked = !!model.layers[soiIdx].thk.fit;
+  }
+ }
  const back = num(S.subThk, 0) > 0;
  $('autoBack').checked = back;
  if (back) $('autoBackThk').value = S.subThk;
  $('autoBackThk').disabled = !back;   // 沒勾背面反射時厚度不生效
- $('autoLayerBox').hidden = n <= 3;
+ const filmCount = model.layers.slice(1, -1).filter(L => !L.soiOx).length;
+ $('autoLayerBox').hidden = filmCount <= 1;
 }
 function setSub() {
+ const v = $('autoSub').value;
+ const soiIdx = findSoiOxIndex();
+ if (v === '__SOI__') {
+  const siMat = materials.includes('Si') ? 'Si' : (materials.includes('Silicon') ? 'Silicon' : 'Si');
+  const oxMat = materials.includes('SiO2') ? 'SiO2' : (materials.includes('SiO2_thermal') ? 'SiO2_thermal' : 'SiO2');
+  const oxThk = Math.max(0, num($('autoSoiThk') && $('autoSoiThk').value, 300));
+  const oxFit = !!($('autoSoiFit') && $('autoSoiFit').checked);
+  if (soiIdx >= 0) {
+   model.layers[soiIdx].material = oxMat;
+   model.layers[soiIdx].thk.v = oxThk;
+   model.layers[soiIdx].thk.fit = oxFit;
+  } else {
+   model.layers.splice(model.layers.length - 1, 0, {kind:'lib', name:'SiO₂ (SOI)', material:oxMat, thk:P(oxThk, oxFit, 0, 5000), soiOx:true});
+  }
+  model.layers[model.layers.length - 1].material = siMat;
+  if ($('autoSoiBox')) $('autoSoiBox').hidden = false;
+ } else {
+  if (soiIdx >= 0) model.layers.splice(soiIdx, 1);
+  model.layers[model.layers.length - 1].material = v;
+  if ($('autoSoiBox')) $('autoSoiBox').hidden = true;
+ }
  const S = model.layers[model.layers.length - 1];
- S.material = $('autoSub').value;
  S.subThk = $('autoBack').checked ? String(num($('autoBackThk').value, 1)) : '';
- save(); renderLayers();
+ save(); renderLayers(); fillAutoLayers();
+ if (jsData.R) livePreview();
 }
 $('autoSub').onchange = setSub; $('autoBack').onchange = setSub; $('autoBackThk').onchange = setSub;
+if ($('autoSoiFit')) $('autoSoiFit').onchange = setSub;
+if ($('autoSoiThk')) {
+ $('autoSoiThk').onchange = setSub;
+ $('autoSoiThk').oninput = () => {
+  const idx = findSoiOxIndex();
+  if (idx >= 0) { model.layers[idx].thk.v = Math.max(0, num($('autoSoiThk').value, 300)); save(); if (jsData.R) livePreview(); }
+ };
+}
 $('autoMat').onchange = syncAutoMode; $('autoThk').oninput = syncAutoMode;
 // 大切換：Auto fit ／ 手動建模
 let uiMode = localStorage.getItem('ef_mode') || 'auto';
@@ -2413,24 +2740,93 @@ function candEg(c) {
  for (const o of (c.oscillators || [])) if (o && o.Eg != null && isFinite(+o.Eg) && +o.Eg > 0) return +o.Eg;
  return null;
 }
-function candCardHtml(c, i, isRec) {
+function candIdTag(c, i) { return `#${(c && c.modelId) || (i + 1)}`; }
+function computeCandLight(c, bestMse) {
+ if (!c) return 'red';
+ const mse = candEffMse(c), mc = c.max_corr != null ? +c.max_corr : 0;
+ if (c.rejected || c.unphysical_e2 || !isFinite(mse) || mse > 10.0) return 'red';
+ if (c.light) {
+  if (c.light === 'green' && (mse > 5.0 || mc > 0.995)) return 'yellow';
+  return c.light;
+ }
+ if (mse > 5.0 || mc > 0.995 || (bestMse != null && isFinite(bestMse) && bestMse > 0 && mse > 1.5 * bestMse)) return 'yellow';
+ return 'green';
+}
+function candStatusTag(c) {
+ if (c.fullState === 'done') return '<span class="tag fullDone">✓ 已完整擬合</span>';
+ if (c.fullState === 'running') return `<span class="tag fullRun">完整擬合中 ${Math.round(c.fillPct || 10)}%</span>`;
+ return '';
+}
+function candCardHtml(c, i, isRec, bestMse) {
  const tag = isRec ? '<span class="tag">建議</span>' : c.extra ? `<span class="tag">${c.diagnostic ? '背景診斷' : '背景進階'}</span>` : '';
  const eg = candEg(c);
  const egTxt = eg != null ? ` · Eg ${eg.toFixed(2)} eV` : '';
- return `<div class="cand" data-ci="${i}"><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span>${LIGHT[c.light] || ''}</span><b>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}</b>${tag}</div>` +
+ const light = computeCandLight(c, bestMse);
+ const cls = ['cand', i === appliedCandIdx ? 'applied' : '', c.fullState === 'done' ? 'full-done' : '', c.fullState === 'running' ? 'filling' : ''].filter(Boolean).join(' ');
+ const style = c.fullState === 'running' ? ` style="--fill:${Math.round(c.fillPct || 10)}%"` : '';
+ return `<div class="${cls}" data-ci="${i}"${style}><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span class="mId">${candIdTag(c, i)}</span><span>${LIGHT[light] || ''}</span><b>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}</b>${tag}${candStatusTag(c)}</div>` +
   `<div class="cand-st">厚度 <b>${fmt(c.thickness)} nm</b> · MSE <b>${fmt(c.mse)}</b>${egTxt} · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span></div>` +
   `<div class="cand-why">${esc((c.reasons || []).join('；'))}</div></div>`;
 }
 let appliedCandIdx = -1;
+const candFillTimers = {};
+function startCandFill(ci) {
+ stopCandFill(ci);
+ const c = autoCands[ci]; if (!c) return;
+ c.fullState = 'running'; c.fillPct = 8;
+ renderAutoCands();
+ const t0 = Date.now();
+ candFillTimers[ci] = setInterval(() => {
+  if (!autoCands[ci] || autoCands[ci].fullState !== 'running') { stopCandFill(ci); return; }
+  const t = (Date.now() - t0) / 1000;
+  const pct = Math.min(95, Math.round(8 + 87 * (1 - Math.exp(-t / 5.5))));
+  autoCands[ci].fillPct = pct;
+  const el = $('autoInfo') && $('autoInfo').querySelector(`[data-ci="${ci}"]`);
+  if (el) {
+   el.style.setProperty('--fill', pct + '%');
+   const badge = el.querySelector('.tag.fullRun');
+   if (badge) badge.textContent = `完整擬合中 ${pct}%`;
+  }
+ }, 300);
+}
+function stopCandFill(ci, done = false) {
+ if (candFillTimers[ci]) { clearInterval(candFillTimers[ci]); delete candFillTimers[ci]; }
+ const c = autoCands[ci];
+ if (c) {
+  if (done) { c.fullState = 'done'; c.fillPct = 100; }
+  else if (c.fullState === 'running') { c.fullState = 'idle'; c.fillPct = 0; }
+ }
+}
+function stopAllCandFills() {
+ for (const k of Object.keys(candFillTimers)) stopCandFill(+k, false);
+}
 function candEffMse(c) { return c && c.refinedMse != null && isFinite(+c.refinedMse) ? +c.refinedMse : (c && c.mse != null ? +c.mse : Infinity); }
 function candEffThk(c) { return c && c.refinedThk != null && isFinite(+c.refinedThk) ? +c.refinedThk : c.thickness; }
+function bestCandMse() {
+ const vals = autoCands.map(candEffMse).filter(v => isFinite(v));
+ return vals.length ? Math.min(...vals) : null;
+}
 function renderQuickCands() {
  const host = $('quickCands'); if (!host) return;
+ const bestMse = bestCandMse();
  const order = autoCands.map((c, i) => ({c, i})).sort((a, b) => candEffMse(a.c) - candEffMse(b.c));
- host.innerHTML = order.map(({c, i}) => {
-  const html = candCardHtml({...c, mse: candEffMse(c), thickness: candEffThk(c)}, i, i === 0);
-  return i === appliedCandIdx ? html.replace('<div class="cand"', '<div class="cand applied"') : html;
- }).join('');
+ host.innerHTML = order.map(({c, i}) => candCardHtml({...c, mse: candEffMse(c), thickness: candEffThk(c)}, i, i === 0, bestMse)).join('');
+}
+function renderFullCands() {
+ const host = $('fullCands'); if (!host) return;
+ const bestMse = bestCandMse();
+ host.innerHTML = `<div class="scroll"><table><tr><th></th><th>#</th><th>燈號</th><th>候選</th><th class="num">厚度 nm</th><th class="num">MSE</th><th class="num">參數數</th><th class="num">最大相關</th></tr>` +
+  autoCands.map((c, i) => {
+   const eg = candEg(c), light = computeCandLight(c, bestMse);
+   const mse = candEffMse(c), thk = candEffThk(c);
+   const cls = [i === appliedCandIdx ? 'applied' : '', c.fullState === 'done' ? 'full-done' : '', c.fullState === 'running' ? 'filling' : ''].filter(Boolean).join(' ');
+   const style = c.fullState === 'running' ? ` style="--fill:${Math.round(c.fillPct || 10)}%"` : '';
+   return `<tr${cls ? ` class="${cls}"` : ''} data-ci="${i}"${style}><td><button class="sm" data-cand="${i}">套用</button></td><td><span class="mId">${candIdTag(c, i)}</span></td><td>${LIGHT[light] || ''}</td><td>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}${c.recommended ? ' <span class="tag">建議</span>' : ''}${candStatusTag(c)}${c.rejected && !c.note ? '（MSE 改善不夠或相關太高，未採用）' : ''}${c.note ? `<div class="note" style="margin:0">${esc(c.note)}</div>` : ''}</td><td class="num">${thk == null ? '—' : fmt(thk)}</td><td class="num">${fmt(mse)}</td><td class="num">${c.n_param ?? '—'}</td><td class="num" style="${(c.max_corr||0) > 0.95 ? 'color:var(--bad)' : ''}">${c.max_corr == null ? '—' : Math.min(c.max_corr, 1).toFixed(3)}</td></tr>`;
+  }).join('') + `</table></div>`;
+}
+function renderAutoCands() {
+ if ($('quickCands')) renderQuickCands();
+ if ($('fullCands')) renderFullCands();
 }
 function fitAdviceText(r, c) {
  const tips = [], notes = [];
@@ -2470,28 +2866,60 @@ async function applyCandidate(ci, opt = {}) {
  const c = autoCands[ci]; if (!c) return false;
  const myGen = opt.gen != null ? opt.gen : (++autoGen);
  const auto = !!opt.auto;
+ const idTag = candIdTag(c, ci);
  const start = autoBaseModel ? clone(autoBaseModel) : clone(model);
  appliedCandIdx = ci;
- document.querySelectorAll('.cand.applied, tr.applied').forEach(x => x.classList.remove('applied'));
- const el = $('autoInfo').querySelector(`[data-ci="${ci}"]`) || ($('autoInfo').querySelector(`button[data-cand="${ci}"]`) || {}).closest?.('.cand, tr');
- if (el) el.classList.add('applied');
+ renderAutoCands();
  const note = $('applyNote');
  const verb = auto ? '已自動套用建議模型' : '已套用';
- if (note) { note.innerHTML = `步驟 1/2：${verb}「${esc(c.label)}」並計算預覽曲線…`; if (!auto) note.scrollIntoView({behavior: 'smooth', block: 'center'}); }
+ // 若這個候選已經跑完完整擬合，直接還原結果（不重複跑 full）
+ if (c.fullState === 'done' && c.refinedModel && !opt.forceFit) {
+  undoModel = start; $('undo').disabled = false;
+  model = clone(c.refinedModel);
+  renderLayers(); save();
+  if (c.refinedRes) {
+   lastRes = c.refinedRes; multiRes = null; $('msView').hidden = true;
+   showResult();
+  } else {
+   await run('sim');
+  }
+  if (myGen !== autoGen) return false;
+  if (note) {
+   note.innerHTML = `✓ ${verb} ${idTag}「${esc(c.label)}」（已完成完整擬合，MSE ${fmt(candEffMse(c))}，已直接切換右側曲線與參數表）。` +
+    (c.refinedRes ? fitAdviceText(c.refinedRes, c) : '') +
+    `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`;
+   if (!auto) note.scrollIntoView({behavior: 'smooth', block: 'center'});
+  }
+  return true;
+ }
+ if (note) { note.innerHTML = `步驟 1/2：${verb} ${idTag}「${esc(c.label)}」並計算預覽曲線…`; if (!auto) note.scrollIntoView({behavior: 'smooth', block: 'center'}); }
  // 一律從 Auto fit 開始前的快照重組模型，避免切換含／不含粗糙層的候選留下殘留層
  model = candToModel(c, start);
  renderLayers(); save();
- // 先用候選參數算一次模型立刻顯示曲線；完整擬合接著在背景跑，跑完再更新
+ // 先用候選參數算一次模型立刻顯示曲線；若尚未跑完 full，在背景默默執行完整擬合並顯示補水位進度
  await run('sim');
  if (myGen !== autoGen) return false;
- if (note) note.innerHTML = `步驟 2/2：${verb}「${esc(c.label)}」（預覽已顯示，MSE ${c.mse != null ? fmt(c.mse) : '—'}），背景完整擬合中…`;
+ if (note) note.innerHTML = `步驟 2/2：${verb} ${idTag}「${esc(c.label)}」（預覽已顯示，MSE ${c.mse != null ? fmt(c.mse) : '—'}），背景執行完整擬合中…`;
  const before = lastRes;
- await run('fit', {undo: start, maxIter: getAutoIter().apply});
+ startCandFill(ci);
+ try {
+  await run('fit', {undo: start, maxIter: getAutoIter().apply});
+ } finally {
+  const okNow = myGen === autoGen && !!(lastRes && lastRes !== before && lastRes.kind === 'fit');
+  stopCandFill(ci, okNow);
+ }
  if (myGen !== autoGen) return false;
  const ok = !!(lastRes && lastRes !== before && lastRes.kind === 'fit');
+ if (ok) {
+  c.refinedModel = clone(model);
+  c.refinedMse = lastRes.mse;
+  c.refinedThk = primaryFilmKpis().thk ?? c.thickness;
+  c.refinedRes = lastRes;
+ }
+ renderAutoCands();
  if (note) note.innerHTML = ok
-  ? `✓ ${verb}「${esc(c.label)}」，已更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
-  : `${verb}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
+  ? `✓ ${verb} ${idTag}「${esc(c.label)}」，完整擬合完成並更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  : `${verb} ${idTag}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
  return ok;
 }
 async function runQuickAltFits(myGen) {
@@ -2522,23 +2950,28 @@ async function runQuickAltFits(myGen) {
   for (let k = 0; k < picks.length; k++) {
    if (myGen !== autoGen) break;
    const {c, idx} = picks[k];
-   progLabel = `背景精修第 ${k + 2} 名（${k + 1}/${picks.length}）`;
-   box.textContent = `背景精修 MSE 第 ${k + 2} 小候選（${k + 1}/${picks.length}）：${c.label}…`;
+   const cid = candIdTag(c, idx);
+   progLabel = `背景精修 ${cid}（${k + 1}/${picks.length}）`;
+   box.textContent = `背景精修 ${cid}（${k + 1}/${picks.length}）：${c.label}…`;
    const altM = candToModel(c, base);
    const {job: altJob, refs: altRefs} = buildConfig(altM);
    altJob.model.fit.max_iter = getAutoIter().apply;
+   startCandFill(idx);
    try {
     const r = await call('fit', {cfg: JSON.stringify(altJob)});
-    if (myGen !== autoGen) break;
-    for (const [pk, pv] of Object.entries(r.params || {})) if (altRefs[pk] && (r.vary || []).includes(pk)) altRefs[pk].v = +(+pv).toPrecision(7);
+    if (myGen !== autoGen) { stopCandFill(idx, false); break; }
+    r.kind = 'fit'; r.max_iter = altJob.model.fit.max_iter; r.start = {}; r.layers_cfg = altJob.model.layers;
+    for (const [pk, pv] of Object.entries(r.params || {})) if (altRefs[pk]) { r.start[pk] = altRefs[pk].v; if ((r.vary || []).includes(pk)) altRefs[pk].v = +(+pv).toPrecision(7); }
     const filmL = altM.layers[c.roughness ? c.film + 1 : c.film] || altM.layers[1];
     const altThk = filmL && filmL.thk ? num(filmL.thk.v, c.thickness) : c.thickness;
-    c.refinedModel = altM; c.refinedMse = r.mse; c.refinedThk = altThk;
+    c.refinedModel = altM; c.refinedMse = r.mse; c.refinedThk = altThk; c.refinedRes = r;
+    stopCandFill(idx, true);
+    renderAutoCands();
     const better = curMse != null && (r.mse < curMse * 0.95 || r.mse < curMse - 0.5);
     const diffThk = altThk != null && curThk != null && Math.abs(altThk - curThk) > Math.max(2.0, 0.1 * Math.max(altThk, curThk));
     const distinct = !better && diffThk && curMse != null && r.mse <= curMse * 1.35 + 1.0;
-    if (better || distinct) findings.push({idx, c, mse: r.mse, thk: altThk, kind: better ? 'better' : 'distinct', rank: k + 2});
-   } catch(e) { /* 單一候選失敗不中斷其他候選 */ }
+    if (better || distinct) findings.push({idx, c, cid, mse: r.mse, thk: altThk, kind: better ? 'better' : 'distinct', rank: k + 2});
+   } catch(e) { stopCandFill(idx, false); renderAutoCands(); /* 單一候選失敗不中斷其他候選 */ }
   }
  } finally {
   if (myGen === autoGen) { progLabel = 'Auto fit'; progEl = null; busy = false; setButtons(); }
@@ -2547,15 +2980,15 @@ async function runQuickAltFits(myGen) {
  if (findings.length) {
   box.innerHTML = findings.map(f => {
    const head = f.kind === 'better'
-    ? `<b>💡 背景精修第 ${f.rank} 名候選找到更低 MSE：</b>`
-    : `<b>⚠ 背景精修第 ${f.rank} 名候選收斂到不同解：</b>`;
-   const btn = f.kind === 'better' ? '套用這個更佳解' : '切換比較這個解';
-   return `<div class="cand applied" style="margin:4px 0">${head}${esc(f.c.label)}（厚度 <b>${fmt(f.thk)} nm</b>、MSE <b>${fmt(f.mse)}</b>；目前厚度 ${fmt(curThk)} nm、MSE ${fmt(curMse)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${f.idx}" data-dismiss="1">${btn}</button></div></div>`;
+    ? `<b>💡 背景精修 ${f.cid} 找到更低 MSE：</b>`
+    : `<b>⚠ 背景精修 ${f.cid} 收斂到不同解：</b>`;
+   const btn = f.kind === 'better' ? `套用 ${f.cid}（更佳解）` : `切換比較 ${f.cid}`;
+   return `<div class="cand applied" style="margin:4px 0">${head}${esc(f.c.label)}（厚度 <b>${fmt(f.thk)} nm</b>、MSE <b>${fmt(f.mse)}</b>；目前 #1 厚度 ${fmt(curThk)} nm、MSE ${fmt(curMse)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${f.idx}" data-dismiss="1">${btn}</button></div></div>`;
   }).join('');
  } else {
   box.textContent = `背景精修前 ${picks.length + 1} 名候選完成，均收斂至相近解（無更優或明顯不同的替代解）。`;
  }
- renderQuickCands();
+ renderAutoCands();
 }
 async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  const box = $('bgExtraNote');
@@ -2584,13 +3017,13 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
   return;
  }
  const startIdx = autoCands.length;
- added.forEach(c => autoCands.push({...c, film: baseOpts.film, quick: true, subOpaque: bestCand.subOpaque}));
+ added.forEach((c, k) => autoCands.push({...c, modelId: startIdx + k + 1, film: baseOpts.film, quick: true, subOpaque: bestCand.subOpaque}));
  // 將背景進階測試結果併入上方 Quick fit 候選清單，並依 MSE 由小到大排行
- renderQuickCands();
+ renderAutoCands();
  const bestExtraK = added.findIndex(c => c.better);
  if (bestExtraK >= 0) {
-  const bc = added[bestExtraK], bi = startIdx + bestExtraK;
-  box.innerHTML = `<div class="cand applied" style="margin:0"><b>💡 背景測試找到更好的模型：</b>${esc(bc.label)}（厚度 <b>${fmt(bc.thickness)} nm</b>、MSE ${fmt(curMse)} → <b>${fmt(bc.mse)}</b>，ΔAIC ${fmt(bc.dAIC)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${bi}" data-dismiss="1">套用這個更好的模型</button></div></div>`;
+  const bc = added[bestExtraK], bi = startIdx + bestExtraK, cid = candIdTag(autoCands[bi], bi);
+  box.innerHTML = `<div class="cand applied" style="margin:0"><b>💡 背景測試 ${cid} 找到更好的模型：</b>${esc(bc.label)}（厚度 <b>${fmt(bc.thickness)} nm</b>、MSE ${fmt(curMse)} → <b>${fmt(bc.mse)}</b>，ΔAIC ${fmt(bc.dAIC)}）<div class="row" style="margin-top:6px"><button class="sm primary" data-cand="${bi}" data-dismiss="1">套用 ${cid}（更佳解）</button></div></div>`;
  } else {
   box.textContent = `背景進階測試完成（${ex.elapsed.toFixed(1)} 秒，已測：${(ex.tested || []).join('、')}），已併入下方候選清單並依 MSE 排序。`;
  }
@@ -2614,13 +3047,16 @@ async function autoB(extra) {
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
   if (extra) autoCands.unshift(extra);
+  autoCands.forEach((c, i) => { c.modelId = i + 1; });
   const L = model.layers[film];
   bestIdx = autoCands.findIndex(c => c.recommended);
   if (bestIdx < 0 && autoCands.length) bestIdx = 0;
+  appliedCandIdx = bestIdx;
   $('autoInfo').innerHTML = `<b>逐步建模完成</b>（${out.elapsed.toFixed(0)} 秒）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方可隨時切換其他候選：` +
    `<div id="applyNote"></div>` +
-   `<div class="scroll"><table><tr><th></th><th>候選</th><th class="num">厚度 nm</th><th class="num">MSE</th><th class="num">參數數</th><th class="num">最大相關</th></tr>` +
-   autoCands.map((c, i) => { const eg = candEg(c); return `<tr data-ci="${i}"><td><button class="sm" data-cand="${i}">套用</button></td><td>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}${c.recommended ? ' <span class="tag">建議</span>' : ''}${c.rejected && !c.note ? '（MSE 改善不夠或相關太高，未採用）' : ''}${c.note ? `<div class="note" style="margin:0">${esc(c.note)}</div>` : ''}</td><td class="num">${c.thickness == null ? '—' : fmt(c.thickness)}</td><td class="num">${fmt(c.mse)}</td><td class="num">${c.n_param ?? '—'}</td><td class="num" style="${(c.max_corr||0) > 0.95 ? 'color:var(--bad)' : ''}">${c.max_corr == null ? '—' : Math.min(c.max_corr, 1).toFixed(3)}</td></tr>`; }).join('') + `</table></div>`;
+   `<div id="fullCands"></div>` +
+   `<div class="note" style="margin-top:6px">燈號：🟢 收斂良好（MSE ≤ 5 且相關 ≤ 0.995）；🟡 可用但要留意（MSE 5–10、相關 > 0.995 或比最佳 MSE 高 1.5 倍以上）；🔴 不建議採用（MSE > 10 或未通過篩選）。</div>`;
+  renderFullCands();
   } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = '逐步建模失敗：' + (e.error || e); }
   finally { if (myGen === autoGen) { busy = false; setButtons(); } }
  if (bestIdx >= 0 && myGen === autoGen) await applyCandidate(bestIdx, {auto: true, gen: myGen});
@@ -2636,7 +3072,7 @@ $('autoInfo').addEventListener('click', async (e) => {
   if (host && !host.querySelector('.cand')) host.innerHTML = '';
  }
  await applyCandidate(+b.dataset.cand, {auto: false});
- renderQuickCands();
+ renderAutoCands();
 });
 const LIGHT = {green: '🟢', yellow: '🟡', red: '🔴'};
 const AUTO_ITER_DEF = {quickCoarse: 10, quick: 60, fullCoarse: 12, full: 60, apply: 32};
@@ -2686,7 +3122,7 @@ $('iterReset').onclick = () => {
 };
 function activeDataPts() {
  if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length) return {nWl: 0, nPts: 0};
- const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
+ const wl = dataInfo.wavelength, lo = arrMin(wl), hi = arrMax(wl);
  const a = num($('wmin').value, lo), b = num($('wmax').value, hi);
  const nWl = wl.filter((w) => w >= a && w <= b).length;
  const nAng = (dataInfo.angles && dataInfo.angles.length) || 1;
@@ -2801,7 +3237,7 @@ async function autoQ() {
   const out = await call('quick', {cfg: JSON.stringify(job), opts: JSON.stringify(opts)});
   if (myGen !== autoGen) return;
   autoCands.length = 0;
-  for (const c of out.candidates) autoCands.push({...c, film, quick: true, subOpaque: out.substrate_opaque});
+  out.candidates.forEach((c, i) => autoCands.push({...c, modelId: i + 1, film, quick: true, subOpaque: out.substrate_opaque}));
   const L = model.layers[film]; best = autoCands[0] || null;
   $('autoInfo').innerHTML = !best ? 'Quick auto fit 沒有找到可用的結果' :
    `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方依 MSE 排行可隨時切換：` +
@@ -2881,12 +3317,14 @@ function showMulti(k) {
  $('msSel').onchange = (e) => showMulti(+e.target.value);
 }
 $('btnMulti').onclick = async () => {
+ const myRun = ++runGen;
  const {job, refs} = buildConfig();
  job.main_name = (uploaded.R && uploaded.R.name.replace(/\.[^.]+$/, '')) || '樣品 1';
  job.samples = msList.map(s => ({name: s.name, thk: s.thk}));
  busy = true; setButtons(); $('runInfo').textContent = '多樣品擬合中…';
  try {
   const r = await call('multi_fit', {cfg: JSON.stringify(job)});
+  if (myRun !== runGen) return;
   r.kind = 'fit'; r.start = {};
   const before = clone(model);
   multiRes = r;
@@ -2901,8 +3339,8 @@ $('btnMulti').onclick = async () => {
   renderLayers(); save();
   showMulti(0);
   $('runInfo').textContent = `多樣品擬合完成：${r.samples.length} 個樣品，總 MSE ${fmt(r.mse)}，${r.n_iter} 次迭代，${r.elapsed.toFixed(1)} 秒。共用的參數已寫回左邊模型，各樣品厚度寫回多樣品清單。`;
- } catch(e) { $('runInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
- busy = false; setButtons();
+ } catch(e) { if (myRun === runGen) $('runInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
+ finally { if (myRun === runGen) { busy = false; setButtons(); } }
 };
 { const orig = renderLayers; renderLayers = function() { orig(); renderMs(); }; }
 
@@ -2927,6 +3365,7 @@ async function download(name, text) {
 }
 const genBytes = (t) => new TextEncoder().encode(t).buffer;
 $('btnGen').onclick = async () => {
+ const myRun = ++runGen;
  const {job} = buildConfig();
  const opts = {wmin: num($('gW0').value, 300), wmax: num($('gW1').value, 2000), step: num($('gDW').value, 10),
   angles: $('gAng').value.split(/[\s,，、]+/).filter(Boolean).map(Number).filter(isFinite),
@@ -2934,12 +3373,14 @@ $('btnGen').onclick = async () => {
   include_T: $('gT').checked, seed: null};
  busy = true; setButtons();
  try {
-  genOut = await call('generate', [JSON.stringify(job), JSON.stringify(opts)]);
+  const out = await call('generate', [JSON.stringify(job), JSON.stringify(opts)]);
+  if (myRun !== runGen) return;
+  genOut = out;
   genOut.count = (genOut.count || 0) + 1;
   $('genInfo').textContent = `產生了 ${genOut.n_wl} 個波長 × ${genOut.angles.length} 個角度（${genOut.angles.join('°, ')}°）` + (genOut.T_text ? '，含 T' : '') + '。';
   $('genActs').hidden = false;
- } catch(e) { $('genInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
- busy = false; setButtons();
+ } catch(e) { if (myRun === runGen) $('genInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
+ finally { if (myRun === runGen) { busy = false; setButtons(); } }
 };
 let genN = 0;
 $('genLoad').onclick = async () => {
@@ -2961,6 +3402,225 @@ $('genMs').onclick = async () => {
 $('genDlR').onclick = () => genOut && download('generated_R.txt', genOut.R_text);
 $('genDlT').onclick = () => genOut && (genOut.T_text ? download('generated_T.txt', genOut.T_text) : setStatus('這次沒有產生 T'));
 $('genCopy').onclick = () => genOut && copyText(genOut.R_text, 'R 資料');
+
+// ---------- 專案存檔／讀檔（.efproj.json）----------
+function abToB64(ab) {
+ const u8 = new Uint8Array(ab);
+ let bin = '';
+ for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+ return btoa(bin);
+}
+function b64ToAb(b64) {
+ const bin = atob(b64);
+ const u8 = new Uint8Array(bin.length);
+ for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+ return u8.buffer;
+}
+async function downloadBrowserFile(name, text, mime = 'application/json;charset=utf-8') {
+ if (downloads) { await download(name, text); return; }
+ try {
+  const blob = new Blob([text], {type: mime});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.style.display = 'none';
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1000);
+  setStatus(`已存檔：${name}`);
+ } catch(e) {
+  copyText(text, `專案檔 ${name}（無法下載，已改成複製）`);
+ }
+}
+function buildProjectPayload() {
+ const val = (id) => { const el = $(id); return el ? el.value : undefined; };
+ const chk = (id) => { const el = $(id); return el ? !!el.checked : undefined; };
+ const angles = [...document.querySelectorAll('.ang')].filter(c => c.checked).map(c => +c.dataset.a);
+ const data = {R: null, T: null, mats: []};
+ if (uploaded.R) {
+  if (uploaded.R.split) {
+   data.R = {
+    name: uploaded.R.name, x_unit: uploaded.R.x_unit || 'auto', opts: uploaded.R.opts || {},
+    split: uploaded.R.split.map(x => ({name: x.name, kind: x.kind, b64: abToB64(x.bytes)}))
+   };
+  } else {
+   data.R = {name: uploaded.R.name, x_unit: uploaded.R.x_unit || 'auto', b64: abToB64(uploaded.R.bytes)};
+  }
+ }
+ if (uploaded.T) {
+  data.T = {name: uploaded.T.name, unit: uploaded.T.unit || 'auto', x_unit: uploaded.T.x_unit || 'auto', b64: abToB64(uploaded.T.bytes)};
+ }
+ data.mats = (uploaded.mats || []).map(f => ({name: f.name, stem: f.stem, b64: abToB64(f.bytes)}));
+ return {
+  format: 'ellipsofit_project',
+  version: 1,
+  saved_at: new Date().toISOString(),
+  uiMode,
+  tab,
+  xUnit,
+  autoSpeed: typeof autoSpeed !== 'undefined' ? autoSpeed : 'Q',
+  model: JSON.parse(JSON.stringify(model)),
+  settings: {
+   engine: val('engine'), maxit: val('maxit'), glob: val('glob'), guess: val('guess'),
+   wmin: val('wmin'), wmax: val('wmax'), tWeight: val('tWeight'), useT: chk('useT'),
+   angles,
+   autoMat: val('autoMat'), autoThk: val('autoThk'), autoSub: val('autoSub'),
+   autoBack: chk('autoBack'), autoBackThk: val('autoBackThk'),
+   autoQIter: val('autoQIter'), autoFIter: val('autoFIter')
+  },
+  data,
+  lastRes: lastRes || null
+ };
+}
+function projectFileName() {
+ const src = (uploaded.R && uploaded.R.name) || (uploaded.T && uploaded.T.name) || 'ellipsofit';
+ const base = String(src).replace(/\.[^.]+$/, '').replace(/[^\w\-\u4e00-\u9fff]+/g, '_').replace(/^_+|_+$/g, '') || 'ellipsofit';
+ return `${base}.efproj.json`;
+}
+async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
+ if (!proj || typeof proj !== 'object') throw new Error('專案檔內容格式錯誤');
+ // 容錯：若使用者選到純模型 JSON（有 layers 但沒有 format），只還原模型
+ if (proj.format !== 'ellipsofit_project') {
+  if (Array.isArray(proj.layers)) {
+   model = migrateModel(proj);
+   renderLayers(); save(); syncAutoSub();
+   setStatus(`已載入模型 JSON：${fileName}（不含實驗資料）`);
+   if (jsData.R) livePreview();
+   return;
+  }
+  throw new Error('這不是 ellipsofit 專案檔（.efproj.json）');
+ }
+ autoGen++; runGen++;
+ busy = false;
+ setStatus(`載入專案：${fileName}…`);
+ const setVal = (id, v) => { const el = $(id); if (el && v !== undefined && v !== null) el.value = String(v); };
+ const setChk = (id, v) => { const el = $(id); if (el && typeof v === 'boolean') el.checked = v; };
+ // 1. 還原自訂材料檔（讓後續模型與資料解析能找到自訂材料）
+ uploaded = {R: null, T: null, mats: []};
+ jsData = {R: null, T: null};
+ dataInfo = null; lastRes = null; splitBuf = {psi: [], delta: []};
+ $('splitBox').hidden = true;
+ $('dataInfo').textContent = '';
+ if ($('autoInfo')) $('autoInfo').innerHTML = '';
+ const pData = proj.data || {};
+ for (const m of (pData.mats || [])) {
+  if (!m || !m.b64) continue;
+  const f = {name: m.name || `${m.stem || 'mat'}.csv`, stem: m.stem || String(m.name || 'mat').replace(/\.[^.]+$/, ''), bytes: b64ToAb(m.b64)};
+  try {
+   if (/\.csv$/i.test(f.name)) {
+    const t = EFCore.parseCsvTable(new TextDecoder().decode(f.bytes));
+    EFCore.registerTable(f.stem, t.wl, t.n, t.k);
+    if (pyReady) { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); }
+   } else if (pyReady) {
+    const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]);
+   }
+   uploaded.mats.push(f);
+   if (!materials.includes(f.stem)) materials = [...materials, f.stem].sort();
+  } catch(e) {}
+ }
+ // 2. 還原模型
+ if (proj.model) {
+  model = migrateModel(proj.model);
+  save(); renderLayers();
+ }
+ // 3. 還原設定（在載入資料前先套入非資料相依的選項）
+ const st = proj.settings || {};
+ setVal('engine', st.engine); setVal('maxit', st.maxit);
+ setVal('glob', st.glob); setVal('guess', st.guess);
+ setVal('tWeight', st.tWeight);
+ setVal('autoMat', st.autoMat); setVal('autoThk', st.autoThk);
+ setVal('autoQIter', st.autoQIter); setVal('autoFIter', st.autoFIter);
+ if (proj.autoSpeed && typeof autoSpeed !== 'undefined') autoSpeed = proj.autoSpeed;
+ if (proj.xUnit === 'nm' || proj.xUnit === 'eV') { xUnit = proj.xUnit; syncXUnit(); }
+ if (proj.uiMode === 'auto' || proj.uiMode === 'man') setMode(proj.uiMode);
+ // 4. 還原 T 與 R 資料
+ if (pData.T && pData.T.b64) {
+  const tf = {name: pData.T.name || 'T.dat', bytes: b64ToAb(pData.T.b64)};
+  try { await setTransmission(tf, pData.T.unit || 'auto', pData.T.x_unit || 'auto'); } catch(e) {}
+ }
+ if (pData.R) {
+  if (Array.isArray(pData.R.split) && pData.R.split.length) {
+   const parts = pData.R.split.map(x => ({name: x.name, kind: x.kind, bytes: b64ToAb(x.b64)}));
+   splitBuf = {psi: parts.filter(x => x.kind === 'psi'), delta: parts.filter(x => x.kind === 'delta')};
+   $('splitBox').hidden = false;
+   if (pData.R.opts && Array.isArray(pData.R.opts.angles)) $('splitAng').value = pData.R.opts.angles.join(', ');
+   if (pData.R.opts && typeof pData.R.opts.wvase_delta === 'boolean') $('splitWv').checked = pData.R.opts.wvase_delta;
+   await setReflection({name: pData.R.name || 'split_R.dat', split: parts, opts: pData.R.opts || {}}, pData.R.x_unit || 'auto');
+  } else if (pData.R.b64) {
+   await setReflection({name: pData.R.name || 'R.dat', bytes: b64ToAb(pData.R.b64)}, pData.R.x_unit || 'auto');
+  }
+ }
+ // 5. 重套資料載入後會被重設的項目（波長範圍、入射角勾選、useT、基板設定）
+ setVal('wmin', st.wmin); setVal('wmax', st.wmax);
+ setChk('useT', st.useT);
+ if (Array.isArray(st.angles) && st.angles.length) {
+  document.querySelectorAll('.ang').forEach(c => { c.checked = st.angles.includes(+c.dataset.a); });
+ }
+ if (proj.model) { model = migrateModel(proj.model); save(); renderLayers(); }
+ syncAutoSub();
+ if (st.autoSub && $('autoSub')) $('autoSub').value = st.autoSub;
+ setChk('autoBack', st.autoBack);
+ setVal('autoBackThk', st.autoBackThk);
+ syncAutoMode();
+ // 6. 還原擬合結果快照（不需重跑 fit 即可立刻檢視圖表與參數）
+ if (proj.tab) {
+  const tb = document.querySelector(`.tabs button[data-t="${proj.tab}"]`);
+  if (tb) { document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === tb ? 'true' : 'false')); tab = proj.tab; }
+ }
+ if (proj.lastRes) {
+  lastRes = proj.lastRes;
+  showResult();
+  const mseStr = lastRes.mse != null ? `（MSE ${fmt(lastRes.mse)}）` : '';
+  setStatus(`已載入專案：${fileName}${mseStr}`);
+  $('runInfo').textContent = `已從專案檔還原擬合結果${mseStr}${proj.saved_at ? ` · 存檔於 ${new Date(proj.saved_at).toLocaleString()}` : ''}。可直接檢視或修改後重新擬合。`;
+ } else {
+  if (jsData.R) livePreview();
+  setStatus(`已載入專案：${fileName}`);
+ }
+ setButtons();
+}
+if ($('btnSaveProj')) $('btnSaveProj').onclick = async () => {
+ try {
+  const proj = buildProjectPayload();
+  await downloadBrowserFile(projectFileName(), JSON.stringify(proj), 'application/json;charset=utf-8');
+ } catch(e) {
+  setStatus('儲存專案失敗：' + (e.message || e));
+ }
+};
+if ($('btnLoadProj')) $('btnLoadProj').onclick = () => { if ($('fProj')) $('fProj').click(); };
+if ($('fProj')) $('fProj').onchange = async (e) => {
+ const file = e.target.files[0]; if (!file) return;
+ try {
+  const txt = await file.text();
+  await loadProjectPayload(JSON.parse(txt), file.name);
+ } catch(err) {
+  setStatus('載入專案失敗：' + (err.message || err));
+  $('dataInfo').innerHTML = `<span class="err">載入專案失敗：${esc(err.message || err)}</span>`;
+ }
+ e.target.value = '';
+};
+
+// ---------- 主題切換（暗黑／明亮模式）----------
+function activeTheme() {
+ const d = document.documentElement.dataset.theme;
+ if (d === 'dark' || d === 'light') return d;
+ return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function syncThemeBtn() {
+ const b = $('btnTheme'); if (!b) return;
+ const dark = activeTheme() === 'dark';
+ b.textContent = dark ? '☀️ 明亮模式' : '🌙 暗黑模式';
+ b.title = dark ? '目前為暗黑模式，點此切換為明亮模式' : '目前為明亮模式，點此切換為暗黑模式';
+ b.setAttribute('aria-pressed', dark ? 'true' : 'false');
+}
+function setTheme(mode) {
+ if (mode !== 'dark' && mode !== 'light') return;
+ document.documentElement.dataset.theme = mode;
+ try { localStorage.setItem('ef_theme', mode); } catch(e) {}
+ syncThemeBtn();
+ if (typeof draw === 'function' && $('plot') && !$('plot').hidden) draw();
+ if (typeof refreshEps === 'function' && tab === 'eps') refreshEps();
+}
+if ($('btnTheme')) $('btnTheme').onclick = () => setTheme(activeTheme() === 'dark' ? 'light' : 'dark');
+syncThemeBtn();
 
 const DEMO = `__DEMO__`;
 const DEMO_T = `__DEMO_T__`;

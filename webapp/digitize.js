@@ -105,8 +105,10 @@
       var h7v_1 = h7 * v + 1.0;
       for (var u = 0; u < outW; u++) {
         var denom = h6 * u + h7v_1;
+        if (Math.abs(denom) < 1e-9) continue;
         var sx = (h0 * u + h1v_h2) / denom;
         var sy = (h3 * u + h4v_h5) / denom;
+        if (!isFinite(sx) || !isFinite(sy)) continue;
 
         if (sx < 0) sx = 0; else if (sx > w1) sx = w1;
         if (sy < 0) sy = 0; else if (sy > h1m) sy = h1m;
@@ -503,6 +505,7 @@
             var qh = ((bl[1] - tl[1]) + (br[1] - tr[1])) * 0.5;
             if (qw < W * 0.30 || qh < H * 0.30) continue;
             if (tl[0] < 0 || bl[0] < 0 || tr[0] >= W || br[0] >= W) continue;
+            if (tl[0] >= tr[0] || bl[0] >= br[0] || tl[1] >= bl[1] || tr[1] >= br[1]) continue;
             if (tl[1] < 0 || tr[1] < 0 || bl[1] >= H || br[1] >= H) continue;
 
             var cTop = segCoverage(tl, tr, Hmap, true);
@@ -528,6 +531,8 @@
                 var u = gx * 0.25, v = gy * 0.25;
                 var ix = Math.round((tl[0] * (1 - u) + tr[0] * u) * (1 - v) + (bl[0] * (1 - u) + br[0] * u) * v);
                 var iy = Math.round((tl[1] * (1 - u) + tr[1] * u) * (1 - v) + (bl[1] * (1 - u) + br[1] * u) * v);
+                if (ix < 0) ix = 0; else if (ix >= W) ix = W - 1;
+                if (iy < 0) iy = 0; else if (iy >= H) iy = H - 1;
                 lumSum += lumH[iy * W + ix];
               }
             }
@@ -565,6 +570,7 @@
         var x = p0[0] + (p1[0] - p0[0]) * t;
         var yEst = p0[1] + (p1[1] - p0[1]) * t;
         var xi = Math.round(x);
+        if (xi < 0 || xi >= W) continue;
         var yc = Math.round(yEst);
         var bestY = yc, bestV = 0;
         for (var dy = -5; dy <= 5; dy++) {
@@ -599,6 +605,7 @@
         var y = p0[1] + (p1[1] - p0[1]) * t;
         var xEst = p0[0] + (p1[0] - p0[0]) * t;
         var yi = Math.round(y);
+        if (yi < 0 || yi >= H) continue;
         var xc = Math.round(xEst);
         var bestX = xc, bestV = 0;
         for (var dx = -5; dx <= 5; dx++) {
