@@ -20,7 +20,7 @@ jobs:
     name: lint (ruff)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - name: Run ruff check
         run: uvx ruff check ellipsometry webapp gui materials scripts
@@ -34,7 +34,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
@@ -54,7 +54,7 @@ jobs:
     name: test (web Pyodide versions)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read web versions
         id: v
@@ -84,7 +84,7 @@ jobs:
     name: test (3.8, numpy 1.24, scipy 1.10)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # ubuntu-latest 的 setup-python 沒有 3.8，改用 uv 裝 3.8
       - uses: astral-sh/setup-uv@v7
