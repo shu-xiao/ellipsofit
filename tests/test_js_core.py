@@ -127,13 +127,13 @@ def _pointwise_lib():
 def both(tmp_path_factory):
     import webapi
     tmp = tmp_path_factory.mktemp('js')
-    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(), 'T': (WEB / 'demo_T.dat').read_text(),
+    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(encoding='utf-8'), 'T': (WEB / 'demo_T.dat').read_text(encoding='utf-8'),
            'jobs': JOBS, 'eps': _eps_cases()}
-    (tmp / 'in.json').write_text(json.dumps(inp))
-    (tmp / 'run.js').write_text(NODE_RUNNER)
+    (tmp / 'in.json').write_text(json.dumps(inp), encoding='utf-8')
+    (tmp / 'run.js').write_text(NODE_RUNNER, encoding='utf-8')
     subprocess.run(['node', str(tmp / 'run.js'), str(WEB / 'core.js'), str(tmp / 'in.json'), str(tmp / 'out.json')],
                    check=True)
-    js = json.loads((tmp / 'out.json').read_text())
+    js = json.loads((tmp / 'out.json').read_text(encoding='utf-8'))
 
     webapi.load_reflection(str(WEB / 'demo_R.dat'))
     webapi.load_transmission(str(WEB / 'demo_T.dat'))
@@ -189,16 +189,16 @@ def test_material_eps_matches_python(both, i):
 def test_per_point_sigma_T_mse_matches_python(tmp_path):
     """穿透檔帶逐點 σ（第 3 欄）時，JS 與 Python 都用它算 T 的 MSE"""
     import webapi
-    rows = [l.split() for l in (WEB / 'demo_T.dat').read_text().splitlines() if l.strip() and not l.startswith('%')]
+    rows = [l.split() for l in (WEB / 'demo_T.dat').read_text(encoding='utf-8').splitlines() if l.strip() and not l.startswith('%')]
     t_txt = '\n'.join(f'{w}\t{t}\t{0.002 + 0.01 * i / len(rows):.6f}' for i, (w, t) in enumerate(rows)) + '\n'
-    (tmp_path / 'T_sig.dat').write_text(t_txt)
+    (tmp_path / 'T_sig.dat').write_text(t_txt, encoding='utf-8')
     jobs = [JOBS[1], JOBS[3]]
-    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(), 'T': t_txt, 'jobs': jobs, 'eps': []}
-    (tmp_path / 'in.json').write_text(json.dumps(inp))
-    (tmp_path / 'run.js').write_text(NODE_RUNNER)
+    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(encoding='utf-8'), 'T': t_txt, 'jobs': jobs, 'eps': []}
+    (tmp_path / 'in.json').write_text(json.dumps(inp), encoding='utf-8')
+    (tmp_path / 'run.js').write_text(NODE_RUNNER, encoding='utf-8')
     subprocess.run(['node', str(tmp_path / 'run.js'), str(WEB / 'core.js'), str(tmp_path / 'in.json'),
                     str(tmp_path / 'out.json')], check=True)
-    js = json.loads((tmp_path / 'out.json').read_text())
+    js = json.loads((tmp_path / 'out.json').read_text(encoding='utf-8'))
     assert js['data']['T']['sigma_T'][0] == pytest.approx(0.002)
     webapi.load_reflection(str(WEB / 'demo_R.dat'))
     webapi.load_transmission(str(tmp_path / 'T_sig.dat'))
@@ -213,19 +213,19 @@ def test_per_point_sigma_T_mse_matches_python(tmp_path):
 def test_narrow_T_range_no_extrapolation_and_sigma_T_matches_python(tmp_path):
     """T 波長範圍窄於 R 且網格錯開並附逐點 σ_T：超出範圍不外插（為 null），JS 與 Python MSE 一致"""
     import webapi
-    raw = [(float(p[0]), float(p[1])) for l in (WEB / 'demo_T.dat').read_text().splitlines()
+    raw = [(float(p[0]), float(p[1])) for l in (WEB / 'demo_T.dat').read_text(encoding='utf-8').splitlines()
            if l.strip() and not l.startswith('%') for p in [l.split()]]
     # 只取 500–1200 nm 並偏移 +3 nm（製造不同網格 + 兩端超出實測範圍），附逐點 σ_T
     sub = [(w + 3.0, t, 0.003 + 0.005 * (w - 500.0) / 700.0) for w, t in raw if 500.0 <= w <= 1200.0]
     t_txt = '\n'.join(f'{w:.1f}\t{t:.6f}\t{s:.6f}' for w, t, s in sub) + '\n'
-    (tmp_path / 'T_narrow.dat').write_text(t_txt)
+    (tmp_path / 'T_narrow.dat').write_text(t_txt, encoding='utf-8')
     jobs = [JOBS[1], JOBS[3]]
-    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(), 'T': t_txt, 'jobs': jobs, 'eps': []}
-    (tmp_path / 'in.json').write_text(json.dumps(inp))
-    (tmp_path / 'run.js').write_text(NODE_RUNNER)
+    inp = {'lib': _pointwise_lib(), 'R': (WEB / 'demo_R.dat').read_text(encoding='utf-8'), 'T': t_txt, 'jobs': jobs, 'eps': []}
+    (tmp_path / 'in.json').write_text(json.dumps(inp), encoding='utf-8')
+    (tmp_path / 'run.js').write_text(NODE_RUNNER, encoding='utf-8')
     subprocess.run(['node', str(tmp_path / 'run.js'), str(WEB / 'core.js'), str(tmp_path / 'in.json'),
                     str(tmp_path / 'out.json')], check=True)
-    js = json.loads((tmp_path / 'out.json').read_text())
+    js = json.loads((tmp_path / 'out.json').read_text(encoding='utf-8'))
     webapi.load_reflection(str(WEB / 'demo_R.dat'))
     webapi.load_transmission(str(tmp_path / 'T_narrow.dat'))
     try:
@@ -263,11 +263,11 @@ def test_transmission_unit_detection_matches_python(tmp_path):
         "const out = cs.map(c => EFCore.parseTransmission(c.text, c.unit));\n"
         "fs.writeFileSync(process.argv[4], JSON.stringify(out));\n"
     )
-    (tmp_path / 'trun.js').write_text(runner)
-    (tmp_path / 'tin.json').write_text(json.dumps([{'text': t, 'unit': u} for _, t, u in cases]))
+    (tmp_path / 'trun.js').write_text(runner, encoding='utf-8')
+    (tmp_path / 'tin.json').write_text(json.dumps([{'text': t, 'unit': u} for _, t, u in cases]), encoding='utf-8')
     subprocess.run(['node', str(tmp_path / 'trun.js'), str(WEB / 'core.js'),
                     str(tmp_path / 'tin.json'), str(tmp_path / 'tout.json')], check=True)
-    js_out = json.loads((tmp_path / 'tout.json').read_text())
+    js_out = json.loads((tmp_path / 'tout.json').read_text(encoding='utf-8'))
     for (fname, text, unit), js_t in zip(cases, js_out):
         p = tmp_path / fname
         p.write_text(text, encoding='utf-8')
