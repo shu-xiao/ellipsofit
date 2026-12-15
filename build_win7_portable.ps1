@@ -151,3 +151,4 @@ if (-not $SkipZip) {
     Compress-Archive -Path $DistDir -DestinationPath $zipOut -CompressionLevel Optimal
     Write-Host "Done: $zipOut"
 }
+foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.txt")) { if (Test-Path (Join-Path $RepoRoot $f)) { Copy-Item (Join-Path $RepoRoot $f) $DistDir -Force } }

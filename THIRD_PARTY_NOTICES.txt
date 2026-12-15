@@ -1,0 +1,73 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+ellipsofit is licensed under the GNU General Public License v3.0 (GPL-3.0).
+The standalone offline distribution bundles or relies on the following
+third-party open-source software and public scientific data, each governed by
+its respective license:
+
+1. Python 3.8.10 (Windows Embeddable Package)
+   - License: Python Software Foundation License Version 2 (PSF-2.0)
+   - Copyright (c) 2001-2021 Python Software Foundation. All Rights Reserved.
+   - https://www.python.org/
+
+2. NumPy
+   - License: BSD 3-Clause License
+   - Copyright (c) 2005-2023, NumPy Developers.
+   - https://numpy.org/
+
+3. SciPy
+   - License: BSD 3-Clause License
+   - Copyright (c) 2001-2002 Enthought, Inc. 2003-2023, SciPy Developers.
+   - https://scipy.org/
+
+4. lmfit
+   - License: BSD 3-Clause License
+   - Copyright (c) 2014-2024, LMFIT Development Team.
+   - https://lmfit.github.io/lmfit-py/
+
+5. asteval
+   - License: MIT License
+   - Copyright (c) 2014-2024, Matthew Newville.
+   - https://newville.github.io/asteval/
+
+6. uncertainties
+   - License: BSD 3-Clause License
+   - Copyright (c) 2010-2024, Eric O. LEBIGOT and contributors.
+   - https://pythonhosted.org/uncertainties/
+
+7. tmm (Transfer-Matrix Method)
+   - License: MIT License
+   - Copyright (c) 2012-2023, Steven Byrnes.
+   - https://github.com/sbyrnes321/tmm
+
+8. PyYAML
+   - License: MIT License
+   - Copyright (c) 2017-2024 Ingy dot Net, Copyright (c) 2006-2016 Kirill Simonov.
+   - https://pyyaml.org/
+
+9. Plotly.js (plotly-basic.min.js)
+   - License: MIT License
+   - Copyright (c) 2024 Plotly, Inc.
+   - https://plotly.com/javascript/
+
+10. Chromium (optional bundled browser/ runtime for Windows 7 offline use)
+    - License: BSD 3-Clause License (and component licenses listed at chrome://credits)
+    - Copyright (c) The Chromium Authors.
+    - https://www.chromium.org/
+
+11. Built-in Optical Constants (materials/*.csv)
+    - Derived from publicly published scientific literature retrieved via
+      refractiveindex.info (database licensed under CC0 1.0 Public Domain).
+    - Full academic citations for each material are listed in materials/SOURCES.md.
+
+12. Microsoft Visual C++ Redistributable (optional system prerequisite in installer)
+    - If included with the Windows installer, vc_redist.x64.exe is proprietary
+      system runtime software redistributed unmodified under Microsoft's
+      Visual C++ Redistributable license terms, and is separate from the
+      GPL-3.0 licensed ellipsofit source code.
+
+TRADEMARK NOTICE
+
+WVASE(R) and CompleteEASE(R) are registered trademarks of J.A. Woollam Co., Inc.
+ellipsofit is an independent open-source project and is not affiliated with,
+endorsed by, or sponsored by J.A. Woollam Co., Inc.

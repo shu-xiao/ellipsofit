@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+title: "ellipsofit"
+message: "If you use this software in your research, please cite it as below."
+type: software
+authors:
+  - name: "shu-xiao"
+repository-code: "https://github.com/shu-xiao/ellipsofit"
+url: "https://shu-xiao.github.io/ellipsofit/"
+license: GPL-3.0
+keywords:
+  - ellipsometry
+  - spectroscopic-ellipsometry
+  - optical-modeling
+  - thin-films
+  - wvase

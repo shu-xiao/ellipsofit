@@ -82,3 +82,9 @@ NODE_PATH=<playwright_node_modules> SITE_DIR=tests/ux/.site node tests/ux/ui_aud
 ```
 
 > 舊版 Streamlit 介面（`gui/app.py` / `run_gui.*`）僅保留相容，不再新增功能。
+
+## License & Disclaimer
+
+Licensed under [GNU GPL v3.0](LICENSE). Third-party notices are listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
+*WVASE® and CompleteEASE® are registered trademarks of J.A. Woollam Co., Inc. This project is an independent open-source tool and is not affiliated with, endorsed by, or sponsored by J.A. Woollam Co., Inc.*
