@@ -639,8 +639,10 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
         psi_m = data.psi[i]
         del_m = data.delta[i]
         del_m_rad = np.deg2rad(del_m)
-        sp = data.sigma_psi[i] if data.sigma_psi is not None else sigma_psi_def
-        sd = data.sigma_delta[i] if data.sigma_delta is not None else sigma_del_def
+        sp_raw = data.sigma_psi[i] if data.sigma_psi is not None else sigma_psi_def
+        sd_raw = data.sigma_delta[i] if data.sigma_delta is not None else sigma_del_def
+        sp = np.where(np.isfinite(sp_raw) & (sp_raw > 0), sp_raw, sigma_psi_def)
+        sd = np.where(np.isfinite(sd_raw) & (sd_raw > 0), sd_raw, sigma_del_def)
         psi_scale = ang_factor / sp
         del_scale = ang_factor / sd
         del_rad_scale = ang_factor / np.deg2rad(sd)
@@ -1674,16 +1676,19 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
                 say(f'{name}：變體「{label}」失敗 {ex}')
 
     # 排序：不物理的負 ε2 排最後；MSE 明顯較差（> 1.5× 最佳）不可因燈號排到前面；
-    # MSE 相近時非紅燈優先於紅燈，最後依 AIC 排序。
-    a0 = min(c['aic'] for c in cands)
-    best_mse = min(c['mse'] for c in cands)
+    # MSE 相近時非紅燈優先於紅燈，最後依 AIC 排序（非有限值一律排最後）。
+    finite_aic = [c['aic'] for c in cands if np.isfinite(c['aic'])]
+    finite_mse = [c['mse'] for c in cands if np.isfinite(c['mse'])]
+    a0 = min(finite_aic) if finite_aic else 0.0
+    best_mse = min(finite_mse) if finite_mse else np.inf
     for c in cands:
-        c['dAIC'] = c['aic'] - a0
+        c['dAIC'] = (c['aic'] - a0) if np.isfinite(c['aic']) else np.inf
     cands.sort(key=lambda c: (
+        not np.isfinite(c['mse']),
         c['min_e2'] < -1e-3,
-        c['mse'] > 1.5 * max(best_mse, 1e-12),
+        (c['mse'] > 1.5 * max(best_mse, 1e-12)) if np.isfinite(best_mse) else False,
         c['light'] == 'red',
-        c['aic'],
+        c['aic'] if np.isfinite(c['aic']) else np.inf,
     ))
     best = cands[0]
     if best['light'] != 'green':
@@ -1706,8 +1711,10 @@ def _wavelength_residual_profile(cfg: dict, data: EllipsometryData, T: Optional[
     """計算目前模型在各波長的加權 Ψ/Δ 均方殘差，回傳 (wl, rms_per_wl)"""
     f = Fitter(cfg, data, T)
     _, res = f._forward(f.params, compute_T=False)
-    sp = data.sigma_psi if data.sigma_psi is not None else float((cfg.get('fit', {}).get('weighting') or {}).get('sigma_psi', 0.05))
-    sd = data.sigma_delta if data.sigma_delta is not None else float((cfg.get('fit', {}).get('weighting') or {}).get('sigma_delta', 0.1))
+    sp_def = float((cfg.get('fit', {}).get('weighting') or {}).get('sigma_psi', 0.05))
+    sd_def = float((cfg.get('fit', {}).get('weighting') or {}).get('sigma_delta', 0.1))
+    sp = np.where(np.isfinite(data.sigma_psi) & (data.sigma_psi > 0), data.sigma_psi, sp_def) if data.sigma_psi is not None else sp_def
+    sd = np.where(np.isfinite(data.sigma_delta) & (data.sigma_delta > 0), data.sigma_delta, sd_def) if data.sigma_delta is not None else sd_def
     dpsi = (res.psi - data.psi) / sp
     ddel = _delta_residual(res.delta, data.delta) / sd
     rms = np.sqrt(0.5 * np.mean(dpsi ** 2 + ddel ** 2, axis=1))

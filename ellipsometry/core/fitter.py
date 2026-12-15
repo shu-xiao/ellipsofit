@@ -808,8 +808,15 @@ class Fitter:
             wl_w[mask] = wrng['weight']
         self._ew_factor = np.sqrt(ang_w)[np.newaxis, :] * np.sqrt(wl_w)[:, np.newaxis]
 
-        sigma_psi = self.data.sigma_psi if self.data.sigma_psi is not None else self.sigma_psi
-        sigma_del = self.data.sigma_delta if self.data.sigma_delta is not None else self.sigma_delta
+        def _safe_sigma(arr, fallback):
+            fb = float(fallback) if (np.isfinite(fallback) and fallback > 0) else 1.0
+            if arr is None:
+                return fb
+            a = np.asarray(arr, dtype=float)
+            return np.where(np.isfinite(a) & (a > 0), a, fb)
+
+        sigma_psi = _safe_sigma(self.data.sigma_psi, self.sigma_psi)
+        sigma_del = _safe_sigma(self.data.sigma_delta, self.sigma_delta)
         self._sigma_psi_eff = sigma_psi
         self._sigma_del_eff = sigma_del
         self._psi_scale = self._ew_factor / sigma_psi
@@ -1251,9 +1258,9 @@ class Fitter:
             r = residual_fn(p_fit)
             mse = float(np.sqrt(np.sum(r**2) / max(r.size - len(names), 1)))
             results.append((mse, {n: p_fit[n].value for n in names}))
-            if best is None or mse < best[0]:
+            if np.isfinite(mse) and (best is None or mse < best[0]):
                 best = (mse, p_fit)
-        results.sort(key=lambda t: t[0])
+        results.sort(key=lambda t: t[0] if np.isfinite(t[0]) else np.inf)
         if verbose and results:
             print(f'    最佳起點 MSE(optimizer) = {results[0][0]:.4g}')
         return (best[1] if best else params_init), results

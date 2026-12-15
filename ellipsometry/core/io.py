@@ -468,8 +468,12 @@ def _fast_load(path: Path, comment: str = '%', skip_blank: bool = True) -> pd.Da
     has_header = False
     if cleaned:
         tokens = cleaned[0].split()
-        if any(any(c.isalpha() for c in t) for t in tokens):
-            has_header = True
+        for t in tokens:
+            try:
+                float(t)
+            except ValueError:
+                has_header = True
+                break
 
     if pd is None:
         return _NumpyTable.from_lines(cleaned, [], has_header)

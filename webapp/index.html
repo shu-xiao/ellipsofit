@@ -710,6 +710,7 @@ async function setReflection(f, xUnit = 'auto') {
    uploaded.R = fWithUnit;
   }
   showRXUnit(resolvedX, isWvase, xu);
+  delete jsData._rawR; hpLast = null; if ($('btnHpUndo')) $('btnHpUndo').disabled = true;
   ensurePy();   // 有資料就可能要擬合：背景開始載 Python（不擋畫面）
   const wl = dataInfo.wavelength;
   $('angleBox').innerHTML = dataInfo.angles.map((a,i)=>`<label class="row"><input type="checkbox" class="ang" data-a="${a}" checked> ${esc(a)}°</label>`).join('');
@@ -814,6 +815,7 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
   resolved = (res && res.unit) || 'fraction'; resolvedX = (res && res.x_unit) || 'nm';
  }
  uploaded.T = {...f, unit: 'auto', x_unit: xUnit}; $('useT').checked = true;
+ delete jsData._rawT; hpLast = null; if ($('btnHpUndo')) $('btnHpUndo').disabled = true;
  // 載入穿透 T 時若基板厚度還空白（半無限），自動填入預設基板厚度（1 mm）避免 T 計算被當不透明
  const subL = model.layers[model.layers.length - 1];
  if (subL && !(num(subL.subThk, 0) > 0)) {
@@ -1994,8 +1996,9 @@ $('digTabQuad').onclick = () => digSetTab('quad');
 $('digAutoQuad').onclick = () => { if (!dig.srcRgba) return; dig.quad = EFDigitize.detectPlotQuad(dig.srcRgba, dig.srcW, dig.srcH); digRectifyAndMap(); digRetraceAll(); digDrawQuad(); };
 $('digAutoOne').onclick = () => {
  if (!dig.dark) return;
- const k = digActiveKey(), excl = [];
- const res = EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: dig.guides[k] || [], excludeBands: excl, nSamples: 80});
+ const k = digActiveKey();
+ const excl = Object.entries(dig.traces).filter(([ek, pts]) => ek !== k && pts && pts.length).map(([, pts]) => pts);
+ const res = EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: dig.guides[k] || [], excludeBand: excl, nSamples: 80});
  if (res && res.points && res.points.length >= 3) { dig.traces[k] = res.points; digRenderChips(); digUpdateBufNote(); digDrawRect(); }
 };
 $('digClrGuide').onclick = () => { const k = digActiveKey(); delete dig.guides[k]; delete dig.traces[k]; digRetraceAll(); };
@@ -2528,7 +2531,7 @@ async function runQuickAltFits(myGen) {
     const r = await call('fit', {cfg: JSON.stringify(altJob)});
     if (myGen !== autoGen) break;
     for (const [pk, pv] of Object.entries(r.params || {})) if (altRefs[pk] && (r.vary || []).includes(pk)) altRefs[pk].v = +(+pv).toPrecision(7);
-    const filmL = altM.layers[c.film] || altM.layers[1];
+    const filmL = altM.layers[c.roughness ? c.film + 1 : c.film] || altM.layers[1];
     const altThk = filmL && filmL.thk ? num(filmL.thk.v, c.thickness) : c.thickness;
     c.refinedModel = altM; c.refinedMse = r.mse; c.refinedThk = altThk;
     const better = curMse != null && (r.mse < curMse * 0.95 || r.mse < curMse - 0.5);
@@ -2538,8 +2541,7 @@ async function runQuickAltFits(myGen) {
    } catch(e) { /* 單一候選失敗不中斷其他候選 */ }
   }
  } finally {
-  progEl = null;
-  if (myGen === autoGen) { busy = false; setButtons(); }
+  if (myGen === autoGen) { progLabel = 'Auto fit'; progEl = null; busy = false; setButtons(); }
  }
  if (myGen !== autoGen) return;
  if (findings.length) {
@@ -2573,8 +2575,7 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  } catch(e) {
   if (myGen === autoGen && box) box.textContent = '背景進階測試中止或失敗：' + (e.error || e);
  } finally {
-  progLabel = 'Auto fit'; progEl = null;
-  busy = false; setButtons();
+  if (myGen === autoGen) { progLabel = 'Auto fit'; progEl = null; busy = false; setButtons(); }
  }
  if (myGen !== autoGen || !ex) return;
  const added = ex.candidates || [];

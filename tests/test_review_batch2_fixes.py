@@ -80,6 +80,10 @@ def test_index_html_async_guards():
     # computeEnz 必須有世代防護
     assert "let enzGen = 0;" in html
     assert "if (myEnz !== enzGen) return;" in html
-    # autoQ / autoB / run 必須在 finally 清理 busy
+    # autoQ / autoB / run / runQuickAltFits / runQuickExtra 必須在 finally 檢查世代後再清理 busy 與進度狀態
     assert "finally { if (myGen === autoGen) { busy = false; setButtons(); } }" in html
     assert "if (myRun === runGen) { busy = false; setButtons(); }" in html
+    for fn in ("async function runQuickAltFits(", "async function runQuickExtra("):
+        start = html.index(fn)
+        block = html[start:start + 3500]
+        assert "if (myGen === autoGen) { progLabel = 'Auto fit'; progEl = null; busy = false; setButtons(); }" in block

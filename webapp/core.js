@@ -841,7 +841,7 @@ function parsePsiDelta(files, opts = {}) {
     sigma_psi: sig ? M(2) : null, sigma_delta: sig ? M(3) : null, depol: null, x_unit: units.has('ev') ? 'ev' : 'nm', is_wvase: false};
 }
 // 自動辨識檔案是反射 R（'R' / 'psi' / 'delta'）還是穿透 T（'T'）
-const T_NAME_RE = /(?:^|[_\-\s.])(pT|sT|uT|trans|transmission|T)(?:[_\-\s.\d]|$)/i;
+const T_NAME_RE = /(?:^|[_\-\s.])(?:pT|sT|uT|trans(?:mission)?|T(?!\d+\s*(?:k|c|nm|um|mm|a|mk|s|min|hr)\b))(?:[_\-\s.\d]|$)/i;
 const T_HEAD_RE = /(?:^|[\s,;(\[])(%T|pT|sT|uT|trans(?:mission)?|T\s*\(\s*%\s*\)|T)(?:$|[\s,;)\]])/i;
 function classifyDataFile(name, text) {
   const txt = String(text || '');
