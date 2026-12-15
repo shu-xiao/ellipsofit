@@ -97,7 +97,7 @@
 
 ## 別名
 
-- **sapphire** → 等同 `Al2O3`（sapphire 是 Al2O3 的別名）
+- **sapphire** → 等同 `Sapphire_o_Sellmeier`（單晶藍寶石尋常光 $n_o$，Malitson 1962；各向同性近似，未含 $n_e$ 單軸雙折射；若需非晶薄膜氧化鋁請直接指定 `Al2O3`）
 
 ## 複合基板（不是單一材料，需用膜層堆疊定義）
 

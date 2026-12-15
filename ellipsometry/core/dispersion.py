@@ -1191,7 +1191,7 @@ class MaterialLibrary:
         if name == 'air':
             model: DispersionModel = Constant(n=1.0, k=0.0)
         else:
-            real_name = 'Al2O3' if name == 'sapphire' else name
+            real_name = 'Sapphire_o_Sellmeier' if name == 'sapphire' else name
             if (not isinstance(real_name, str) or not real_name
                     or '/' in real_name or '\\' in real_name or '..' in real_name):
                 raise ValueError(f'不合法的材料名稱: {name!r}')

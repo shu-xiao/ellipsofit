@@ -78,6 +78,7 @@ class FitResult:
     params_stat90: Optional[dict] = None     # 統計誤差（90%）= 1.65·σ，σ 由只除以 σ 的殘差與擬合權重推算
     correlation: Optional[np.ndarray] = None # 兩參數相關係數矩陣 S_jk
     corr_names: Optional[list] = None        # correlation 的參數順序
+    stat_correlation: Optional[np.ndarray] = None  # sandwich 共變異數對應之相關矩陣
     # ---- Global fit / 引擎資訊 ----
     global_results: Optional[list] = None    # [(MSE, {name: value}), ...] 由小到大
     engine: str = 'lmfit'
@@ -701,7 +702,10 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
         Hi = np.linalg.pinv(H)
     cov = Hi @ B @ Hi
     sd = np.sqrt(np.clip(np.diag(cov), 0, None))
-    return {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov}
+    denom = np.outer(sd, sd)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        stat_corr = np.where(denom > 0, cov / denom, np.eye(len(sd)))
+    return {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov, 'correlation': stat_corr}
 
 
 # =============================================================================
@@ -1411,13 +1415,14 @@ class Fitter:
                                        final_calc.depol)
 
         # WVASE Fit|Stats：90% FOM、相關係數矩陣（單次 Jacobian 同時算 FOM 與 sandwich 統計誤差）
-        fom90 = stderr = corr = stat90 = None
+        fom90 = stderr = corr = stat90 = stat_corr = None
         if compute_stats and nvarys > 0 and self.target == 'both':
             stats, stat_err = self._combined_fit_stats(params_fit, names, mse_wvase)
             fom90 = dict(zip(names, stats['fom90']))
             stderr = dict(zip(names, stats['stderr']))
             corr = stats['correlation']
             stat90 = dict(zip(names, stat_err['stat90']))
+            stat_corr = stat_err.get('correlation')
 
         params_stderr = {k: v.stderr for k, v in params_fit.items()}
         # 兩個引擎統一以 wvase_statistics 作為標準誤差來源，與 params_fom90 (= 1.65·stderr) 一致
@@ -1461,6 +1466,7 @@ class Fitter:
             params_stat90=stat90,
             correlation=corr,
             corr_names=names if corr is not None else None,
+            stat_correlation=stat_corr,
             global_results=global_results,
             engine=self.engine,
             stop_reason=info['reason'],

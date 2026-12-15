@@ -303,7 +303,7 @@ def fit(cfg_json: str, progress=None) -> str:
         'stat90': r.params_stat90 or {},
         'stderr': r.params_stderr, 'vary': f._vary_names(f.params),
         'bounds': {n: [f.params[n].min, f.params[n].max] for n in f._vary_names(f.params)},
-        'correlation': corr, 'corr_names': r.corr_names,
+        'correlation': corr, 'stat_correlation': r.stat_correlation, 'corr_names': r.corr_names,
         'global_results': [[m, p] for m, p in (r.global_results or [])][:10],
         'wavelength': r.wavelength, 'angles': r.angles,
         'psi_meas': r.psi_meas, 'delta_meas': r.delta_meas,

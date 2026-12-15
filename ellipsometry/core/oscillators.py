@@ -159,7 +159,12 @@ def cody_lorentz_eps2(E, A, E0, br, Eg, Ep, Et, Eu):
     lo = (E > 0) & ~hi
     if Et > 0 and Eu > 0 and np.any(lo):
         E1 = Et_abs * GL(Et_abs)
-        e2[lo] = E1 / E[lo] * np.exp((E[lo] - Et_abs) / Eu)
+        # E < E_cut 時 1/E 因子會反彈發散並破壞時間反演對稱 ε2(0)=0；
+        # 取 E_cut = min(Eu, 0.5*Et_abs) 確保 Et_abs 處永遠連續，低能端以 E/E_cut² 單調歸零
+        E_cut = min(float(Eu), 0.5 * float(Et_abs)) if Et_abs > 0 else float(Eu)
+        Elo = E[lo]
+        pref = np.where(Elo >= E_cut, 1.0 / Elo, Elo / (E_cut * E_cut)) if E_cut > 0 else 0.0
+        e2[lo] = E1 * pref * np.exp((Elo - Et_abs) / Eu)
     return e2
 
 
@@ -174,14 +179,15 @@ def cody_lorentz_eps(E, A, E0, br, Eg, Ep, Et, Eu, E_max: float = 60.0, h: float
     避免厚度或其他振盪器擾動時重複執行 65,536 點 FFT。
     """
     E = np.asarray(E, dtype=float)
+    E_max_eff = min(max(float(E_max), 15.0 * abs(float(E0))), 200.0)
     key = (float(A), float(E0), float(br), float(Eg),
-           float(Ep), float(Et), float(Eu), float(E_max), float(h))
+           float(Ep), float(Et), float(Eu), E_max_eff, float(h))
     hit = _CODY_KK_CACHE.get(key)
     if hit is not None:
         _CODY_KK_CACHE.move_to_end(key)
         E_grid, e1_grid = hit
     else:
-        N = int(round(E_max / h))
+        N = int(round(E_max_eff / h))
         E_grid = np.arange(N + 1) * h
         e2_grid = cody_lorentz_eps2(E_grid, A, E0, br, Eg, Ep, Et, Eu)
         e1_grid = kk_eps1_uniform(e2_grid, h)

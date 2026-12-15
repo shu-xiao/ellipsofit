@@ -140,13 +140,14 @@ function kkOnGrid(eps2fn, E, Emax = 60, h = 0.004) {
 const _codyCache = new Map();
 const _CODY_CACHE_MAX = 32;
 function codyLorentzCached(E, A, E0, br, Eg, Ep, Et, Eu, Emax = 60, h = 0.004) {
-  const key = `${A}|${E0}|${br}|${Eg}|${Ep}|${Et}|${Eu}|${Emax}|${h}`;
+  const EmaxEff = Math.min(Math.max(Emax, 15 * Math.abs(E0)), 200);
+  const key = `${A}|${E0}|${br}|${Eg}|${Ep}|${Et}|${Eu}|${EmaxEff}|${h}`;
   let hit = _codyCache.get(key);
   if (hit) {
     _codyCache.delete(key);
     _codyCache.set(key, hit);
   } else {
-    const N = Math.ceil(Emax / h);
+    const N = Math.ceil(EmaxEff / h);
     const Egrid = new Float64Array(N + 1); for (let i = 0; i <= N; i++) Egrid[i] = i * h;
     const e2g = codyLorentzEps2(Egrid, A, E0, br, Eg, Ep, Et, Eu);
     const e1g = kkEps1Uniform(e2g, h);
@@ -240,7 +241,8 @@ function codyLorentzEps2(Ex, A, E0, br, Eg, Ep, Et, Eu) {
     return G * L;
   };
   const Eta = Eg + Et, E1 = (Et > 0 && Eu > 0) ? Eta * GL(Eta) : 0;
-  return Ex.map((x) => x > Eta ? GL(x) : (x > 0 && Et > 0 && Eu > 0) ? E1 / x * Math.exp((x - Eta) / Eu) : 0);
+  const Ecut = (Eta > 0) ? Math.min(Eu, 0.5 * Eta) : Eu;
+  return Ex.map((x) => x > Eta ? GL(x) : (x > 0 && Et > 0 && Eu > 0 && Ecut > 0) ? E1 * (x >= Ecut ? 1 / x : x / (Ecut * Ecut)) * Math.exp((x - Eta) / Eu) : 0);
 }
 
 function gTilde(xi, g) {
@@ -476,7 +478,7 @@ function resolveMaterialSpec(layers, index, seen) {
 function epsilonOf(spec, wl) {
   if (typeof spec === 'string') {
     if (spec === 'air') return wl.map(() => C(1, 0));
-    const T = library[spec === 'sapphire' ? 'Al2O3' : spec];
+    const T = library[spec === 'sapphire' ? 'Sapphire_o_Sellmeier' : spec];
     if (!T) throw new Unsupported('JS 材料庫沒有 ' + spec);
     return wl.map((w) => { const nc = C(T.fn[0](w), T.fn[1](w)); return mul(nc, nc); });
   }
@@ -1332,7 +1334,7 @@ const PD = (() => {
         for (const [k, e] of Object.entries(errors)) err[k] = (e || {})[row.param] ?? null;
       } else {
         const J = jac(row, layers, params, row.deps.filter((n) => n in params));
-        for (const [k, e] of Object.entries(errors)) err[k] = propagate(J, e, res.correlation, res.corr_names);
+        for (const [k, e] of Object.entries(errors)) { const cm = ((k === 'stat' || k === 'stat90') && res.stat_correlation) ? res.stat_correlation : res.correlation; err[k] = propagate(J, e, cm, res.corr_names); }
       }
       return {key: row.key, layer: row.layer, label: row.label, unit: row.unit, direct: row.param != null, fixed: !!isFixed, value, start: st, err};
     };

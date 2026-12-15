@@ -409,7 +409,8 @@ def propagate(J: dict, err: dict, corr: Optional[list], corr_names: Optional[lis
 
 def param_rows(layers: list, params: dict, vary: list, errors: Optional[dict] = None,
                correlation: Optional[list] = None, corr_names: Optional[list] = None,
-               mode: str = 'wvase', start: Optional[dict] = None) -> list:
+               mode: str = 'wvase', start: Optional[dict] = None,
+               corr_by_error: Optional[dict] = None) -> list:
     """參數表。
 
     layers: config['layers']（webapp buildConfig 的 job.model.layers）
@@ -429,7 +430,10 @@ def param_rows(layers: list, params: dict, vary: list, errors: Optional[dict] = 
             err = {k: (e or {}).get(row.param) for k, e in errors.items()}
         else:
             J = _jac(row, layers, params, [n for n in row.deps if n in params])
-            err = {k: propagate(J, e, correlation, corr_names) for k, e in errors.items()}
+            err = {
+                k: propagate(J, e, (corr_by_error or {}).get(k, correlation), corr_names)
+                for k, e in errors.items()
+            }
         out.append({'key': row.key, 'layer': row.layer, 'label': row.label, 'unit': row.unit,
                     'direct': row.param is not None, 'value': val, 'start': st, 'err': err})
     return out
