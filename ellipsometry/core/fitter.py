@@ -685,9 +685,13 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     a = np.asarray(a, dtype=float)
     group = np.asarray(group)
     v = np.empty_like(u0)
+    n_tot = max(int(u0.size), 1)
     for g in np.unique(group):
         m = group == g
-        v[m] = np.sum(u0[m] ** 2) / max(int(m.sum()) - nvarys, 1)
+        n_g = int(m.sum())
+        # 多組資料依點數比例分攤自由度，避免重複扣除完整 nvarys（單組時退回 n_g - nvarys）
+        dof_g = max(n_g - nvarys * (n_g / n_tot), 1.0)
+        v[m] = np.sum(u0[m] ** 2) / dof_g
     w = a ** 2
     H = J.T @ (w[:, None] * J)
     B = J.T @ ((w * w * v)[:, None] * J)
@@ -986,7 +990,7 @@ class Fitter:
         residuals = []
         for ai, aoi in enumerate(self.data.angles):
             e2_ext = eps_extracted_per_angle[ai].imag
-            r = (e2_model - e2_ext) / max(self.sigma_psi, 1e-6)
+            r = (e2_model - e2_ext) / 0.05  # 無因次 ε 尺度，避免除以度數單位的 sigma_psi
             residuals.append(r)
         return np.concatenate(residuals)
 
@@ -1002,7 +1006,7 @@ class Fitter:
         residuals = []
         for ai, aoi in enumerate(self.data.angles):
             e1_ext = eps_extracted_per_angle[ai].real
-            r = (e1_model - e1_ext) / max(self.sigma_psi, 1e-6)
+            r = (e1_model - e1_ext) / 0.05  # 無因次 ε 尺度，避免除以度數單位的 sigma_psi
             residuals.append(r)
         return np.concatenate(residuals)
 
@@ -1023,6 +1027,7 @@ class Fitter:
                                               self._static_materials)
 
         fixed_above = layers_init[:target_li]
+        fixed_below = layers_init[target_li + 1:-1]
         substrate = layers_init[-1]
         target_d = layers_init[target_li].thickness_nm
 
@@ -1035,6 +1040,7 @@ class Fitter:
                 psi_aoi, del_aoi, self.data.wavelength, aoi,
                 fixed_above, target_d, substrate,
                 verbose=False,
+                fixed_layers_below=fixed_below,
             )
             n = nk[:, 0]; k = nk[:, 1]
             eps = (n + 1j * k)**2

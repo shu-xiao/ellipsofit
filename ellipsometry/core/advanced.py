@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 
 import numpy as np
+from scipy.optimize import lsq_linear
 
 from .fitter import Fitter
 from .io import EllipsometryData, TransmissionData
@@ -170,7 +171,11 @@ def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
         if np.any(np.abs(den) < 1e-12):
             continue
         A = np.column_stack([np.ones_like(E), 1.0 / den, -1.0 / E ** 2, step_hi, step_lo])
-        coef, *_ = np.linalg.lstsq(A, e1 - kk, rcond=None)
+        # 被動介質要求 UV pole (coef[1] >= 0) 與 IR pole (coef[2] >= 0)；
+        # ε∞ 與端點階梯修正仍可為負值，不能全部鎖非負
+        lb = np.array([-np.inf, 0.0, 0.0, -np.inf, -np.inf])
+        ub = np.full(5, np.inf)
+        coef = lsq_linear(A, e1 - kk, bounds=(lb, ub)).x
         fit = kk + A @ coef
         rms = float(np.sqrt(np.mean((fit - e1) ** 2)))
         if best is None or rms < best[0]:

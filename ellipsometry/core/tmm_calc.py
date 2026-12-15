@@ -534,7 +534,8 @@ def invert_nk_pointbypoint(measured_psi: np.ndarray,
                            target_thickness_nm: float,
                            substrate: Layer,
                            initial_nk: Optional[np.ndarray] = None,
-                           verbose: bool = False) -> np.ndarray:
+                           verbose: bool = False,
+                           fixed_layers_below: Optional[list[Layer]] = None) -> np.ndarray:
     """對每個波長 λᵢ 解 2×2 方程組找 (n, k)，使 TMM 算出 Ψ, Δ 吻合實驗
 
     Parameters
@@ -580,7 +581,7 @@ def invert_nk_pointbypoint(measured_psi: np.ndarray,
                 name='_target', material=Constant(n=n_try, k=k_try),
                 thickness_nm=target_thickness_nm, coherent=True,
             )
-            stack = list(fixed_layers_above) + [target_layer, substrate]
+            stack = list(fixed_layers_above) + [target_layer] + list(fixed_layers_below or []) + [substrate]
             res = calculate(
                 stack, np.array([wl]), [aoi_deg],
                 compute_transmission=False, compute_R=False,

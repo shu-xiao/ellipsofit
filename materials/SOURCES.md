@@ -44,7 +44,7 @@
 ## TiO2
 
 ### 主要：Sarkar
-- Sarkar et al. 2019, ACS Appl. Opt. Mater.
+- Sarkar et al. 2019, ACS Appl. Mater. Interfaces 11, 13752–13760
 - 文件覆蓋：300-2000 nm
 - 實際下載：977 點，300–1690 nm
 
