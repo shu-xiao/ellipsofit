@@ -41,6 +41,7 @@ class LMResult:
     reason: str
     history: list = field(default_factory=list)   # 每次接受步後的 MSE
     jac: Optional[np.ndarray] = None
+    r: Optional[np.ndarray] = None
 
 
 def _mse(r: np.ndarray, m: int) -> float:
@@ -107,9 +108,9 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
     it = 0
     small = 0
     if m == 0:
-        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='no_params', history=history)
+        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='no_params', history=history, r=r)
     if not np.isfinite(mse):
-        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='non_finite', history=history)
+        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='non_finite', history=history, r=r)
     while it < max_iter:
         if abort_check is not None and abort_check():
             reason = 'aborted'
@@ -152,7 +153,7 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
             reason = 'delta_mse'
             break
     return LMResult(x=x, mse=mse, n_iter=it, nfev=nfev, reason=reason,
-                    history=history, jac=J)
+                    history=history, jac=J, r=r)
 
 
 def wvase_lm(fun: Callable, x0, lo, hi,
@@ -200,9 +201,9 @@ def wvase_lm(fun: Callable, x0, lo, hi,
     mse = _mse(r, m)
     history = [mse]
     if m == 0:
-        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='no_params', history=history)
+        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='no_params', history=history, r=r)
     if not np.isfinite(mse):
-        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='non_finite', history=history)
+        return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='non_finite', history=history, r=r)
     span = np.where(np.isfinite(hi - lo), hi - lo, 1.0)
     tau = float(boundary_fraction)
     lam = lam0
@@ -266,7 +267,7 @@ def wvase_lm(fun: Callable, x0, lo, hi,
             reason = 'delta_mse'
             break
     return LMResult(x=x, mse=mse, n_iter=it, nfev=nfev, reason=reason,
-                    history=history, jac=J)
+                    history=history, jac=J, r=r)
 
 
 # -----------------------------------------------------------------------------
@@ -320,19 +321,21 @@ def global_starts(x0, lo, hi, method: str = 'grid', guesses=None,
 # Fit|Stats
 # -----------------------------------------------------------------------------
 
-def wvase_statistics(fun: Callable, x, lo, hi, mse: float,
-                     deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment']) -> dict:
+def wvase_statistics(fun: Optional[Callable], x, lo, hi, mse: float,
+                     deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment'],
+                     J: Optional[np.ndarray] = None) -> dict:
     """WVASE Fit|Stats（Vol2 11-14/11-15）
 
-    fun : x → WVASE MSE 用的殘差向量（(c−m)/σ，未加使用者權重）
+    fun : x → WVASE MSE 用的殘差向量（(c−m)/σ，未加使用者權重）；若已提供 J 則可為 None
     α_kl = Σ (∂r/∂a_k)(∂r/∂a_l)，C = α⁻¹
     FOM_i = 1.65·MSE·√C_ii（WVASE 顯示的 90% confidence limit）
     S_jk  = C_jk / √(C_jj·C_kk)
     """
     x = np.asarray(x, dtype=float)
-    r0 = fun(x)
-    J, _ = numerical_jacobian(fun, x, r0, np.asarray(lo, float), np.asarray(hi, float),
-                              deriv_inc)
+    if J is None:
+        r0 = fun(x)
+        J, _ = numerical_jacobian(fun, x, r0, np.asarray(lo, float), np.asarray(hi, float),
+                                  deriv_inc)
     alpha = J.T @ J
     n = x.size
     if n == 0 or not np.all(np.isfinite(alpha)):

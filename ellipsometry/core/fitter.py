@@ -663,10 +663,12 @@ def _combine_stat_parts(u_E, a_E, u_T, a_T, nvarys: int):
 
 
 def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
-                       deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment']) -> dict:
+                       deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment'],
+                       u0: Optional[np.ndarray] = None,
+                       J: Optional[np.ndarray] = None) -> dict:
     """參數的統計誤差（sandwich 共變異數），回傳 {'stat90', 'stderr', 'covariance'}
 
-    fun_u : x → 只除以 σ 的殘差 u（不乘任何權重）
+    fun_u : x → 只除以 σ 的殘差 u（不乘任何權重）；若已提供 u0 與 J 則可為 None
     a     : 最佳化器在每一點用的振幅權重（目標函數 = Σ a_i² u_i²）
     group : 每一點屬於哪一組（橢偏 / T）；各組雜訊變異數 v_g = Σ_g u² / (N_g − M)
 
@@ -678,9 +680,11 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     stat90 = 1.65·√Cov_ii（與 FOM90 同一個信賴水準，可並排比較）。
     """
     x = np.asarray(x, dtype=float)
-    u0 = np.asarray(fun_u(x), dtype=float)
-    J, _ = numerical_jacobian(fun_u, x, u0, np.asarray(lo, float), np.asarray(hi, float),
-                              deriv_inc)
+    if u0 is None:
+        u0 = np.asarray(fun_u(x), dtype=float)
+    if J is None:
+        J, _ = numerical_jacobian(fun_u, x, u0, np.asarray(lo, float), np.asarray(hi, float),
+                                  deriv_inc)
     a = np.asarray(a, dtype=float)
     group = np.asarray(group)
     v = np.empty_like(u0)
@@ -1111,6 +1115,39 @@ class Fitter:
             a_T = self._T_scale * sT
         return np.concatenate(u), np.concatenate(a), u_T, a_T
 
+    def _combined_fit_stats(self, params_fit, names, mse_wvase: float) -> tuple:
+        """單次計算無權重殘差 Jacobian J_u，同時產出 WVASE Fit|Stats 與 sandwich 統計誤差（省 50% TMM 呼叫）"""
+        nv = len(names)
+        u_E0, a_E, u_T0, a_T = self._stat_parts_raw(params_fit)
+        u0, a, group = _combine_stat_parts(u_E0, a_E, u_T0, a_T, nv)
+
+        def u_of(p):
+            return _combine_stat_parts(*self._stat_parts_raw(p), nv)[0]
+
+        x = np.array([params_fit[n].value for n in names], dtype=float)
+        lo = np.array([params_fit[n].min for n in names], dtype=float)
+        hi = np.array([params_fit[n].max for n in names], dtype=float)
+        deriv_inc = self.convergence['derivative_increment']
+        fun_u = self._params_fun(params_fit, names, u_of)
+        J_u, _ = numerical_jacobian(fun_u, x, u0, lo, hi, deriv_inc)
+
+        if u_T0 is None or u_T0.size == 0:
+            J_wvase = J_u
+        else:
+            dof_E = max(u_E0.size - nv, 1)
+            dof_T = max(u_T0.size - nv, 1)
+            dof_tot = max(u_E0.size + u_T0.size - nv, 1)
+            t_w = np.broadcast_to(self._T_stat_scale * self._sigma_T_eff(self._T_ok), u_T0.shape)
+            w_scale = np.concatenate([
+                np.full(u_E0.size, np.sqrt(dof_tot / dof_E)),
+                t_w * np.sqrt(dof_tot / dof_T),
+            ])
+            J_wvase = w_scale[:, None] * J_u
+
+        stats = wvase_statistics(None, x, lo, hi, mse_wvase, deriv_inc, J=J_wvase)
+        stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u)
+        return stats, stat_err
+
     def _statistical_errors(self, params_fit, names) -> dict:
         """統計誤差（見 statistical_errors）；u 用 _stat_parts_raw，權重與最佳化器一致"""
         nv = len(names)
@@ -1215,9 +1252,10 @@ class Fitter:
                           patience=int(c.get('delta_mse_count', WVASE_FIT_DEFAULTS['delta_mse_count'])),
                           bound_mode=str(c.get('bound_mode', WVASE_FIT_DEFAULTS['bound_mode'])))
             out = self._to_params(params_init, names, lm.x)
+            chisqr = float(np.sum(lm.r ** 2)) if lm.r is not None else float(np.sum(fun(lm.x) ** 2))
             return out, {'nfev': lm.nfev, 'n_iter': lm.n_iter, 'reason': lm.reason,
                          'success': lm.reason not in ('aborted', 'no_improvement'),
-                         'message': f'WVASE LM 停止：{lm.reason}', 'chisqr': float(np.sum(fun(lm.x)**2)),
+                         'message': f'WVASE LM 停止：{lm.reason}', 'chisqr': chisqr,
                          'lmfit': None}
 
         def _iter_cb(params, iternum, resid, *args, **kws):
@@ -1296,7 +1334,7 @@ class Fitter:
             print(f'    最佳起點 MSE(optimizer) = {results[0][0]:.4g}')
         return (best[1] if best else params_init), results
 
-    def fit(self, verbose: bool = True, abort_check=None) -> FitResult:
+    def fit(self, verbose: bool = True, abort_check=None, compute_stats: bool = True) -> FitResult:
         """跑擬合並回傳結果
 
         流程：(Global fit) → 局部擬合（lmfit 或 WVASE LM）→ WVASE MSE / MSE0 / Fit|Stats
@@ -1360,19 +1398,14 @@ class Fitter:
         mse0 = self._compute_wvase_mse(final_calc.psi, final_calc.delta, final_calc.T, 0,
                                        final_calc.depol)
 
-        # WVASE Fit|Stats：90% FOM、相關係數矩陣
+        # WVASE Fit|Stats：90% FOM、相關係數矩陣（單次 Jacobian 同時算 FOM 與 sandwich 統計誤差）
         fom90 = stderr = corr = stat90 = None
-        if nvarys > 0 and self.target == 'both':
-            lo = [params_fit[n].min for n in names]
-            hi = [params_fit[n].max for n in names]
-            x = np.array([params_fit[n].value for n in names])
-            stats = wvase_statistics(
-                self._params_fun(params_fit, names, self._wvase_stat_residual),
-                x, lo, hi, mse_wvase, self.convergence['derivative_increment'])
+        if compute_stats and nvarys > 0 and self.target == 'both':
+            stats, stat_err = self._combined_fit_stats(params_fit, names, mse_wvase)
             fom90 = dict(zip(names, stats['fom90']))
             stderr = dict(zip(names, stats['stderr']))
             corr = stats['correlation']
-            stat90 = dict(zip(names, self._statistical_errors(params_fit, names)['stat90']))
+            stat90 = dict(zip(names, stat_err['stat90']))
 
         params_stderr = {k: v.stderr for k, v in params_fit.items()}
         # 兩個引擎統一以 wvase_statistics 作為標準誤差來源，與 params_fom90 (= 1.65·stderr) 一致

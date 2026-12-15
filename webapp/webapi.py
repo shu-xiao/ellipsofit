@@ -26,8 +26,16 @@ _DATA = {}          # 'R' / 'T' → 已讀入的資料物件
 
 
 def _clean(x):
-    """numpy → list，NaN/inf → None（JSON 安全）"""
+    """numpy → list，NaN/inf → None（JSON 安全；數值陣列走向量化快速路徑避免逐點 Python 遞迴）"""
     if isinstance(x, np.ndarray):
+        if np.issubdtype(x.dtype, np.floating):
+            if x.size == 0 or np.isfinite(x).all():
+                return x.tolist()
+            arr = x.astype(object)
+            arr[~np.isfinite(x)] = None
+            return arr.tolist()
+        if np.issubdtype(x.dtype, np.integer) or x.dtype == np.bool_:
+            return x.tolist()
         return _clean(x.tolist())
     if isinstance(x, (list, tuple)):
         return [_clean(v) for v in x]
