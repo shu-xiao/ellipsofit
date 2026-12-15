@@ -17,7 +17,7 @@ MSE 公式（與 WVASE 對齊）：
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -31,9 +31,8 @@ from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
                         numerical_jacobian, wvase_statistics)
 from .dispersion import (
-    DispersionModel, MaterialLibrary, create_dispersion, ema_ref_target,
-    GenOsc, DrudeLorentz, Lorentz, Cauchy, Sellmeier, Drude,
-    TaucLorentz, Gaussian, PolynomialNK, Pointwise, Constant, EMA,
+    DispersionModel, create_dispersion, ema_ref_target,
+    GenOsc, Cauchy, Drude, Constant, EMA,
 )
 
 
@@ -100,8 +99,6 @@ def _expand_param_paths(paths: list, params_dict: dict) -> list:
     expanded = []
     for p in paths:
         if '[*]' in p:
-            # 找到 [*] 前的 key (例如 'lorentz')
-            list_key = p.split('[*]')[0].split('.')[-1]
             list_obj = _resolve_path(params_dict, p.split('[*]')[0])
             if not isinstance(list_obj, list):
                 raise ValueError(f'[*] 用在非 list 欄位: {p}')

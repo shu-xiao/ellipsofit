@@ -16,12 +16,9 @@ Ellipsometry Fit Tool — Streamlit GUI（舊版，桌面版請改用 webapp/des
 """
 import os
 import sys
-import io
-import json
 import time
 import threading
 import tempfile
-import base64
 from pathlib import Path
 
 # 把專案根目錄加到 path（讓 ellipsometry 模組可被 import）
@@ -1206,8 +1203,8 @@ else:
 
     # ---- 擬合公式（依層顯示模型公式）----
     from ellipsometry.core.dispersion import (
-        Pointwise, Constant, Cauchy, Sellmeier, Lorentz, Drude,
-        DrudeLorentz, TaucLorentz, Gaussian, GenOsc, PolynomialNK,
+        Pointwise, Constant, Cauchy, Sellmeier, Drude,
+        DrudeLorentz, GenOsc, PolynomialNK,
     )
 
     def describe_layer(idx: int, layer):

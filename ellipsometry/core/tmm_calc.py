@@ -30,8 +30,7 @@ import numpy as np
 import tmm
 
 from .dispersion import DispersionModel
-from .units import nm_to_eV
-from .tmm_vec import (ellips_vec, coh_tmm_vec, forward_cos,
+from .tmm_vec import (ellips_vec, forward_cos,
                       incoherent_substrate_vec, coherent_full_vec, stokes_to_ellips)
 
 
@@ -488,19 +487,6 @@ def _coh_flag(layer: Layer) -> str:
     return 'c' if layer.coherent else 'i'
 
 
-def _delta_from_coherent(n_list, d_list, theta, wlam) -> float:
-    """對相干堆疊（忽略背面非相干部分）算 Δ 相位
-
-    背面非相干時，Δ 主要由前表面決定；用相干 ellips 抽 Δ 是常用近似。
-    """
-    # 把所有 incoherent 層也當 coherent 處理只為了取相位資訊
-    try:
-        r = tmm.ellips(n_list, d_list, theta, wlam)
-        return r['Delta']
-    except Exception:
-        return 0.0
-
-
 # =============================================================================
 # 偽介電函數 (pseudo-eps) — 直接從 Ψ, Δ 反推（單一介面近似）
 # =============================================================================
@@ -628,7 +614,7 @@ if __name__ == '__main__':
     import os
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-    from ellipsometry.core.dispersion import MaterialLibrary, DrudeLorentz
+    from ellipsometry.core.dispersion import MaterialLibrary
     import numpy as np
 
     wl = np.arange(300, 2001, 50, dtype=float)

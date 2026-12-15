@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'webapp'))
 
-from ellipsometry.core.advanced import thickness_scan  # noqa: E402
 from ellipsometry.core.autofit import (  # noqa: E402
     point_by_point,
     quick_autofit,

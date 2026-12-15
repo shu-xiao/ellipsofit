@@ -467,43 +467,13 @@ class TaucLorentz(DispersionModel):
 
 
 # =============================================================================
-# 9. Gaussian 振盪器（KK consistent，用 Hilbert transform 數值算 ε1）
+# 9. Gaussian 振盪器（KK consistent，解析 Dawson 函數算 ε1）
 # =============================================================================
-
-def _gaussian_eps2(E_eV: np.ndarray, A: float, E0: float, Br: float) -> np.ndarray:
-    """Gaussian ε2 (兩個 peak: ±E0)，broadening Br = FWHM
-
-    ε2(E) = A·[exp(-((E-E0)/σ)²) - exp(-((E+E0)/σ)²)]
-    σ = Br / (2·√ln2)
-    """
-    sigma = Br / (2 * np.sqrt(np.log(2)))
-    return A * (np.exp(-((E_eV - E0) / sigma)**2) -
-                np.exp(-((E_eV + E0) / sigma)**2))
-
-
-def _kk_eps1_from_eps2(E_grid: np.ndarray, eps2: np.ndarray) -> np.ndarray:
-    """Kramers-Kronig 從 ε2 算 ε1（含主值積分）
-
-    ε1(E) = 1 + (2/π) · P∫₀^∞ E'·ε2(E')/(E'²-E²) dE'
-
-    用離散版本（梯形法 + 跳過奇異點）
-    """
-    e1 = np.zeros_like(E_grid)
-    n = len(E_grid)
-    for i, E in enumerate(E_grid):
-        # 跳過奇異點 i 本身
-        mask = np.arange(n) != i
-        Ep = E_grid[mask]
-        e2 = eps2[mask]
-        integrand = Ep * e2 / (Ep**2 - E**2)
-        # 梯形積分
-        e1[i] = np.trapezoid(integrand, Ep) * (2 / np.pi)
-    return e1
 
 
 @dataclass
 class Gaussian(DispersionModel):
-    """Gaussian 振盪器（用數值 KK 算 ε1，效能較差但結構通用）
+    """Gaussian 振盪器（以解析 Dawson 函數算 ε1，嚴格滿足 KK 一致性）
 
     oscillators: [{'A':..., 'E0':..., 'Br':...}, ...]
     """
