@@ -7,6 +7,7 @@
 """
 from html.parser import HTMLParser
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import numpy as np
@@ -146,5 +147,7 @@ console.log('LIGHT_OK');
 """,
         encoding="utf-8",
     )
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
     proc = subprocess.run(["node", str(runner)], capture_output=True, text=True, check=True)
     assert "LIGHT_OK" in proc.stdout
