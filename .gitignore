@@ -22,9 +22,6 @@ results/
 *.log
 /tmp/
 
-# Streamlit
-.streamlit/
-
 # 個人 config（保留 example）
 config.yaml
 

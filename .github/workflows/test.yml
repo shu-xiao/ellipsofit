@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - name: Run ruff check
-        run: uvx ruff check ellipsometry webapp gui materials scripts
+        run: uvx ruff check ellipsometry webapp materials scripts
 
   test:
     runs-on: ubuntu-latest
