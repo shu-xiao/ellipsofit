@@ -527,6 +527,8 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
 {
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const arrMin = (a) => { let m = Infinity; for (let i = 0; i < a.length; i++) if (a[i] < m) m = a[i]; return m; };
+const arrMax = (a) => { let m = -Infinity; for (let i = 0; i < a.length; i++) if (a[i] > m) m = a[i]; return m; };
 const OSC = {
  lorentz:['amp','en','br'], gaussian:['amp','en','br'], harmonic:['amp','en','br'], drude:['amp','br'], drude_rt:['rho','tau'],
  tauc_lorentz:['amp','en','br','Eg'], cody_lorentz:['amp','en','br','Eg','Ep','Et','Eu'],
@@ -625,8 +627,10 @@ function startWorker() {
  const pyFail = (msg) => {
   if (worker !== w) return;
   clearInterval(loadTimer); setStatus(msg);
+  for (const k in pending) { pending[k].rej({error: msg}); delete pending[k]; }
   if (pyWaitRej) { pyWaitRej({error: msg}); pyWaitRes = pyWaitRej = null; }
-  worker = null;
+  pyReady = false; worker = null;
+  if (busy) { busy = false; setButtons(); }
  };
  w.onerror = (e) => pyFail('Python 載入失敗：' + (e.message || '背景執行緒錯誤'));
  w.onmessage = (ev) => {
@@ -647,11 +651,28 @@ async function call(cmd, args) {
  return rawCall(cmd, args);
 }
 async function afterReady(w) {
- // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去；若期間 worker 已被停掉重啟則立刻退出
+ // 把 Python 啟動前（或重新啟動前）上傳過的檔案送過去；若期間使用者又換檔則補同步，若 worker 重啟則立刻退出
  if (worker !== w) return;
- for (const f of uploaded.mats) { try { const p = await rawCall('upload', f); if (worker !== w) return; await rawCall('register_material', [f.stem, p]); } catch(e) {} if (worker !== w) return; }
- if (uploaded.R) { try { const d = await pyLoadReflection(uploaded.R); if (worker !== w) return; if (!dataInfo) dataInfo = d; } catch(e) {} if (worker !== w) return; }
- if (uploaded.T) { try { const p = await rawCall('upload', uploaded.T); if (worker !== w) return; await rawCall('load_transmission', [p, uploaded.T.unit || 'auto', uploaded.T.x_unit || 'auto']); } catch(e) {} if (worker !== w) return; }
+ const sentMats = new Set();
+ let sentR = null, sentT = null;
+ for (let pass = 0; pass < 3; pass++) {
+  for (const f of [...uploaded.mats]) {
+   if (sentMats.has(f)) continue;
+   try { const p = await rawCall('upload', f); if (worker !== w) return; await rawCall('register_material', [f.stem, p]); sentMats.add(f); } catch(e) {}
+   if (worker !== w) return;
+  }
+  if (uploaded.R && uploaded.R !== sentR) {
+   const curR = uploaded.R;
+   try { const d = await pyLoadReflection(curR); if (worker !== w) return; sentR = curR; if (!dataInfo) dataInfo = d; } catch(e) {}
+   if (worker !== w) return;
+  }
+  if (uploaded.T && uploaded.T !== sentT) {
+   const curT = uploaded.T;
+   try { const p = await rawCall('upload', curT); if (worker !== w) return; await rawCall('load_transmission', [p, curT.unit || 'auto', curT.x_unit || 'auto']); sentT = curT; } catch(e) {}
+   if (worker !== w) return;
+  }
+  if (uploaded.R === sentR && uploaded.T === sentT && uploaded.mats.every(f => sentMats.has(f))) break;
+ }
  for (const s of msList) {
   try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (worker !== w) return; if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
   if (worker !== w) return;
@@ -1216,7 +1237,7 @@ const enzIn = () => enz.filter(z => z.inRange);
 // 擬合範圍外的資料畫灰底（WVASE Range Select）
 function rangeShapes() {
  if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length || (tab !== 'psi' && tab !== 'del' && tab !== 'res' && tab !== 'T' && tab !== 'pe')) return [];
- const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
+ const wl = dataInfo.wavelength, lo = arrMin(wl), hi = arrMax(wl);
  const a = num($('wmin').value, lo), b = num($('wmax').value, hi), out = [];
  const X = (w) => xUnit === 'eV' ? HC / w : w;
  const box = (w0, w1) => ({type:'rect', xref:'x', yref:'paper', x0:X(w0), x1:X(w1), y0:0, y1:1, fillcolor:'rgba(128,128,128,0.18)', line:{width:0}, layer:'below'});
@@ -1229,7 +1250,7 @@ const RANGE_DEFAULT = [300, 2000];
 function rangeFromData() {
  if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length) return;
  const wl = dataInfo.wavelength;
- let lo = Math.floor(Math.min(...wl) * 100) / 100, hi = Math.ceil(Math.max(...wl) * 100) / 100;
+ let lo = Math.floor(arrMin(wl) * 100) / 100, hi = Math.ceil(arrMax(wl) * 100) / 100;
  if (hi > RANGE_DEFAULT[0] && lo < RANGE_DEFAULT[1]) { lo = Math.max(lo, RANGE_DEFAULT[0]); hi = Math.min(hi, RANGE_DEFAULT[1]); }   // 資料完全在 300–2000 外才用資料範圍
  $('wmin').value = lo; $('wmax').value = hi;
  showRange();
@@ -1237,7 +1258,7 @@ function rangeFromData() {
 function showRange() {
  const el = $('autoRange'); if (!el) return;
  if (!dataInfo || !dataInfo.wavelength) { el.textContent = ''; return; }
- const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
+ const wl = dataInfo.wavelength, lo = arrMin(wl), hi = arrMax(wl), a = num($('wmin').value, lo), b = num($('wmax').value, hi);
  const n = wl.filter((w) => w >= a && w <= b).length;
  el.textContent = `擬合範圍（Range Select）：${+a.toFixed(1)}–${+b.toFixed(1)} nm，用 ${n}/${wl.length} 個波長` + (n < wl.length ? '（範圍外的點在圖上是灰底）' : '（全部資料）') + '。要改範圍或穿透權重：進階功能 →「擬合範圍與穿透權重」。';
  if (typeof syncSlowWarn === 'function') syncSlowWarn();
@@ -1557,7 +1578,7 @@ async function e1e2Export() {
  const nk = await jsOrPy(() => { const z = EFCore.nComplex(spec, wl); return {n: z.map(c => c.re), k: z.map(c => c.im)}; }, 'material_nk', [JSON.stringify(spec), JSON.stringify(wl)]);
  const e1 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : n * n - nk.k[j] * nk.k[j]), e2 = nk.n.map((n, j) => n == null || nk.k[j] == null ? NaN : 2 * n * nk.k[j]);
  const name = (L.name || 'L' + i).replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || 'film';
- const dw = (lastRes || dataInfo || {}).wavelength, lo = dw ? Math.min(...dw) : null, hi = dw ? Math.max(...dw) : null;
+ const dw = (lastRes || dataInfo || {}).wavelength, lo = dw ? arrMin(dw) : null, hi = dw ? arrMax(dw) : null;
  const outside = dw && (wl[0] < lo - 1e-9 || wl[wl.length - 1] > hi + 1e-9);
  return {text: e1e2Text(wl, e1, e2), file: `e1e2_${name}.txt`, n: wl.length, layer: L.name || 'L' + i,
   note: `${L.name || 'L' + i}：${fmtG(wl[0], 6)}–${fmtG(wl[wl.length - 1], 6)} nm，${wl.length} 點` + (outside ? `（量測只到 ${+lo.toFixed(1)}–${+hi.toFixed(1)} nm，範圍外是模型外插）` : '') + (lastRes ? '' : '（還沒擬合，是目前起始值的模型）')};
@@ -1678,7 +1699,12 @@ $('btnHpUndo').onclick = async () => {
  applyFilteredData(r.data); $('hpInfo').textContent = '已復原原始資料'; $('btnHpUndo').disabled = true; setButtons();
 };
 // ---------- 報告匯出 ----------
-function csvCell(v) { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
+function csvCell(v) {
+ if (v == null) return '';
+ let s = String(v);
+ if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s) && !/^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(s.trim())) s = "'" + s;
+ return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
 function reportCsv() {
  const r = lastRes, L = [];
  const opt = ($('csvOpt') && $('csvOpt').value) || 'e12';
@@ -1915,10 +1941,14 @@ async function callByokJson(prompt, images, fast) {
 }
 async function shrink(file, maxDim = 1400) {
  const img = await createImageBitmap(file);
- const k = Math.min(1, maxDim / Math.max(img.width, img.height));
- const c = new OffscreenCanvas(Math.round(img.width*k), Math.round(img.height*k));
- c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
- return c.convertToBlob({type:'image/jpeg', quality:0.88});
+ try {
+  const k = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const c = new OffscreenCanvas(Math.round(img.width*k), Math.round(img.height*k));
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return await c.convertToBlob({type:'image/jpeg', quality:0.88});
+ } finally {
+  if (img && typeof img.close === 'function') img.close();
+ }
 }
 function interp(x, xs, ys) {
  if (x <= xs[0]) return ys[0]; if (x >= xs[xs.length-1]) return ys[ys.length-1];
@@ -2047,7 +2077,7 @@ async function photoTRows(raw, unit, src) {
  let rows = (raw || []).filter(r => Array.isArray(r) && r.length >= 2 && r.slice(0,2).every(v => typeof v === 'number' && isFinite(v)));
  if (rows.length < 3) return '';
  rows.sort((a,b)=>a[0]-b[0]);
- const pct = unit === 'percent' || Math.max(...rows.map(r=>r[1])) > 1.5;
+ const pct = unit === 'percent' || arrMax(rows.map(r=>r[1])) > 1.5;
  const txt = ['% photo transmission', '% wavelength_nm T'].concat(rows.map(r => `${r[0]}\t${pct ? r[1]/100 : r[1]}`)).join('\n') + '\n';
  const f = {name:'photo_T.dat', bytes:new TextEncoder().encode(txt).buffer};
  await setTransmission(f);
@@ -2187,6 +2217,7 @@ async function digLoadImage(file) {
  dig.file = file; dig.guides = {}; dig.traces = {};
  const t0 = performance.now();
  const bmp = await createImageBitmap(file);
+ if (dig.img && typeof dig.img.close === 'function') dig.img.close();
  const sc = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
  dig.srcW = Math.round(bmp.width * sc); dig.srcH = Math.round(bmp.height * sc); dig.img = bmp;
  const tmp = document.createElement('canvas'); tmp.width = dig.srcW; tmp.height = dig.srcH;
@@ -2367,7 +2398,7 @@ $('epsLayer').onchange = () => refreshEps();
 function epsScale() {
  const svg = $('epsSvg'), W = svg.clientWidth || 600, H = svg.clientHeight || 400, d = eps.data;
  const ys = d.e1.concat(d.e2).filter(v => v !== null && isFinite(v));
- let lo = Math.min(0, ...ys), hi = Math.max(...ys); const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+ let lo = Math.min(0, arrMin(ys)), hi = arrMax(ys); const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
  const m = {l:48, r:14, t:14, b:40};
  return {W, H, m, lo, hi, x:(E) => m.l + (E - EGRID[0]) / (EGRID[EGRID.length-1] - EGRID[0]) * (W - m.l - m.r),
   y:(v) => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b),
@@ -2520,8 +2551,9 @@ function autoPreset(L) {
 
 // ---------- Auto fit（模式 A：從紀錄挑起點）----------
 async function autoA(final = true) {
+ const myGen = ++autoGen;
  busy = true; setButtons();
- const info = (t) => { $('autoInfo').textContent = t; };
+ const info = (t) => { if (myGen === autoGen) $('autoInfo').textContent = t; };
  const start = clone(model);
  const nf = model.layers.length - 2, sub = subOf(model);
  const cands = [{label: '目前模型', m: clone(model)}];
@@ -2531,32 +2563,39 @@ async function autoA(final = true) {
  if (usedPre) cands.push({label: '目前模型＋材料預設', m: withPre});
  for (const r of records) if (r.nfilm === nf && r.sub === sub) { try { cands.push({label: `${r.label}（${new Date(r.created).toLocaleDateString()}，${r.file || ''}）`, m: parseModel(r.model)}); } catch(e) {} }
  const seen = new Set(), list = cands.filter(c => { const k = JSON.stringify(c.m.layers); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 25);
+ let top = [];
  try {
   for (let i = 0; i < list.length; i++) {
+   if (myGen !== autoGen) return;
    info(`Auto fit 1/3：評估起點 ${i+1}/${list.length}（${list[i].label}）`);
    const {job} = buildConfig(list[i].m);
    try { list[i].mse = (await call('simulate', [JSON.stringify(job)])).mse ?? Infinity; } catch(e) { list[i].mse = Infinity; }
+   if (myGen !== autoGen) return;
   }
   list.sort((a, b) => a.mse - b.mse);
-  const top = list.filter(c => isFinite(c.mse)).slice(0, 3);
+  top = list.filter(c => isFinite(c.mse)).slice(0, 3);
   if (!top.length) throw {error: '沒有可用的起點'};
   for (let i = 0; i < top.length; i++) {
+   if (myGen !== autoGen) return;
    info(`Auto fit 2/3：短擬合候選 ${i+1}/${top.length}（${top[i].label}）`);
    const {job, refs} = buildConfig(top[i].m); job.model.fit.max_iter = 8;
-   try { const r = await call('fit', {cfg: JSON.stringify(job)}); for (const k of r.vary) if (refs[k]) refs[k].v = +(+r.params[k]).toPrecision(7); top[i].mse2 = r.mse; }
+   try { const r = await call('fit', {cfg: JSON.stringify(job)}); if (myGen !== autoGen) return; for (const k of r.vary) if (refs[k]) refs[k].v = +(+r.params[k]).toPrecision(7); top[i].mse2 = r.mse; }
    catch(e) { top[i].mse2 = Infinity; }
+   if (myGen !== autoGen) return;
   }
   top.sort((a, b) => a.mse2 - b.mse2);
-  if (!final) { busy = false; setButtons(); return top[0]; }
-  model = top[0].m; renderLayers(); save();
-  busy = false; setButtons();
-  info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
-  await run('fit', {undo: start, maxIter: getAutoIter().apply});
-  $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
+  if (!final) return top[0];
  } catch(e) {
-  info('Auto fit 失敗：' + (e.error || e.message || e));
-  busy = false; setButtons();
+  if (myGen === autoGen) info('Auto fit 失敗：' + (e.error || e.message || e));
+  return;
+ } finally {
+  if (myGen === autoGen) { busy = false; setButtons(); }
  }
+ if (myGen !== autoGen || !top.length) return;
+ model = top[0].m; renderLayers(); save();
+ info(`Auto fit 3/3：用「${top[0].label}」完整擬合…`);
+ await run('fit', {undo: start, maxIter: getAutoIter().apply});
+ if (myGen === autoGen) $('autoInfo').innerHTML = `<b>Auto fit 完成</b>，起點來自「${esc(top[0].label)}」。候選：` + top.map(c => `${esc(c.label)} → 短擬合 MSE ${fmt(c.mse2)}`).join('；') + `（共評估 ${list.length} 個起點）`;
 }
 function fillAutoLayers() {
  const n = model.layers.length, cur = $('autoLayer').value;
@@ -2959,7 +2998,7 @@ $('iterReset').onclick = () => {
 };
 function activeDataPts() {
  if (!dataInfo || !dataInfo.wavelength || !dataInfo.wavelength.length) return {nWl: 0, nPts: 0};
- const wl = dataInfo.wavelength, lo = Math.min(...wl), hi = Math.max(...wl);
+ const wl = dataInfo.wavelength, lo = arrMin(wl), hi = arrMax(wl);
  const a = num($('wmin').value, lo), b = num($('wmax').value, hi);
  const nWl = wl.filter((w) => w >= a && w <= b).length;
  const nAng = (dataInfo.angles && dataInfo.angles.length) || 1;
@@ -3154,12 +3193,14 @@ function showMulti(k) {
  $('msSel').onchange = (e) => showMulti(+e.target.value);
 }
 $('btnMulti').onclick = async () => {
+ const myRun = ++runGen;
  const {job, refs} = buildConfig();
  job.main_name = (uploaded.R && uploaded.R.name.replace(/\.[^.]+$/, '')) || '樣品 1';
  job.samples = msList.map(s => ({name: s.name, thk: s.thk}));
  busy = true; setButtons(); $('runInfo').textContent = '多樣品擬合中…';
  try {
   const r = await call('multi_fit', {cfg: JSON.stringify(job)});
+  if (myRun !== runGen) return;
   r.kind = 'fit'; r.start = {};
   const before = clone(model);
   multiRes = r;
@@ -3174,8 +3215,8 @@ $('btnMulti').onclick = async () => {
   renderLayers(); save();
   showMulti(0);
   $('runInfo').textContent = `多樣品擬合完成：${r.samples.length} 個樣品，總 MSE ${fmt(r.mse)}，${r.n_iter} 次迭代，${r.elapsed.toFixed(1)} 秒。共用的參數已寫回左邊模型，各樣品厚度寫回多樣品清單。`;
- } catch(e) { $('runInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
- busy = false; setButtons();
+ } catch(e) { if (myRun === runGen) $('runInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
+ finally { if (myRun === runGen) { busy = false; setButtons(); } }
 };
 { const orig = renderLayers; renderLayers = function() { orig(); renderMs(); }; }
 
@@ -3200,6 +3241,7 @@ async function download(name, text) {
 }
 const genBytes = (t) => new TextEncoder().encode(t).buffer;
 $('btnGen').onclick = async () => {
+ const myRun = ++runGen;
  const {job} = buildConfig();
  const opts = {wmin: num($('gW0').value, 300), wmax: num($('gW1').value, 2000), step: num($('gDW').value, 10),
   angles: $('gAng').value.split(/[\s,，、]+/).filter(Boolean).map(Number).filter(isFinite),
@@ -3207,12 +3249,14 @@ $('btnGen').onclick = async () => {
   include_T: $('gT').checked, seed: null};
  busy = true; setButtons();
  try {
-  genOut = await call('generate', [JSON.stringify(job), JSON.stringify(opts)]);
+  const out = await call('generate', [JSON.stringify(job), JSON.stringify(opts)]);
+  if (myRun !== runGen) return;
+  genOut = out;
   genOut.count = (genOut.count || 0) + 1;
   $('genInfo').textContent = `產生了 ${genOut.n_wl} 個波長 × ${genOut.angles.length} 個角度（${genOut.angles.join('°, ')}°）` + (genOut.T_text ? '，含 T' : '') + '。';
   $('genActs').hidden = false;
- } catch(e) { $('genInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
- busy = false; setButtons();
+ } catch(e) { if (myRun === runGen) $('genInfo').innerHTML = `<span class="err">${esc(e.error || e)}</span>`; }
+ finally { if (myRun === runGen) { busy = false; setButtons(); } }
 };
 let genN = 0;
 $('genLoad').onclick = async () => {
