@@ -90,7 +90,7 @@ def test_fast_load_preserves_scientific_notation_first_row(tmp_path):
     p.write_text('3.0e2 25.1 120.2\n4.0e2 26.2 119.8\n5.0E2 27.3 118.5\n', encoding='utf-8')
     tbl = _fast_load(p)
     assert len(tbl) == 3
-    assert tbl.iloc[0, 0] == pytest.approx(300.0)
+    assert float(tbl.iloc[:, 0].to_numpy(dtype=float)[0]) == pytest.approx(300.0)
 
 
 def test_classify_data_file_temperature_and_thickness_not_T():
