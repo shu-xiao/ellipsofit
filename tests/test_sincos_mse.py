@@ -1,4 +1,7 @@
-"""sin_cos Δ 殘差模式（Fitter 與網頁預設）：最佳化器最小化的量 = 回報的 MSE²
+"""sin_cos Δ 殘差模式（Fitter 與網頁預設）：最佳化器的目標函數與回報 MSE 用同一組殘差
+
+沒有 T 時目標函數 = 回報的 MSE²。有 T 時目標函數把 M 依點數比例分攤到橢偏與 T
+（_rt_dofs split_m=True），回報的 MSE 仍是 WVASE 定義（兩組各扣 M）。
 
 回報的 MSE（WVASE 定義）：Δ 用 wrap(Δc−Δm)，Ψ、Δ 各算一點（2N−M）；有 T 時依 WVASE 手冊
 eq. 11.22–11.24 為 MSE_E² + MSE_T²。sin_cos 模式把一個 Δ 拆成兩個分量，
@@ -22,7 +25,8 @@ sys.path.insert(0, str(ROOT / 'webapp'))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 from ellipsometry.core.advanced import thickness_scan  # noqa: E402
-from ellipsometry.core.fitter import Fitter, _SINCOS_KNEE, _delta_residual, _sincos_magnitude  # noqa: E402
+from ellipsometry.core.fitter import (  # noqa: E402
+    Fitter, _SINCOS_KNEE, _combine_rt_residuals, _delta_residual, _rt_dofs, _sincos_magnitude)
 from ellipsometry.core.generate import generate_data  # noqa: E402
 from ellipsometry.core.io import TransmissionData  # noqa: E402
 from ellipsometry.core.multifit import MultiFitter  # noqa: E402
@@ -53,6 +57,13 @@ def _at(f, values):
 def _reported_mse(f, p):
     _, res = f._forward(p)
     return f._compute_wvase_mse(res.psi, res.delta, res.T, len(f._vary_names(p)), res.depol)
+
+
+def _split_objective_residual(f, p):
+    """目標函數的 wrap 版殘差：WVASE 殘差（Ψ、Δ wrap、T）依 split_m=True 的自由度合併"""
+    _, res = f._forward(p)
+    e, t = f._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
+    return _combine_rt_residuals(e, t, len(f._vary_names(p)), split_m=True)
 
 
 def _pair_at(f, d, off):
@@ -98,7 +109,7 @@ def test_sincos_magnitude_shape():
 
 
 @pytest.mark.parametrize('mode', ['sin_cos', 'wrap'])
-def test_objective_equals_reported_mse_with_T(rt_data, mode):
+def test_objective_split_dof_with_T(rt_data, mode):
     d, T = rt_data
     f = Fitter(_rt_cfg(thk=34.7, amp=3.9, delta_mode=mode), d, T)
     _, res = f._forward(f.params)
@@ -108,12 +119,19 @@ def test_objective_equals_reported_mse_with_T(rt_data, mode):
     n_T = int(np.isfinite(f.T_data.T).sum())
     assert n_T < d.wavelength.size          # 範圍外的 T 不算
     r = f._residual_both(f.params)
-    assert np.sqrt(np.sum(r ** 2) / (n_E + n_T - M)) == pytest.approx(_reported_mse(f, f.params), rel=1e-12)
+    e, t = f._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
+    assert e.size == n_E and t.size == n_T
+    dE, dT, dtot = _rt_dofs(n_E, n_T, M, split_m=True)
+    # sin_cos 一個 Δ 兩個分量，N_E 仍以 2N 計（舊版用 3N 會讓 R、T 權重錯）
+    assert np.sum(r ** 2) / dtot == pytest.approx(np.sum(e ** 2) / dE + np.sum(t ** 2) / dT, rel=1e-12)
+    # 回報的 MSE 仍是 WVASE 定義
+    wE, wT, _ = _rt_dofs(n_E, n_T, M, split_m=False)
+    assert np.sqrt(np.sum(e ** 2) / wE + np.sum(t ** 2) / wT) == pytest.approx(_reported_mse(f, f.params), rel=1e-12)
 
 
 @pytest.mark.parametrize('engine', ['wvase', 'lmfit'])
-def test_sincos_fit_minimises_reported_mse(rt_data, engine):
-    """sin_cos 擬合的結果就是回報 MSE 的最小值（直接對回報 MSE 再最小化，降不下來）"""
+def test_sincos_fit_minimises_objective(rt_data, engine):
+    """sin_cos 擬合的結果就是目標函數的最小值（直接對目標函數再最小化，降不下來）；回報的是該點的 WVASE MSE"""
     d, T = rt_data
     f = Fitter(_rt_cfg(thk=30.0, amp=3.0, delta_mode='sin_cos', engine=engine), d, T)
     r = f.fit(verbose=False)
@@ -121,14 +139,14 @@ def test_sincos_fit_minimises_reported_mse(rt_data, engine):
     x0 = np.array([r.params[n] for n in names])
     lo = np.array([f.params[n].min for n in names])
     hi = np.array([f.params[n].max for n in names])
-    sol = least_squares(lambda x: f._wvase_stat_residual(_at(f, dict(zip(names, x)))), x0,
+    sol = least_squares(lambda x: _split_objective_residual(f, _at(f, dict(zip(names, x)))), x0,
                         bounds=(lo, hi), x_scale='jac', xtol=1e-12, ftol=1e-14)
-    best = _reported_mse(f, _at(f, dict(zip(names, sol.x))))
-    assert r.mse == pytest.approx(best, rel=1e-6)
+    assert r.mse == pytest.approx(_reported_mse(f, _at(f, r.params)), rel=1e-12)
+    assert r.mse == pytest.approx(_reported_mse(f, _at(f, dict(zip(names, sol.x)))), rel=1e-6)
     assert r.params['L1__thickness'] == pytest.approx(sol.x[names.index('L1__thickness')], abs=2e-4)
 
 
-def test_multifit_sincos_objective_equals_joint_mse(rt_data):
+def test_multifit_sincos_objective_split_dof(rt_data):
     d, T = rt_data
     mf = MultiFitter(
         [{'name': 's0', 'config': _rt_cfg(thk=34.7, amp=3.9, delta_mode='sin_cos'), 'data': d, 'T_data': T},
@@ -139,7 +157,16 @@ def test_multifit_sincos_objective_equals_joint_mse(rt_data):
     n_E = 2 * 2 * d.psi.size
     n_T = 2 * int(np.isfinite(mf.fitters[0].T_data.T).sum())
     r = mf._residual_both(mf.params)
-    assert np.sqrt(np.sum(r ** 2) / (n_E + n_T - M)) == pytest.approx(mf._joint_mse(mf.params, M), rel=1e-12)
+    rE, rT = [], []
+    for k, f in enumerate(mf.fitters):
+        _, res = f._forward(mf._sub_params(k, mf.params))
+        a, b = f._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
+        rE.append(a)
+        rT.append(b)
+    rE, rT = np.concatenate(rE), np.concatenate(rT)
+    assert rE.size == n_E and rT.size == n_T
+    dE, dT, dtot = _rt_dofs(n_E, n_T, M, split_m=True)
+    assert np.sum(r ** 2) / dtot == pytest.approx(np.sum(rE ** 2) / dE + np.sum(rT ** 2) / dT, rel=1e-12)
 
 
 def test_auto_thickness_refines_best_grid_points():

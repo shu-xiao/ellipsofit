@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'webapp'))
 
 from ellipsometry.core import advanced as adv
-from ellipsometry.core.fitter import Fitter, fit_from_config
+from ellipsometry.core.fitter import Fitter, _rt_dofs, fit_from_config
 from ellipsometry.core.generate import generate_data
 from ellipsometry.core.io import (
     TransmissionData, align_transmission, write_transmission, write_wvase_data,
@@ -92,7 +92,8 @@ def test_fitter_ignores_out_of_range_T_and_preserves_sigma_T():
 
 
 def test_rt_optimizer_and_stats_match_wvase_mse_total():
-    """WVASE eq. 11.22–11.24：最佳化器與 wvase_stat_residual 最小化／評估與 MSE_total² 一致的目標函數"""
+    """WVASE eq. 11.22–11.24：wvase_stat_residual 與 MSE_total² 一致；最佳化器的目標函數把 M 依點數分攤
+    （dof_E + dof_T = N − M），兩組 SSE 與 WVASE 相同、只差自由度"""
     wl = np.linspace(400.0, 1000.0, 31)
     d, T = generate_data(_rt_cfg(thk=35.0, amp=4.0), wl, [65.0, 70.0, 75.0],
                          noise_psi=0.02, noise_delta=0.05, noise_T=0.002,
@@ -104,7 +105,9 @@ def test_rt_optimizer_and_stats_match_wvase_mse_total():
 
     r_opt = f._residual_both(f.params)
     r_stat = f._wvase_stat_residual(f.params)
-    assert np.sqrt(np.sum(r_opt ** 2) / (r_opt.size - M)) == pytest.approx(mse_total, rel=1e-12)
+    e, t = f._wvase_residual_parts(res.psi, res.delta, res.T, res.depol)
+    dE, dT, dtot = _rt_dofs(e.size, t.size, M, split_m=True)
+    assert np.sum(r_opt ** 2) / dtot == pytest.approx(np.sum(e ** 2) / dE + np.sum(t ** 2) / dT, rel=1e-12)
     assert np.sqrt(np.sum(r_stat ** 2) / (r_stat.size - M)) == pytest.approx(mse_total, rel=1e-12)
 
     # MultiFitter 亦同
@@ -115,9 +118,7 @@ def test_rt_optimizer_and_stats_match_wvase_mse_total():
     )
     Mm = len(mf._vary_names(mf.params))
     jmse = mf._joint_mse(mf.params, Mm)
-    mr_opt = mf._residual_both(mf.params)
     mr_stat = mf._wvase_stat_residual(mf.params)
-    assert np.sqrt(np.sum(mr_opt ** 2) / (mr_opt.size - Mm)) == pytest.approx(jmse, rel=1e-12)
     assert np.sqrt(np.sum(mr_stat ** 2) / (mr_stat.size - Mm)) == pytest.approx(jmse, rel=1e-12)
 
 

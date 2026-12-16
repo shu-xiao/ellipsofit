@@ -76,6 +76,7 @@ class FitResult:
     mse_start: float = float('nan')          # 起始參數的 MSE（與 mse 同定義，可直接比較）
     params_fom90: Optional[dict] = None      # 90% confidence FOM = 1.65·MSE·√C_ii（WVASE 定義）
     params_stat90: Optional[dict] = None     # 統計誤差（90%）= 1.65·σ，σ 由只除以 σ 的殘差與擬合權重推算
+    params_stat90_ar1: Optional[dict] = None # 同上，再加沿波長 AR(1) 殘差自相關修正（非 WVASE 定義，另列參考）
     correlation: Optional[np.ndarray] = None # 兩參數相關係數矩陣 S_jk
     corr_names: Optional[list] = None        # correlation 的參數順序
     stat_correlation: Optional[np.ndarray] = None  # sandwich 共變異數對應之相關矩陣
@@ -718,16 +719,35 @@ def _sincos_magnitude(w):
     return np.where(a <= w0, w, np.sign(w) * tail)
 
 
+def _rt_dofs(n_E: int, n_T: int, nvarys: int, split_m: bool) -> tuple:
+    """(dof_E, dof_T, dof_tot)。split_m=False：WVASE 定義，兩組各扣完整 M；
+    split_m=True：M 依點數比例分攤（dof_E + dof_T = N − M），N_T 接近 M 時 T 權重不會暴增。"""
+    n_tot = n_E + n_T
+    dof_tot = max(n_tot - nvarys, 1)
+    if split_m and n_tot > 0:
+        dof_E = max(n_E - nvarys * n_E / n_tot, 1.0)
+        dof_T = max(n_T - nvarys * n_T / n_tot, 1.0)
+    else:
+        dof_E = max(n_E - nvarys, 1)
+        dof_T = max(n_T - nvarys, 1)
+    return dof_E, dof_T, dof_tot
+
+
 def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
-                          nvarys: int, n_E: Optional[int] = None) -> np.ndarray:
+                          nvarys: int, n_E: Optional[int] = None,
+                          split_m: bool = False) -> np.ndarray:
     """把橢偏與穿透殘差依自由度正規化合併，使 ‖r‖² / max(N_tot − M, 1) = MSE_E² + MSE_T²。
 
     依 WVASE 手冊 Vol2 eq. 11.22–11.24：MSE_total² = MSE_E² + MSE_T²，
     其中 MSE_E² 以 1/(N_E − M)、MSE_T² 以 1/(N_T − M) 正規化。
     - 無有效 T 點時原樣回傳 r_E；
     - 有 T 時 r_E 乘 √(dof_tot / dof_E)、r_T 乘 √(dof_tot / dof_T)，
-      兩者相對權重即 (1/√dof_E) : (1/√dof_T)，使最佳化器最小化 MSE_total²，
-      且 wvase_lm._mse、wvase_statistics 與 profile_likelihood 尺度一致。
+      兩者相對權重即 (1/√dof_E) : (1/√dof_T)。
+    - split_m=False（預設）：WVASE 定義，Fit|Stats（FOM）與 profile_likelihood 用，
+      尺度和回報的 MSE 完全一致。
+    - split_m=True：最佳化器的目標函數。WVASE 定義兩組各扣一次完整 M，N_T 接近 M 時
+      dof_T 被夾到 1、T 權重暴增；這裡改成 M 依點數比例分攤（dof_E + dof_T = N − M）。
+      回報的 MSE 仍一律用 WVASE 定義（_compute_wvase_mse）。
     - n_E：橢偏的「資料點數」N_E（Ψ、Δ 各算一點，有 %Depol 再加）。預設 r_E.size；
       sin_cos 模式一個 Δ 拆成 sin、cos 兩個分量，r_E.size 比 N_E 多 N，要另外傳 n_E，
       否則 MSE_E 會變成以 3N−M 正規化，和回報的 MSE（2N−M）不同。
@@ -735,9 +755,7 @@ def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
     if r_T is None or r_T.size == 0:
         return r_E
     nE = int(r_E.size if n_E is None else n_E)
-    dof_E = max(nE - nvarys, 1)
-    dof_T = max(r_T.size - nvarys, 1)
-    dof_tot = max(nE + r_T.size - nvarys, 1)
+    dof_E, dof_T, dof_tot = _rt_dofs(nE, int(r_T.size), nvarys, split_m)
     return np.concatenate([
         r_E * np.sqrt(dof_tot / dof_E),
         r_T * np.sqrt(dof_tot / dof_T),
@@ -749,24 +767,48 @@ def _combine_stat_parts(u_E, a_E, u_T, a_T, nvarys: int):
 
     u：只除以 σ 的殘差（Ψ、Δ wrap、%Depol、T），不含任何權重；
     a：最佳化器實際用在每一點的振幅權重（角度／波長權重、T_weight，以及有 T 時
-       _combine_rt_residuals 的 √(dof_tot/dof_E)、√(dof_tot/dof_T)）；
+       _combine_rt_residuals(split_m=True) 的 √(dof_tot/dof_E)、√(dof_tot/dof_T)）；
     group：0 = 橢偏、1 = T，用來各自估計雜訊變異數。
     """
     if u_T is None or u_T.size == 0:
         return u_E, a_E, np.zeros(u_E.size, dtype=int)
-    dof_E = max(u_E.size - nvarys, 1)
-    dof_T = max(u_T.size - nvarys, 1)
-    dof_tot = max(u_E.size + u_T.size - nvarys, 1)
+    dof_E, dof_T, dof_tot = _rt_dofs(int(u_E.size), int(u_T.size), nvarys, split_m=True)
     return (np.concatenate([u_E, u_T]),
             np.concatenate([a_E * np.sqrt(dof_tot / dof_E), a_T * np.sqrt(dof_tot / dof_T)]),
             np.concatenate([np.zeros(u_E.size, dtype=int), np.ones(u_T.size, dtype=int)]))
 
 
+AR1_RHO_MAX = 0.95   # 自相關修正時 ρ 的上限（ρ → 1 時修正因子發散）
+
+
+def _ar1_apply(X: np.ndarray, rho: float) -> np.ndarray:
+    """回傳 R·X，R_ij = ρ^|i−j|（AR(1) 相關矩陣），O(n) 前後向遞迴，不建 n×n 矩陣"""
+    if rho == 0.0 or X.shape[0] < 2:
+        return X.copy()
+    f = np.empty_like(X)
+    b = np.empty_like(X)
+    f[0] = X[0]
+    for t in range(1, X.shape[0]):
+        f[t] = X[t] + rho * f[t - 1]
+    b[-1] = X[-1]
+    for t in range(X.shape[0] - 2, -1, -1):
+        b[t] = X[t] + rho * b[t + 1]
+    return f + b - X
+
+
 def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
                        deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment'],
                        u0: Optional[np.ndarray] = None,
-                       J: Optional[np.ndarray] = None) -> dict:
+                       J: Optional[np.ndarray] = None,
+                       series: Optional[np.ndarray] = None,
+                       order: Optional[np.ndarray] = None) -> dict:
     """參數的統計誤差（sandwich 共變異數），回傳 {'stat90', 'stderr', 'covariance'}
+
+    另給 series（每一點屬於哪條序列，例如「Ψ、AOI 70°」）與 order（序列內的排序鍵，
+    即波長）時，再加算殘差自相關修正版 'stat90_ar1'（與 'rho'：各序列的 ρ）：
+    每條序列沿波長的雜訊視為 AR(1)，V_s = v·R(ρ_s)，ρ_s 取該序列殘差的 lag-1 自相關
+    （夾在 [0, AR1_RHO_MAX]），B = Σ_s (WJ)_sᵀ V_s (WJ)_s。ρ = 0 時與 stat90 完全相同；
+    ρ 大時約放大 √((1+ρ)/(1−ρ)) 倍。這不是 WVASE 的定義，只另外列出供參考。
 
     fun_u : x → 只除以 σ 的殘差 u（不乘任何權重）；若已提供 u0 與 J 則可為 None
     a     : 最佳化器在每一點用的振幅權重（目標函數 = Σ a_i² u_i²）
@@ -807,7 +849,25 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     denom = np.outer(sd, sd)
     with np.errstate(divide='ignore', invalid='ignore'):
         stat_corr = np.where(denom > 0, cov / denom, np.eye(len(sd)))
-    return {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov, 'correlation': stat_corr}
+    out = {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov, 'correlation': stat_corr}
+    if series is not None and order is not None and len(series) == u0.size == len(order):
+        series = np.asarray(series)
+        order = np.asarray(order, dtype=float)
+        X_all = (w * np.sqrt(v))[:, None] * J        # V = D^½ R D^½，D = diag(v)
+        B_ar1 = np.zeros_like(B)
+        rhos = {}
+        for s in np.unique(series):
+            idx = np.flatnonzero(series == s)
+            idx = idx[np.argsort(order[idx], kind='stable')]
+            rho = residual_autocorrelation(u0[idx])[0]
+            rho = float(np.clip(rho, 0.0, AR1_RHO_MAX)) if np.isfinite(rho) else 0.0
+            rhos[int(s)] = rho
+            X = X_all[idx]
+            B_ar1 += X.T @ _ar1_apply(X, rho)
+        cov_ar1 = Hi @ B_ar1 @ Hi
+        out['stat90_ar1'] = 1.65 * np.sqrt(np.clip(np.diag(cov_ar1), 0, None))
+        out['rho'] = rhos
+    return out
 
 
 # =============================================================================
@@ -1075,7 +1135,7 @@ class Fitter:
         r_E, r_T = self._residual_both_parts(params)
         nvarys = sum(1 for p in params.values() if p.vary)
         return _combine_rt_residuals(r_E, r_T, nvarys,
-                                     n_E=self._n_E_points(r_E))
+                                     n_E=self._n_E_points(r_E), split_m=True)
 
     def _n_E_points(self, r_E: np.ndarray) -> int:
         """橢偏有效資料點數 N_E（Ψ、Δ 各一點，排除 NaN；僅當 r_E 實際含 %Depol 時才加計）"""
@@ -1129,7 +1189,7 @@ class Fitter:
 
     # ---------- 點對點 ε 反演（e2_only / e1_only 用）----------
 
-    def _extract_eps_per_angle(self) -> list:
+    def _extract_eps_per_angle(self, verbose: bool = False) -> list:
         """對每個 AOI 做 point-by-point nk 反演，回傳 [ε(λ) at aoi1, ε(λ) at aoi2, ...]"""
         target_li = self._find_target_layer_index()
         layers_init = build_layers_from_params(self.config, self.params, self.mapping,
@@ -1153,7 +1213,8 @@ class Fitter:
         for ai, aoi in enumerate(self.data.angles):
             psi_aoi = self.data.psi[:, ai]
             del_aoi = self.data.delta[:, ai]
-            print(f'    [point-by-point] AOI={aoi}°...')
+            if verbose:
+                print(f'    [point-by-point] AOI={aoi}°...')
             nk = invert_nk_pointbypoint(
                 psi_aoi, del_aoi, self.data.wavelength, aoi,
                 fixed_above, target_d, substrate,
@@ -1243,6 +1304,33 @@ class Fitter:
             a_T = self._T_scale * sT
         return np.concatenate(u), np.concatenate(a), u_T, a_T
 
+    def _stat_series(self, n_E: int, n_T: int):
+        """_stat_parts_raw 每一點的 (序列編號, 波長)，順序與 u_E、u_T 相同，供自相關修正。
+
+        序列：每個 AOI 的 Ψ、Δ（有 %Depol 再加）各一條，T 一條。回傳 (sid_E, key_E, sid_T, key_T)；
+        點數對不上（例如資料遮罩不同）時回傳 None。"""
+        Nw, Na = self.data.psi.shape
+        wl = np.asarray(self.data.wavelength, dtype=float)
+        iw, ja = np.indices((Nw, Na))
+        iw, ja = iw.ravel(), ja.ravel()
+        masks = [self._psi_ok.ravel(), self._del_ok.ravel()]
+        if self.use_depol and getattr(self.data, 'depol', None) is not None:
+            masks.append(np.isfinite(self.data.depol).ravel())
+        sid = np.concatenate([b * Na + ja[m] for b, m in enumerate(masks)])
+        key = np.concatenate([wl[iw[m]] for m in masks])
+        if sid.size != n_E:
+            if self.use_depol and sid.size - int(masks[-1].sum()) == n_E:
+                sid, key = sid[:n_E], key[:n_E]     # 這次前向計算沒有 %Depol
+            else:
+                return None
+        sid_T = key_T = np.empty(0)
+        if n_T:
+            if self._T_ok is None or int(np.sum(self._T_ok)) != n_T:
+                return None
+            sid_T = np.full(n_T, 3 * Na)
+            key_T = wl[self._T_ok]
+        return sid, key, sid_T, key_T
+
     def _combined_fit_stats(self, params_fit, names, mse_wvase: float) -> tuple:
         """單次計算無權重殘差 Jacobian J_u，同時產出 WVASE Fit|Stats 與 sandwich 統計誤差（省 50% TMM 呼叫）"""
         nv = len(names)
@@ -1273,7 +1361,14 @@ class Fitter:
             J_wvase = w_scale[:, None] * J_u
 
         stats = wvase_statistics(None, x, lo, hi, mse_wvase, deriv_inc, J=J_wvase)
-        stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u)
+        n_T = 0 if u_T0 is None else int(u_T0.size)
+        lay = self._stat_series(int(u_E0.size), n_T)
+        series = order = None
+        if lay is not None:
+            series = np.concatenate([lay[0], lay[2]])
+            order = np.concatenate([lay[1], lay[3]])
+        stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u,
+                                      series=series, order=order)
         return stats, stat_err
 
     def _statistical_errors(self, params_fit, names) -> dict:
@@ -1509,7 +1604,7 @@ class Fitter:
         elif self.target in ('e2_only', 'e1_only'):
             if verbose:
                 print(f'  先做 point-by-point ε 反演...')
-            eps_extracted = self._extract_eps_per_angle()
+            eps_extracted = self._extract_eps_per_angle(verbose)
             if self.target == 'e2_only':
                 residual_fn = lambda p: self._residual_e2(p, eps_extracted)
             else:
@@ -1552,7 +1647,7 @@ class Fitter:
                                        final_calc.depol)
 
         # WVASE Fit|Stats：90% FOM、相關係數矩陣（單次 Jacobian 同時算 FOM 與 sandwich 統計誤差）
-        fom90 = stderr = corr = stat90 = stat_corr = None
+        fom90 = stderr = corr = stat90 = stat_corr = stat90_ar1 = None
         if compute_stats and nvarys > 0 and self.target == 'both':
             stats, stat_err = self._combined_fit_stats(params_fit, names, mse_wvase)
             fom90 = dict(zip(names, stats['fom90']))
@@ -1560,6 +1655,8 @@ class Fitter:
             corr = stats['correlation']
             stat90 = dict(zip(names, stat_err['stat90']))
             stat_corr = stat_err.get('correlation')
+            if 'stat90_ar1' in stat_err:
+                stat90_ar1 = dict(zip(names, stat_err['stat90_ar1']))
 
         params_stderr = {k: v.stderr for k, v in params_fit.items()}
         # 兩個引擎統一以 wvase_statistics 作為標準誤差來源，與 params_fom90 (= 1.65·stderr) 一致
@@ -1576,7 +1673,8 @@ class Fitter:
             for pname in names:
                 f9 = f'± {fom90[pname]:.4g}' if fom90 else ''
                 s9 = f' ／ ± {stat90[pname]:.4g}' if stat90 else ''
-                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}')
+                a9 = f'（含自相關 ± {stat90_ar1[pname]:.4g}）' if stat90_ar1 else ''
+                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}{a9}')
 
         # 沿波長排序計算 Ψ 殘差自相關與 Durbin-Watson（各角度取平均）
         wl_order = np.argsort(self.data.wavelength)
@@ -1620,6 +1718,7 @@ class Fitter:
             mse_start=mse_start,
             params_fom90=fom90,
             params_stat90=stat90,
+            params_stat90_ar1=stat90_ar1,
             correlation=corr,
             corr_names=names if corr is not None else None,
             stat_correlation=stat_corr,

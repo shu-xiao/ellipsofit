@@ -511,13 +511,41 @@ def _fast_load(path: Path, comment: str = '%', skip_blank: bool = True) -> pd.Da
         return _NumpyTable.from_lines(cleaned, [], has_header)
     if not cleaned:
         return pd.DataFrame()
+    if has_header:
+        # header 欄名比資料欄少（例如「nm T」配三欄 nm、T、σ）時，pandas 會把多出來的
+        # 前幾欄當 index，波長變成 T、T 變成 σ。這裡補齊欄名，第 0 欄永遠是波長
+        names = cleaned[0].split()
+        ncol = _data_ncol(cleaned[1:])
+        if ncol > len(names):
+            names = names + [f'_col{i}' for i in range(len(names), ncol)]
+        return pd.read_csv(
+            StringIO('\n'.join(cleaned[1:]) + '\n'),
+            sep=r'\s+', engine='c', header=None, names=names, index_col=False,
+            skip_blank_lines=skip_blank,
+            dtype=np.float64, on_bad_lines='skip',
+        )
     return pd.read_csv(
         StringIO('\n'.join(cleaned) + '\n'),
         sep=r'\s+', engine='c',
-        header=0 if has_header else None,
+        header=None,
         skip_blank_lines=skip_blank,
         dtype=np.float64, on_bad_lines='skip',
     )
+
+
+def _data_ncol(lines) -> int:
+    """資料行最常見的欄數（只看能全部轉成數字的行；沒有資料行時回 0）"""
+    counts = {}
+    for ln in lines:
+        toks = ln.split()
+        if not toks:
+            continue
+        try:
+            [float(t) for t in toks]
+        except ValueError:
+            continue
+        counts[len(toks)] = counts.get(len(toks), 0) + 1
+    return max(counts, key=lambda k: (counts[k], k)) if counts else 0
 
 
 class _NumpyTable:
@@ -563,7 +591,16 @@ class _NumpyTable:
                 rows.append([float(x) for x in t])
             except ValueError:
                 continue                       # 同 pandas on_bad_lines='skip'
-        ncol = len(columns) if columns else max((len(r) for r in rows), default=0)
+        ncol_data = _data_ncol([' '.join(map(str, r)) for r in rows])
+        if columns:
+            columns = list(columns)
+            if ncol_data > len(columns):      # header 欄名比資料欄少：補齊，第 0 欄永遠是波長
+                columns += [f'_col{i}' for i in range(len(columns), ncol_data)]
+            ncol = len(columns)
+            # header 比資料欄多時，同 pandas：缺的欄補 NaN
+            rows = [r + [np.nan] * (ncol - len(r)) if len(r) == ncol_data < ncol else r for r in rows]
+        else:
+            ncol = max((len(r) for r in rows), default=0)
         if ncol == 0:
             return cls(np.empty((0, 0), dtype=float), [])
         rows = [r for r in rows if len(r) == ncol]
@@ -595,13 +632,13 @@ def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
             cur_aoi = float(m.group(1))
             cur_lines = []
         elif cur_aoi is not None:
-            stripped = line.strip()
-            if stripped and not stripped.startswith(('%', '#')):
-                # 第一個非數字 token → header，跳過
-                first = stripped.split()[0]
+            # 去掉行尾 % / # 註解（例如「400 20 100 % note」），整行註解就變成空行
+            stripped = line.split('%')[0].split('#')[0].strip()
+            if stripped:
+                # 非數字 token → header，跳過
                 try:
-                    float(first)
-                    cur_lines.append(line)
+                    [float(t) for t in stripped.split()]
+                    cur_lines.append(stripped)
                 except ValueError:
                     pass
 
@@ -616,7 +653,9 @@ def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     for aoi, data_lines in sections:
         if not data_lines:
             raise ValueError(f'AOI={aoi}° 區段沒有數據列')
-        rows = np.array([list(map(float, ln.split())) for ln in data_lines])
+        vals = [list(map(float, ln.split())) for ln in data_lines]
+        ncol = min(len(v) for v in vals)          # 欄數不一的區段取共同欄數，避免 ragged array
+        rows = np.array([v[:ncol] for v in vals])
         if rows.ndim != 2 or rows.shape[1] < 3:
             raise ValueError(f'AOI={aoi}° 區段欄位 < 3（需至少 nm, Psi, Delta）')
         parsed.append((aoi, rows))
@@ -894,9 +933,15 @@ def write_wvase_data(path: str | Path, data: EllipsometryData,
 
 def write_transmission(path: str | Path, T: TransmissionData,
                        comment: str = 'ellipsofit generated data') -> None:
-    """寫成兩欄 nm / T（%）文字檔，讀得回 read_transmission 的 auto 偵測"""
-    lines = ['% ' + comment, '% wavelength_nm  T']
-    lines += [f'{w:.6g}\t{t:.8g}' for w, t in zip(T.wavelength, T.T)]
+    """寫成 nm / T（0–1 分數，不是 %）文字檔，有 sigma_T 時加第三欄 σ_T；讀得回 read_transmission 的 auto 偵測"""
+    lines = ['% ' + comment]
+    if T.sigma_T is not None:
+        lines.append('% wavelength_nm  T  sigma_T')
+        lines += [f'{w:.6g}\t{t:.8g}\t{s:.6g}' for w, t, s in
+                  zip(T.wavelength, T.T, np.broadcast_to(T.sigma_T, np.shape(T.T)))]
+    else:
+        lines.append('% wavelength_nm  T')
+        lines += [f'{w:.6g}\t{t:.8g}' for w, t in zip(T.wavelength, T.T)]
     Path(path).write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 

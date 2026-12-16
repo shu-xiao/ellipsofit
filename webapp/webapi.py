@@ -263,20 +263,15 @@ def _auto_thickness(cfg, d, T, say=None):
     return done
 
 
-def fit(cfg_json: str, progress=None) -> str:
-    cfg = json.loads(cfg_json)
-    d, T = _prepare(cfg)
-    t_start = time.time()
-    auto = _auto_thickness(cfg, d, T,
-                           (lambda m: progress(json.dumps({'msg': m, 'calls': 0, 'elapsed': time.time() - t_start})))
-                           if progress is not None else None)
-    f = Fitter(cfg['model'], d, T)
+def _apply_auto_start(params, auto, prefix: str = ''):
+    """把 _auto_thickness 掃到的其他參數起點寫進 params（多樣品擬合時參數名前加 prefix，如 'S0__'）"""
     for _, _, start in auto:
         for k, v in start.items():
-            if k in f.params and f.params[k].vary and not f.params[k].expr:
+            k = prefix + k
+            if k in params and params[k].vary and not params[k].expr:
                 if v is None or not math.isfinite(float(v)):
                     continue
-                p = f.params[k]
+                p = params[k]
                 # 掃描結果可能正好在界上（例如振幅 0）；起點放在界上 lmfit 會動不了，往內移一點，
                 # 但下界為 0 且跨度很大時限制內縮量，避免將合法弱振盪器硬推高
                 span = (p.max - p.min) if np.isfinite(p.max - p.min) else 0.0
@@ -285,6 +280,17 @@ def fit(cfg_json: str, progress=None) -> str:
                 if span > 0 and p.min + eps_lo >= p.max - eps_hi:
                     eps_lo = eps_hi = 0.25 * span
                 p.value = float(min(max(float(v), p.min + eps_lo), p.max - eps_hi))
+
+
+def fit(cfg_json: str, progress=None) -> str:
+    cfg = json.loads(cfg_json)
+    d, T = _prepare(cfg)
+    t_start = time.time()
+    auto = _auto_thickness(cfg, d, T,
+                           (lambda m: progress(json.dumps({'msg': m, 'calls': 0, 'elapsed': time.time() - t_start})))
+                           if progress is not None else None)
+    f = Fitter(cfg['model'], d, T)
+    _apply_auto_start(f.params, auto)
     t0 = time.time()
     count = [0]
 
@@ -302,7 +308,7 @@ def fit(cfg_json: str, progress=None) -> str:
         'n_iter': r.n_iter,
         'n_param': r.n_param, 'elapsed': time.time() - t0,
         'params': r.params, 'fom90': r.params_fom90 or {},
-        'stat90': r.params_stat90 or {},
+        'stat90': r.params_stat90 or {}, 'stat90_ar1': r.params_stat90_ar1 or {},
         'stderr': r.params_stderr, 'vary': f._vary_names(f.params),
         'bounds': {n: [f.params[n].min, f.params[n].max] for n in f._vary_names(f.params)},
         'correlation': corr, 'stat_correlation': r.stat_correlation, 'corr_names': r.corr_names,
@@ -465,6 +471,12 @@ def multi_fit(cfg_json: str, progress=None) -> str:
     from ellipsometry.core.multifit import MultiFitter
     cfg = json.loads(cfg_json)
     d0, T0 = _prepare(cfg)
+    t_start = time.time()
+    # 厚度 0（自動）的膜：和單樣品擬合一樣，先用主樣品掃出起始厚度與其他參數起點；
+    # 其他樣品沒有自己的 thk 時沿用這個起點（下面 deepcopy 的是已填好厚度的 model）
+    auto = _auto_thickness(cfg, d0, T0,
+                           (lambda m: progress(json.dumps({'msg': m, 'calls': 0, 'elapsed': time.time() - t_start})))
+                           if progress is not None else None)
     samples = [{'name': cfg.get('main_name') or '樣品 1', 'config': cfg['model'],
                 'data': d0, 'T_data': T0}]
     for s in cfg.get('samples', []):
@@ -485,6 +497,7 @@ def multi_fit(cfg_json: str, progress=None) -> str:
     couplings = [{'param': f'S{k}__{n}', 'to': f'S0__{n}'}
                  for k in range(1, len(samples)) for n in shared]
     mf = MultiFitter(samples, couplings)
+    _apply_auto_start(mf.params, auto, prefix='S0__')
     t0 = time.time()
     count = [0]
 
@@ -499,15 +512,16 @@ def multi_fit(cfg_json: str, progress=None) -> str:
            'stop_reason': r.stop_reason, 'engine': r.engine, 'mse': r.mse, 'mse0': r.mse0,
            'mse_start': r.mse_start, 'n_iter': r.n_iter, 'n_param': r.n_param, 'elapsed': time.time() - t0,
            'params': r.params, 'fom90': r.params_fom90 or {},
-           'stat90': r.params_stat90 or {},
+           'stat90': r.params_stat90 or {}, 'stat90_ar1': r.params_stat90_ar1 or {},
            'vary': mf._vary_names(mf.params), 'correlation': r.correlation,
            'corr_names': r.corr_names, 'global_results': [[m, p] for m, p in (r.global_results or [])][:10], 'shared': shared,
-           'sample_names': r.sample_names, 'samples': []}
+           'sample_names': r.sample_names, 'samples': [],
+           'auto_thickness': [{'layer': i, 'start': t} for i, t, _ in auto]}
     for k, sr in enumerate(r.samples):
         out['samples'].append({
             'name': r.sample_names[k], 'mse': sr.mse, 'params': sr.params,
             'fom90': sr.params_fom90 or {},
-            'stat90': sr.params_stat90 or {},
+            'stat90': sr.params_stat90 or {}, 'stat90_ar1': sr.params_stat90_ar1 or {},
             'wavelength': sr.wavelength, 'angles': sr.angles,
             'psi_meas': sr.psi_meas, 'delta_meas': sr.delta_meas,
             'psi_fit': sr.psi_fit, 'delta_fit': sr.delta_fit,
