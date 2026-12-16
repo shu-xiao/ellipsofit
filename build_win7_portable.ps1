@@ -152,10 +152,12 @@ if (Test-Path $launcherSrc) {
     if (Get-Command cl -ErrorAction SilentlyContinue) {
         Write-Host "Compiling ellipsofit.exe with MSVC cl..."
         & cl /nologo /O2 /W4 /DUNICODE /D_UNICODE $launcherSrc "/Fe:$launcherExe" user32.lib /link /SUBSYSTEM:WINDOWS
+        if ($LASTEXITCODE -ne 0) { throw "cl failed (exit $LASTEXITCODE)" }
         Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $RepoRoot "ellipsofit_launcher.obj")
     } elseif (Get-Command gcc -ErrorAction SilentlyContinue) {
         Write-Host "Compiling ellipsofit.exe with MinGW gcc..."
         & gcc -O2 -Wall -municode -mwindows $launcherSrc -o $launcherExe -luser32
+        if ($LASTEXITCODE -ne 0) { throw "gcc failed (exit $LASTEXITCODE)" }
     } else {
         Write-Warning "No C compiler (cl/gcc) found in PATH; compile ellipsofit_launcher.c manually and place ellipsofit.exe into dist\ellipsofit\."
     }
@@ -164,6 +166,7 @@ if (Test-Path $launcherSrc) {
 # 7. Quick import sanity check using the bundled Python
 Write-Host "Running import sanity check with bundled Python..."
 & $pyExe -c "import numpy, scipy, lmfit, tmm, yaml; import ellipsometry.core.fitter; import webapp.desktop; print('Bundled Python check OK')"
+if ($LASTEXITCODE -ne 0) { throw "bundled Python import check failed (exit $LASTEXITCODE)" }
 
 # 7b. License files go into dist before zipping (GPL-3.0 + third-party notices must ship inside the ZIP)
 foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.txt")) {

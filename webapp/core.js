@@ -933,8 +933,10 @@ function readWvaseLong(lines, xUnit = 'auto') {
   const ord = argsort(ref); ref = ord.map((i) => ref[i]);
   const col = (k) => ord.map((i) => secs.map((s) => s.rows[i][k]));
   const sig = secs[0].rows[0].length >= 5;
-  return {wavelength: ref, angles: secs.map((s) => s.aoi), psi: col(1), delta: col(2), sigma_psi: sig ? col(3) : null, sigma_delta: sig ? col(4) : null, depol: null, x_unit: resolvedX, is_wvase: false};
+  return {wavelength: ref, angles: secs.map((s) => s.aoi), psi: col(1), delta: col(2).map((r) => r.map(wvToTmm)), sigma_psi: sig ? col(3) : null, sigma_delta: sig ? col(4) : null, depol: null, x_unit: resolvedX, is_wvase: false};
 }
+// 長／寬格式和 WVASE 原始檔一樣存 WVASE 慣例 Δ（0–360°）；內部用 Δ_tmm = 180° − Δ_WVASE（同 io._wvase_to_tmm_delta）
+const wvToTmm = (x) => (((180 - x + 180) % 360) + 360) % 360 - 180;
 function readWvaseWide(lines, xUnit = 'auto') {
   const resolvedX = xUnit === 'auto' ? headerXUnit(lines) : xUnit;
   const body = lines.map((l) => l.split('%')[0].trim()).filter((l) => l && l[0] !== '#');
@@ -950,13 +952,17 @@ function readWvaseWide(lines, xUnit = 'auto') {
   const angles = Object.keys(cols.psi).map(Number).sort((a, b) => a - b);
   if (!angles.length) throw new Error('寬格式 header 找不到 Psi_xx 欄');
   if (angles.some((a) => cols.delta[a] == null)) throw new Error('寬格式缺少對應角度的 Del_xx 欄');
-  const rows = body.slice(1).map((l) => l.split(/\s+/).map(Number)).filter((r) => r.length === header.length && r.every(isFinite));
+  // 資料欄數可以比 header 多（例如多了沒標名的 σ 欄），只要涵蓋用到的欄就收；
+  // 舊版要求欄數完全相等，不符時靜默丟掉全部資料、讀到 0 個波長也不報錯
+  const need = 1 + Math.max(...Object.values(cols).flatMap((c) => Object.values(c)));
+  const rows = body.slice(1).map((l) => l.split(/\s+/).map(Number)).filter((r) => r.length >= need && r.slice(0, need).every(isFinite));
+  if (!rows.length) throw new Error(`寬格式沒有可用的數據行（每行至少要 ${need} 欄數字，才涵蓋 header 用到的欄）`);
   let wl = rows.map((r) => r[0]);
   if (resolvedX !== 'nm') wl = wl.map((x) => toNm(x, resolvedX));
   const ord = argsort(wl); wl = ord.map((i) => wl[i]);
   const g = (k) => ord.map((i) => angles.map((a) => rows[i][cols[k][a]]));
   const sig = angles.every((a) => cols.sigma_psi[a] != null && cols.sigma_delta[a] != null);
-  return {wavelength: wl, angles, psi: g('psi'), delta: g('delta'), sigma_psi: sig ? g('sigma_psi') : null, sigma_delta: sig ? g('sigma_delta') : null, depol: null, x_unit: resolvedX, is_wvase: false};
+  return {wavelength: wl, angles, psi: g('psi'), delta: g('delta').map((r) => r.map(wvToTmm)), sigma_psi: sig ? g('sigma_psi') : null, sigma_delta: sig ? g('sigma_delta') : null, depol: null, x_unit: resolvedX, is_wvase: false};
 }
 // Ψ、Δ 分開的檔（io.read_psi_delta）：可沒有 header，用檔名含 psi / del 分辨
 const PSI_NAME = /psi|Ψ|ψ/i, DEL_NAME = /(?<!mo)del|Δ|δ/i;
