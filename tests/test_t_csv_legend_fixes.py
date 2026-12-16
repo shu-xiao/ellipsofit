@@ -36,8 +36,9 @@ def test_transmission_on_infinite_transparent_substrate_not_flat_zero():
     assert np.all(res_si.T < 1e-6), res_si.T
 
 
-def test_wvase_pt_percent_gt_1_5_auto_divides_100(tmp_path):
-    """WVASE RTmethod 檔若數值 > 1.5（0–100%），auto 應自動除以 100 避免差 100×；0–1 分數維持原值"""
+def test_wvase_pt_never_auto_divides_100(tmp_path):
+    """WVASE pT/sT/uT 依手冊 Vol4 p.13 一律是 0–1 分數：數值 > 1.5 時 auto 也不自動除以 100，
+    只有使用者明確指定 percent 才除（舊版會自動除，違反這條規則）"""
     p_pct = tmp_path / 'wvase_pct.dat'
     p_pct.write_text(
         't\nRTmethod[PolRT=0.00]\nOriginal[t.dat]\nnm\n'
@@ -46,8 +47,11 @@ def test_wvase_pt_percent_gt_1_5_auto_divides_100(tmp_path):
         encoding='utf-8',
     )
     t = ef_io.read_transmission(p_pct)
-    assert t.unit == 'percent'
-    np.testing.assert_allclose(t.T, [0.325, 0.18], rtol=1e-9)
+    assert t.unit == 'fraction'
+    np.testing.assert_allclose(t.T, [32.5, 18.0], rtol=1e-9)
+    t_pct = ef_io.read_transmission(p_pct, unit='percent')
+    assert t_pct.unit == 'percent'
+    np.testing.assert_allclose(t_pct.T, [0.325, 0.18], rtol=1e-9)
 
     if shutil.which('node'):
         script = (
@@ -56,8 +60,8 @@ def test_wvase_pt_percent_gt_1_5_auto_divides_100(tmp_path):
             f"console.log(JSON.stringify(self.EFCore.parseTransmission({json.dumps(p_pct.read_text(encoding='utf-8'))})));\n"
         )
         js = json.loads(subprocess.check_output([shutil.which('node'), '-e', script], text=True))
-        assert js['unit'] == 'percent'
-        np.testing.assert_allclose(js['T'], [0.325, 0.18], rtol=1e-9)
+        assert js['unit'] == 'fraction'
+        np.testing.assert_allclose(js['T'], [32.5, 18.0], rtol=1e-9)
 
 
 def test_csv_utf8_bom_and_legend_clear_of_enz_and_modebar():

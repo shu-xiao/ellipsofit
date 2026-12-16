@@ -54,7 +54,8 @@ python -m ellipsometry.core.fitter config.yaml
 2. **Pole 強度**：統一採用 WVASE 定義 $A_n\ (\text{eV}^2)$，$\varepsilon_1 = A / (E_n^2 - E^2)$；IR pole 固定在 `0 eV`（$-A / E^2$）。
 3. **波長與能量換算**：全專案統一使用 `ellipsometry.core.units.HC_eVnm = 1239.841984`（`webapp/core.js` 的 `EFCore.HC` 同值）。
 4. **穿透率 `T`**：
-   - 內部一律為 `0–1` 分數；若資料檔最大值 `> 1.5` 或簡易檔標頭含 `%`，自動除以 100。
+   - 內部一律為 `0–1` 分數。WVASE `pT/sT/uT` 檔依手冊 Vol4 p.13 **一律是 0–1 分數，絕不自動除以 100**（只有使用者明確選 % 才除）。只有簡易兩欄檔才看標頭 `%`/`%T` 或最大值 `> 1.5` 判斷為 %，網頁會顯示判斷結果並可切換 0–1 / %。
+   - WVASE `pT <nm> <AOI> <T> <σ>`：讀入射角（`TransmissionData.angle`）與偏振（`polarization`：p/s/u），`calculate(T_aoi_deg=, T_pol=)` 在該角度、該偏振計算 T；一個檔只能有單一入射角與單一偏振，混合會丟錯。
    - 若僅有反射資料，基板預設 `thickness: 'infinite'`；有穿透 `T` 時基板以非相干有限厚度（預設 `1 mm = 1e6 nm`）計算穿透。
 5. **雙核心一致性**：`webapp/core.js` 與 `ellipsometry/core/` 共用相同的色散、TMM 與讀檔邏輯，改動其一時務必同步另一邊並跑 `pytest tests/test_js_core.py`。
 

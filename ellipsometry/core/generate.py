@@ -23,9 +23,11 @@ def generate_data(config: dict, wavelength, angles, *,
                   include_T: bool = False, include_depol: bool = False,
                   sigma_psi: Optional[float] = None, sigma_delta: Optional[float] = None,
                   sigma_T: Optional[float] = None,
-                  seed: Optional[int] = 0):
+                  seed: Optional[int] = 0,
+                  T_angle: float = 0.0, T_pol: str = 'u'):
     """回傳 (EllipsometryData, TransmissionData 或 None)
 
+    T_angle / T_pol：模擬 T 的入射角（度）與偏振（'u' / 'p' / 's'）。
     noise_* 為高斯雜訊標準差（Ψ、Δ 為度，T 為 0–1，%Depol 為 %）。
     sigma_psi / sigma_delta 寫進資料的 σ 欄（預設 = 雜訊值，雜訊為 0 時用 0.01° / 0.05°）。
     """
@@ -34,7 +36,8 @@ def generate_data(config: dict, wavelength, angles, *,
     Nw, Na = wl.size, len(angles)
     dummy = EllipsometryData(wavelength=wl, angles=angles,
                              psi=np.zeros((Nw, Na)), delta=np.zeros((Nw, Na)))
-    T_dummy = TransmissionData(wavelength=wl, T=np.zeros(Nw)) if include_T else None
+    T_dummy = (TransmissionData(wavelength=wl, T=np.zeros(Nw), angle=float(T_angle),
+                                polarization=T_pol) if include_T else None)
     f = Fitter(config, dummy, T_dummy)
     _, res = f._forward(f.params, compute_T=include_T)
 
@@ -65,5 +68,6 @@ def generate_data(config: dict, wavelength, angles, *,
             Tv = np.clip(Tv, 0.0, 1.0)
         sT = sigma_T if sigma_T is not None else (noise_T or 0.001)
         T = TransmissionData(wavelength=wl, T=Tv,
-                             sigma_T=np.full(Tv.shape, sT), source='generated')
+                             sigma_T=np.full(Tv.shape, sT), source='generated',
+                             angle=float(T_angle), polarization=T_pol)
     return data, T

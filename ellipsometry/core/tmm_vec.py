@@ -485,7 +485,8 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
         Rb = rb.real * rb.real + rb.imag * rb.imag
         den = 1.0 - Rfr * Rb * A_s
         ok = np.abs(den) > 1e-300
-        return {'T': np.where(ok, Tf * single_pass_s * Tb / np.where(ok, den, 1.0), 0.0)}
+        T0 = np.where(ok, Tf * single_pass_s * Tb / np.where(ok, den, 1.0), 0.0)
+        return {'T': T0, 'Ts': T0, 'Tp': T0}
 
     out = {}
     coef = {}
@@ -535,6 +536,7 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
             ok = np.abs(den) > 1e-300
             T_pol.append(np.where(ok, Tf * sp_i * Tb / np.where(ok, den, 1.0), 0.0))
         out['T'] = 0.5 * (T_pol[0] + T_pol[1])
+        out['Ts'], out['Tp'] = T_pol[0], T_pol[1]
     return out
 
 
@@ -625,6 +627,7 @@ def coherent_full_vec(n_list: list, d_list: list, theta0, wl_arr,
     Ts = power_T('s', res['s'][1], n_list[0], res['s'][2][0], n_list[-1], res['s'][2][-1])
     Tp = power_T('p', res['p'][1], n_list[0], res['p'][2][0], n_list[-1], res['p'][2][-1])
     out['T'] = 0.5 * (Ts + Tp)
+    out['Ts'], out['Tp'] = Ts, Tp
     return out
 
 

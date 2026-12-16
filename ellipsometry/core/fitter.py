@@ -1017,6 +1017,8 @@ class Fitter:
             nk_cache=self._nk_cache,
             backside=backside,
             nonideal=nonideal,
+            T_aoi_deg=float(getattr(self.T_data, 'angle', 0.0) or 0.0) if self.T_data is not None else 0.0,
+            T_pol=getattr(self.T_data, 'polarization', 'u') if self.T_data is not None else 'u',
         )
         return layers, res
 

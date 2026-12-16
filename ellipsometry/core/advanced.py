@@ -442,4 +442,5 @@ def drop_transmission(t: TransmissionData, bad) -> TransmissionData:
     keep = ~np.asarray(bad, bool)
     return TransmissionData(wavelength=t.wavelength[keep], T=t.T[keep], angle=t.angle,
                             sigma_T=t.sigma_T[keep] if t.sigma_T is not None else None,
-                            source=t.source, unit=t.unit, x_unit=t.x_unit)
+                            source=t.source, unit=t.unit, x_unit=t.x_unit,
+                            polarization=t.polarization)
