@@ -91,9 +91,10 @@ def make_sellmeier_csv(name: str, coeffs: list, wl_min_nm=150, wl_max_nm=5000):
             f.write(f'{w:.4f},{nn:.6f},{kk:.6f}\n')
     return path, len(wl_nm), (wl_nm[0], wl_nm[-1])
 
-# 別名：sapphire 即 Al2O3 (單晶剛玉)
+# 別名：sapphire 指單晶藍寶石 o 光（MaterialLibrary.get('sapphire') 也是這樣對應）。
+# 注意 Al2O3.csv（Boidin 2016）是非晶薄膜氧化鋁，n 比藍寶石低約 0.09，不能當藍寶石基板。
 ALIASES = {
-    'sapphire': 'Al2O3',
+    'sapphire': 'Sapphire_o_Sellmeier',
 }
 
 TAG_SUFFIX = {'primary': '', 'jc': '_JC', 'palik': '_Palik'}

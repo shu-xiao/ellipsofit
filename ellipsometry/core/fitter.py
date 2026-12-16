@@ -158,6 +158,20 @@ def check_tauc_lorentz_bounds(layers: list) -> list:
     return diags
 
 
+def check_substrate_material(config: dict) -> list:
+    """基板選 'Al2O3' 時提醒：materials/Al2O3.csv 是非晶 Al₂O₃ 薄膜（Boidin 2016，n≈1.69 @500 nm），
+    不是單晶藍寶石（n_o≈1.774）。拿它當藍寶石基板，70° 的 Ψ 會偏約 1.5–1.8°、T 偏約 2%。"""
+    layers = (config or {}).get('layers') or []
+    if not layers:
+        return []
+    mat = layers[-1].get('material') if isinstance(layers[-1], dict) else None
+    if isinstance(mat, str) and mat.strip().lower() == 'al2o3':
+        return ["Substrate 'Al2O3' uses amorphous thin-film alumina data (Boidin 2016, n≈1.69), "
+                "not single-crystal sapphire (n_o≈1.774); for sapphire use 'sapphire' / "
+                "'Sapphire_o_Sellmeier' (or 'sapphire_uniaxial' for c-cut)."]
+    return []
+
+
 def check_active_bounds(params_fit: lmfit.Parameters) -> list:
     """檢查擬合參數是否停在上下限邊界（active bound），回傳診斷警告清單。"""
     diags = []
@@ -1123,6 +1137,15 @@ class Fitter:
         fixed_below = layers_init[target_li + 1:-1]
         substrate = layers_init[-1]
         target_d = layers_init[target_li].thickness_nm
+        # 起點用目標層目前模型的 n, k：單角度逐點反演對厚膜有多重解，
+        # 從固定的 (1.5, 0.01) 出發常落在錯的分支（300 nm TiO2/Si 幾乎全錯）
+        init_nk = None
+        try:
+            nc0 = np.asarray(layers_init[target_li].material.n_complex(self.data.wavelength), dtype=complex)
+            if nc0.shape == self.data.wavelength.shape and np.all(np.isfinite(nc0)):
+                init_nk = np.column_stack([np.clip(nc0.real, 0.011, 9.99), np.clip(nc0.imag, 0.0, 19.99)])
+        except Exception:
+            init_nk = None
 
         eps_list = []
         for ai, aoi in enumerate(self.data.angles):
@@ -1132,6 +1155,7 @@ class Fitter:
             nk = invert_nk_pointbypoint(
                 psi_aoi, del_aoi, self.data.wavelength, aoi,
                 fixed_above, target_d, substrate,
+                initial_nk=init_nk,
                 verbose=False,
                 fixed_layers_below=fixed_below,
             )
@@ -1565,7 +1589,8 @@ class Fitter:
         resid_lag1 = float(np.mean(lag1_vals)) if lag1_vals else float('nan')
         resid_dw = float(np.mean(dw_vals)) if dw_vals else float('nan')
 
-        fit_warnings = check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
+        fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
+                        + check_substrate_material(self.config))
         if getattr(final_calc, 'approx_delta', False):
             fit_warnings.append(
                 "Intermediate incoherent film: Δ is approximated from the top coherent sub-stack only."

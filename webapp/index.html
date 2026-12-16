@@ -210,7 +210,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
   </div>
   <div id="imgInfo" class="note"></div>
   </div>
-  <div class="row" style="margin-top:8px"><button class="sm" id="demo">載入範例：40 nm 吸收膜 / 藍寶石（R + T）</button></div>
+  <div class="row" style="margin-top:8px"><button class="sm" id="demo">載入範例：40 nm 吸收膜 / Al₂O₃ 基板（R + T）</button></div>
   <div id="dataInfo" class="note"></div>
   <p class="note manual">入射角選擇與角度偏移在下方「進階」選單。</p>
  </section>
@@ -961,7 +961,7 @@ $('demo').onclick = async () => {
  const tb = new TextEncoder().encode(DEMO_T.trim()).buffer;
  try { await setTransmission({name:'demo_T.dat', bytes:tb}); } catch(e) {}
  await setReflection({name:'demo_R.dat', bytes});
- $('runInfo').textContent = '範例：1 mm 藍寶石上的 40 nm 吸收膜（Lorentz 振盪器，模擬的 R + T 資料）。模型用預設的 Drude + 2 Lorentz，按「Auto fit」或「開始擬合」試試，也可以到「拖曳調振盪器」分頁直接拖曳振盪器。';
+ $('runInfo').textContent = '範例：1 mm Al₂O₃ 基板（示範資料用非晶 Al₂O₃ 光學常數產生；真正的藍寶石請選「藍寶石 Sapphire」）上的 40 nm 吸收膜（Lorentz 振盪器，模擬的 R + T 資料）。模型用預設的 Drude + 2 Lorentz，按「Auto fit」或「開始擬合」試試，也可以到「拖曳調振盪器」分頁直接拖曳振盪器。';
 };
 $('fMat').onchange = async (e) => {
  for (const file of e.target.files) {
@@ -987,7 +987,8 @@ function prmRow(label, key, p, path) {
   <input type="number" step="any" value="${esc(p.max)}" data-p="${path}" data-f="max" placeholder="上限" aria-label="${esc(label)} 上限"></div>`;
 }
 const head = `<div class="prm head"><span></span><span>值</span><span>✓</span><span>下限</span><span>上限</span></div>`;
-const SUBS = [['Al2O3','藍寶石 Sapphire (Al₂O₃)'],['Sapphire_o_sell','藍寶石 o 光 Sellmeier（.mat）'],['Sapphire_tl','藍寶石 TL（.mat）'],['MgO','MgO'],['MgO_g','MgO（.mat）'],['Si','Si'],['Silicon','Si（.mat）'],['SiO2','SiO₂ 熔融石英'],['SiO2_thermal','熱氧化 SiO₂（.mat）'],['Glass_SodaLime','鈉鈣玻璃（窗玻璃、載玻片）'],['Glass_BK7','光學玻璃 N-BK7'],['Quartz_o','石英晶體（o 光）']];
+// Al2O3.csv 是非晶 Al₂O₃ 薄膜（Boidin 2016，n≈1.69），不是藍寶石（n_o≈1.774）：不列在常用基板，避免誤選
+const SUBS = [['Sapphire_o_Sellmeier','藍寶石 Sapphire（o 光，Malitson Sellmeier）'],['Sapphire_o_sell','藍寶石 o 光 Sellmeier（.mat）'],['Sapphire_tl','藍寶石 TL（.mat）'],['MgO','MgO'],['MgO_g','MgO（.mat）'],['Si','Si'],['Silicon','Si（.mat）'],['SiO2','SiO₂ 熔融石英'],['SiO2_thermal','熱氧化 SiO₂（.mat）'],['Glass_SodaLime','鈉鈣玻璃（窗玻璃、載玻片）'],['Glass_BK7','光學玻璃 N-BK7'],['Quartz_o','石英晶體（o 光）']];
 function matSelect(L, i) {
  const o = (m, label) => `<option value="${esc(m)}" ${m===L.material?'selected':''}>${esc(label || m)}</option>`;
  let opts = materials.map(m => o(m)).join('');
