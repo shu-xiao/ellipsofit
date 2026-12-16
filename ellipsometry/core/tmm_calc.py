@@ -60,6 +60,12 @@ class Layer:
     thickness_nm: float
     coherent: bool = True
 
+    def __post_init__(self):
+        # 負厚度或 NaN 在 TMM 裡也算得出「看似合理」的 Ψ/Δ（相位反向），不能默默接受
+        t = float(self.thickness_nm)
+        if not (t >= 0.0):
+            raise ValueError(f'膜層 {self.name!r} 的厚度必須 ≥ 0 nm（收到 {self.thickness_nm!r}）')
+
 
 @dataclass
 class TMMResult:

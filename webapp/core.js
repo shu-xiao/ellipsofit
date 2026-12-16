@@ -1178,7 +1178,12 @@ function prepare(R, Tdat, job) {
   return {d, T, sigT};
 }
 function toLayers(cfg) {
-  return cfg.layers.map((L) => ({name: L.name, material: L.material, thickness: L.thickness === 'infinite' || L.thickness == null ? Infinity : +L.thickness, coherent: L.coherent !== false}));
+  return cfg.layers.map((L) => {
+    const thickness = L.thickness === 'infinite' || L.thickness == null ? Infinity : +L.thickness;
+    // 和 tmm_calc.Layer 一致：負厚度或非數字會算出看似合理的 Ψ/Δ，直接報錯
+    if (!(thickness >= 0)) throw new Error(`膜層 ${L.name || ''} 的厚度必須 ≥ 0 nm（收到 ${L.thickness}）`);
+    return {name: L.name, material: L.material, thickness, coherent: L.coherent !== false};
+  });
 }
 function _expandFitPath(mat, path) {
   if (!path.includes('[*]')) return [path];

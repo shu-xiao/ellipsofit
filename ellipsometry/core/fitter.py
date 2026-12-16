@@ -290,8 +290,9 @@ def build_lmfit_parameters(config: dict) -> tuple[lmfit.Parameters, dict]:
             tname = f'L{li}__thickness'
             t = float(layer['thickness'])
             bounds = layer.get('thickness_bounds', [None, None])
+            lo = 0.0 if bounds[0] is None else max(float(bounds[0]), 0.0)   # 厚度不可為負
             params.add(tname, value=t,
-                       min=bounds[0] if bounds[0] is not None else 0.0,
+                       min=lo,
                        max=bounds[1] if bounds[1] is not None else np.inf,
                        vary=True)
             mapping[tname] = (li, None)   # None = thickness
@@ -1282,13 +1283,16 @@ class Fitter:
     # ---------- 主擬合驅動 ----------
 
     def _depol_residual(self, depol_frac):
-        """(%Depol_model − %Depol_data)/σ；資料 NaN 的點殘差為 0"""
+        """(%Depol_model − %Depol_data)/σ；資料 NaN 的點殘差為 0（不計）
+
+        模型值 NaN 而資料有值時保留 NaN：當成 0 會讓壞掉的模型看起來完美符合這一點（和 Ψ、Δ 的處理一致）。
+        """
         d = self.data.depol
         sd = self.data.sigma_depol
         sd = np.where(np.isfinite(sd) & (sd > 0), sd, self.sigma_depol) if sd is not None \
             else self.sigma_depol
         r = (100.0 * depol_frac - d) / sd
-        return np.where(np.isfinite(r), r, 0.0)
+        return np.where(np.isfinite(d), r, 0.0)
 
     def _wvase_residual_parts(self, psi_fit, delta_fit, T_fit, depol_fit=None):
         """WVASE MSE 用的殘差（(c−m)/σ，Δ 用 wrap，不含使用者角度/波長權重）
