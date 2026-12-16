@@ -321,8 +321,8 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
   <div id="plInfo" class="note"></div><div id="plPlot" class="mini" hidden></div>
  </details>
  <details class="panel adv" id="pbpBox">
-  <summary>逐點 n,k（Point-by-point）＋ KK 檢查</summary>
-  <p class="note">厚度和其他層固定在目前值，每個波長各自解 n,k（不靠色散模型），再檢查 ε₁ 能不能由 ε₂ 經 Kramers–Kronig 算出（範圍外的吸收用 ε∞、UV pole、IR pole 吸收）。不一致通常表示厚度錯、逐點解跳支，或模型漏了吸收峰。</p>
+  <summary>逐點 n,k（Point-by-point）＋ n,k 物理一致性（KK）</summary>
+  <p class="note">厚度和其他層固定在目前值，每個波長各自解 n,k（不靠色散模型），再檢查 ε₁ 能不能由 ε₂ 經 Kramers–Kronig 算出（量測範圍外的吸收用一組強度 ≥ 0 的 pole 表示）。不一致表示這組 n,k 不可能來自被動介質，常見原因是逐點解跳支或某段資料有問題。<b>它不能確認厚度</b>：薄金屬膜在厚度猜錯時反解出的 n,k 多半仍然一致。雜訊大時門檻會跟著放寬，小的偏差看不出來。</p>
   <div class="grid2"><div><label for="pbpLayer">膜層</label><select id="pbpLayer"></select></div></div>
   <div class="row" style="margin-top:8px"><button class="sm" id="btnPbp" disabled>逐點擬合並檢查</button></div>
   <div id="pbpInfo" class="note"></div><div id="pbpPlot" class="mini" hidden></div><div id="pbpKK" class="mini" hidden></div>
@@ -1692,9 +1692,8 @@ $('btnPbp').onclick = async () => {
  const layer = +$('pbpLayer').value, r = await advRun('pbp_kk', {layer}, $('pbpInfo')); if (!r) return;
  const x = toX(r.wavelength), kk = r.kk || {};
  $('pbpInfo').innerHTML = `厚度固定 ${fmt(r.thickness)} nm，${r.ok.filter(Boolean).length}/${r.ok.length} 點收斂（${r.elapsed.toFixed(1)} 秒）。` +
-  (kk.error ? esc(kk.error) : `KK 檢查：ε₁ 殘差 RMS ${fmt(kk.rms)}（相對 ${(100 * kk.rel_rms).toFixed(1)}%），` +
-   (kk.consistent ? '<b>一致</b>。' : `<span class="err">不一致</span>，偏最多在 ${fmt(kk.worst_wavelength)} nm 附近。`) +
-   `範圍外吸收：ε∞ ${fmt(kk.eps_inf)}，UV pole ${fmt(kk.uv_pole)} eV。`);
+  (kk.error ? esc(kk.error) : `n,k 物理一致性（KK）：ε₁ 相對殘差 ${(100 * kk.rel_rms).toFixed(2)}%（門檻 ${(100 * kk.tol).toFixed(2)}%，含逐點雜訊 ${(100 * kk.noise_rel).toFixed(2)}%），` +
+   (kk.consistent ? '<b>一致</b>（只說明 n,k 物理，不代表厚度正確）。' : `<span class="err">不一致</span>，偏最多在 ${fmt(kk.worst_wavelength)} nm 附近。`));
  $('pbpPlot').hidden = false;
  plotReact('pbpPlot', [{x, y: r.n, name: 'n 逐點', mode: 'markers', marker: {color: CD[0], size: 4}},
   {x, y: r.k, name: 'k 逐點', mode: 'markers', marker: {color: CD[2], size: 4, symbol: 'square'}, yaxis: 'y2'},

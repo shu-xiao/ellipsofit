@@ -29,7 +29,7 @@ ellipsofit 用來將光譜橢偏量測資料（反射 Ψ、Δ，與選填的正�
 - **Global fit**：排在第一個，卡在局部最小時開啟（Grid 或 Random，Random 建議 15–40 起點）。
 - **擬合範圍與穿透權重**：調整波長範圍（Range Select）與 T 權重 %。
 - **Auto fit 預設迭代次數**：調整 Quick / Full 粗掃與精修預設次數，並可一鍵還原預設。
-- **進階診斷**：Profile likelihood 信賴區間、逐點 n,k＋KK 檢查、厚度掃描、Hampel 異常點過濾、多樣品聯合擬合。
+- **進階診斷**：Profile likelihood 信賴區間、逐點 n,k＋n,k 物理一致性（KK，不能確認厚度）、厚度掃描、Hampel 異常點過濾、多樣品聯合擬合。
 - **報告匯出**：CSV 預設匯出「波長 + ε₁, ε₂ 或 n, k」，可勾選附加原始量測資料、擬合曲線、擬合參數與相關矩陣（含 UTF-8 BOM，Excel 開啟不亂碼）；另可匯出 HTML 報告列印成 PDF。
 
 ## 重要物理慣例

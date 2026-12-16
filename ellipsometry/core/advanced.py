@@ -12,7 +12,6 @@ from __future__ import annotations
 import copy
 
 import numpy as np
-from scipy.optimize import lsq_linear
 
 from .fitter import Fitter
 from .io import EllipsometryData, TransmissionData
@@ -135,62 +134,118 @@ def _profile_scan(f, param, values, base_params, max_iter, progress):
 
 
 # ---------------------------------------------------------------------------
-# 2. 逐點 n,k + Kramers–Kronig 一致性
+# 2. 逐點 n,k + Kramers–Kronig 物理一致性
 # ---------------------------------------------------------------------------
 
-def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
-    """檢查逐點 ε = (n + ik)² 是否滿足 KK
+KK_REL_TOL = 0.005
 
-    量測範圍外的吸收用三個線性項吸收掉：ε1 = ε∞ + KK[ε2 在範圍內] + A/(E_uv² − E²) − B/E²
-    （UV pole 位置在幾個候選中挑最好的，IR pole 在 E = 0）。殘差大或集中在某段，
-    表示逐點解不物理（多半是厚度錯、或有多重解跳支），或模型漏了吸收。
+
+def _nnls(A, b, max_iter=None, tol=None):
+    """非負最小平方 min ||Ax − b||, x ≥ 0（Lawson–Hanson active set）
+
+    自己寫而不用 scipy.optimize.nnls：scipy 1.12–1.14 的版本（網頁 Pyodide 釘 1.14.1）
+    在這類病態矩陣上會丟「Maximum number of iterations reached」，各版結果也不一致。
+    """
+    A = np.asarray(A, dtype=float)
+    b = np.asarray(b, dtype=float)
+    m, n = A.shape
+    max_iter = max_iter or 3 * n
+    tol = tol if tol is not None else 10 * np.finfo(float).eps * np.linalg.norm(A, 1) * max(m, n)
+    x = np.zeros(n)
+    P = np.zeros(n, dtype=bool)
+    w = A.T @ (b - A @ x)
+    for _ in range(max_iter):
+        if P.all() or np.max(w[~P]) <= tol:
+            break
+        j = np.argmax(np.where(P, -np.inf, w))
+        P[j] = True
+        while True:
+            z = np.zeros(n)
+            z[P] = np.linalg.lstsq(A[:, P], b, rcond=None)[0]
+            if np.all(z[P] > 0):
+                x = z
+                break
+            neg = P & (z <= 0)
+            alpha = np.min(x[neg] / (x[neg] - z[neg]))
+            x = x + alpha * (z - x)
+            P &= x > tol
+            x[~P] = 0.0
+        w = A.T @ (b - A @ x)
+    return x   # 「一致」門檻：RMS[(ε₁,KK − ε₁)/|ε|]
+
+
+def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
+    """檢查逐點 ε = (n + ik)² 是否可能來自被動（吸收 ≥ 0）的介質
+
+    ε₁(E) = 常數 + KK[量測範圍內的 ε₂] + Σ_j w_j /(P_j² − E²)，w_j ≥ 0
+
+    量測範圍外的吸收展開成一組固定位置的 pole（範圍下方含 E = 0 的 Drude 型 −1/E²，
+    範圍上方多個 UV pole），權重用 NNLS 鎖非負：任何被動介質在範圍外的 ε₂ ≥ 0
+    都能寫成這種形式，所以真正滿足 KK 的 ε 不會被誤判；而需要「負吸收」才能解釋的
+    ε₁（例如透明區的反常色散、ε₂ 解釋不了的凸起）會留下殘差。
+    範圍內的 ε₂ 在兩端各外延一小段（下端 10%、上端 5%）再截斷，讓截斷造成的
+    對數奇點落在資料點之外。
+
+    rel_rms = RMS[(ε₁,KK − ε₁)/|ε|]；noise_rel 由殘差的二階差分估逐點雜訊（推論：
+    平滑的系統偏差幾乎不進二階差分）。rel_rms < tol = KK_REL_TOL + 2·noise_rel 判為一致，
+    所以雜訊大時小的系統偏差看不出來（例如 0.5% 雜訊下 ~1% 的 ε₁ 凸起）。
+    注意：這只檢查 n,k 本身的物理一致性。對薄金屬膜，假設厚度錯了反解出的 n,k
+    多半仍然一致，所以不能拿來確認厚度。
     """
     wl = np.asarray(wavelength, dtype=float)
+    n = np.asarray(n, dtype=float)
+    k = np.asarray(k, dtype=float)
     ok = np.isfinite(wl) & (wl > 0) & np.isfinite(n) & np.isfinite(k)
     E = HC / wl[ok]
     order = np.argsort(E)
     E = E[order]
     if E.size < 5:
         raise ValueError('有效的逐點資料太少（< 5 點）')
-    eps = (np.asarray(n, dtype=float)[ok][order] + 1j * np.asarray(k, dtype=float)[ok][order]) ** 2
+    eps = (n[ok][order] + 1j * k[ok][order]) ** 2
     e1, e2 = eps.real, eps.imag
-    emax = float(E[-1])
-    h = emax / 4000.0
+    emin, emax = float(E[0]), float(E[-1])
+    lo_edge, hi_edge = 0.9 * emin, 1.05 * emax
+    top = 1.1 * emax
+    h = top / 4000.0
     Eg = np.arange(4001) * h
-    e2g = np.interp(Eg, E, e2, left=0.0, right=0.0)   # 範圍外設 0，交給 pole 項
+    e2g = np.interp(Eg, E, e2)
+    e2g[(Eg < lo_edge) | (Eg > hi_edge)] = 0.0
     kk = np.interp(E, Eg, kk_eps1_uniform(e2g, h))
-    best = None
-    emin = float(E[0])
-    # 量測範圍兩端把 ε2 截斷成 0，KK 會在端點附近多出對數項；把「端點階梯」的 KK
-    # （∝ ln|(Eₑ−E)/(Eₑ+E)|）也當成可調的基底吸收掉
-    with np.errstate(divide='ignore'):
-        step_hi = np.log(np.abs((emax + h - E) / (emax + h + E)))
-        step_lo = np.log(np.abs((E - emin + h) / (E + emin - h)))
-    for Euv in (uv_positions or [emax + d for d in (0.5, 1.5, 3.0, 6.0)]):
-        den = Euv ** 2 - E ** 2
-        if np.any(np.abs(den) < 1e-12):
-            continue
-        A = np.column_stack([np.ones_like(E), 1.0 / den, -1.0 / E ** 2, step_hi, step_lo])
-        # 被動介質要求 UV pole (coef[1] >= 0) 與 IR pole (coef[2] >= 0)；
-        # ε∞ 與端點階梯修正仍可為負值，不能全部鎖非負
-        lb = np.array([-np.inf, 0.0, 0.0, -np.inf, -np.inf])
-        ub = np.full(5, np.inf)
-        coef = lsq_linear(A, e1 - kk, bounds=(lb, ub)).x
-        fit = kk + A @ coef
-        rms = float(np.sqrt(np.mean((fit - e1) ** 2)))
-        if best is None or rms < best[0]:
-            best = (rms, Euv, coef, fit)
-    if best is None:
-        raise ValueError('所有候選 UV pole 位置都落在量測能量點上，無法進行 KK 擬合')
-    rms, Euv, coef, fit = best
-    scale = float(max(np.ptp(e1), np.max(np.abs(e2)), 1e-6))
-    rel = rms / scale
+
+    span = emax - emin
+    d = lo_edge * np.geomspace(1e-4, 1.0, 32)
+    lo_poles = np.unique(np.clip(np.concatenate([[0.0], lo_edge - d]), 0.0, lo_edge - h))
+    hi_poles = hi_edge + span * np.geomspace(1e-4, 50.0, 32)
+    if uv_positions:
+        hi_poles = np.concatenate([hi_poles, [p for p in uv_positions if p > hi_edge]])
+    poles = np.concatenate([lo_poles, hi_poles])
+    den = poles[None, :] ** 2 - E[:, None] ** 2
+    keep = np.all(np.abs(den) > 1e-12, axis=0)
+    poles, den = poles[keep], den[:, keep]
+    B = 1.0 / den
+    s = np.abs(B).max(axis=0)
+    B = B / s
+    A = np.column_stack([np.ones_like(E), -np.ones_like(E), B])   # 常數可正可負
+    c = _nnls(A, e1 - kk)
+    fit = kk + A @ c
+    w = c[2:] / s                                    # 各 pole 的實際權重（≥ 0）
     dev = fit - e1
+    absr = np.maximum(np.abs(eps), 1e-6)
+    rel = float(np.sqrt(np.mean((dev / absr) ** 2)))
+    rms = float(np.sqrt(np.mean(dev ** 2)))
+    # 逐點雜訊：殘差的二階差分（平滑的系統偏差幾乎不進來）；白雜訊時 Var(Δ²x) = 6σ²
+    d2 = np.diff(dev / absr, 2)
+    noise = float(np.sqrt(np.mean(d2 ** 2) / 6.0)) if d2.size else 0.0
+    tol = KK_REL_TOL + 2.0 * noise
+    is_hi = poles > emax
+    uv_pole = float(poles[is_hi][int(np.argmax(w[is_hi]))]) if np.any(w[is_hi] > 0) else float('nan')
     return {'E': E.tolist(), 'wavelength': (HC / E).tolist(), 'e1': e1.tolist(), 'e2': e2.tolist(),
-            'e1_kk': fit.tolist(), 'rms': rms, 'rel_rms': rel, 'uv_pole': Euv,
-            'eps_inf': float(coef[0]), 'uv_amp': float(coef[1]), 'ir_amp': float(coef[2]),
-            'worst_wavelength': float(HC / E[int(np.argmax(np.abs(dev)))]),
-            'consistent': bool(rel < 0.05)}
+            'e1_kk': fit.tolist(), 'rms': rms, 'rel_rms': rel, 'noise_rel': noise, 'tol': tol,
+            'uv_pole': uv_pole, 'eps_inf': float(c[0] - c[1]),
+            'uv_amp': float(np.sum(w[is_hi])), 'ir_amp': float(np.sum(w[~is_hi])),
+            'drude_amp': float(w[0]) if poles[0] == 0.0 else 0.0,
+            'worst_wavelength': float(HC / E[int(np.argmax(np.abs(dev) / absr))]),
+            'consistent': bool(rel < tol)}
 
 
 def pbp_with_kk(config: dict, data: EllipsometryData, layer: int, progress=None) -> dict:
