@@ -138,11 +138,11 @@ def check_tauc_lorentz_bounds(layers: list) -> list:
                 if e0 > 0.0:
                     if eg >= e0:
                         diags.append(
-                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): Eg ({eg:.4g} eV) >= E0 ({e0:.4g} eV)"
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): Eg ({eg:.4g} eV) >= E0 ({e0:.4g} eV)，超出 WVASE 允許範圍（ε2 在 Eg 以下為 0）"
                         )
                     if c >= 2.0 * e0:
                         diags.append(
-                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): C ({c:.4g} eV) >= 2·E0 ({2.0 * e0:.4g} eV)"
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): C ({c:.4g} eV) >= 2·E0 ({2.0 * e0:.4g} eV)，計算時 C 被夾到 2·E0，C 沒有作用"
                         )
         elif isinstance(mat, TaucLorentz):
             for oi, osc in enumerate(getattr(mat, 'oscillators', []) or []):
@@ -152,11 +152,11 @@ def check_tauc_lorentz_bounds(layers: list) -> list:
                 if e0 > 0.0:
                     if eg >= e0:
                         diags.append(
-                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): Eg ({eg:.4g} eV) >= E0 ({e0:.4g} eV)"
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): Eg ({eg:.4g} eV) >= E0 ({e0:.4g} eV)，超出 WVASE 允許範圍（ε2 在 Eg 以下為 0）"
                         )
                     if c >= 2.0 * e0:
                         diags.append(
-                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): C ({c:.4g} eV) >= 2·E0 ({2.0 * e0:.4g} eV)"
+                            f"{lname} oscillators[{oi}] (Tauc-Lorentz): C ({c:.4g} eV) >= 2·E0 ({2.0 * e0:.4g} eV)，計算時 C 被夾到 2·E0，C 沒有作用"
                         )
     return diags
 
