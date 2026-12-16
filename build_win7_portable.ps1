@@ -165,6 +165,13 @@ if (Test-Path $launcherSrc) {
 Write-Host "Running import sanity check with bundled Python..."
 & $pyExe -c "import numpy, scipy, lmfit, tmm, yaml; import ellipsometry.core.fitter; import webapp.desktop; print('Bundled Python check OK')"
 
+# 7b. License files go into dist before zipping (GPL-3.0 + third-party notices must ship inside the ZIP)
+foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.txt")) {
+    $src = Join-Path $RepoRoot $f
+    if (-not (Test-Path $src)) { throw "$f not found in repo root; refusing to package without license files" }
+    Copy-Item $src $DistDir -Force
+}
+
 # 8. Package portable ZIP
 if (-not $SkipZip) {
     $zipOut = Join-Path $RepoRoot "dist\ellipsofit-win7-x64-portable.zip"
@@ -173,4 +180,3 @@ if (-not $SkipZip) {
     Compress-Archive -Path $DistDir -DestinationPath $zipOut -CompressionLevel Optimal
     Write-Host "Done: $zipOut"
 }
-foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.txt")) { if (Test-Path (Join-Path $RepoRoot $f)) { Copy-Item (Join-Path $RepoRoot $f) $DistDir -Force } }

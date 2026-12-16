@@ -2,7 +2,7 @@
 
 > 網址：https://shu-xiao.github.io/ellipsofit/
 > 原始碼：https://github.com/shu-xiao/ellipsofit
-> 純瀏覽器本機運算（Pyodide + JS），資料不會上傳伺服器。
+> 瀏覽器本機運算（Pyodide + JS），量測資料不會上傳伺服器。唯一例外是選用的「AI 讀圖」：使用者自己填 API Key 後，選的圖片會直接送到所選服務商（Google Gemini、OpenAI 或 Anthropic）。
 
 ## 這是什麼工具？
 ellipsofit 用來將光譜橢偏量測資料（反射 Ψ、Δ，與選填的正向穿透 T）擬合到多層薄膜光學模型，求出薄膜厚度（nm）、光學常數（ε₁, ε₂, n, k）、帶隙 Eg（半導體）與參數不確定度（±90% FOM 與 ±90% 統計誤差），慣例對齊 WVASE。

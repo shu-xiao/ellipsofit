@@ -5,7 +5,7 @@ const PYO = new URL('pyodide/', self.location.href).href;
 const post = (m) => self.postMessage(m);
 // 第二次以後開頁不用重新下載：pyodide/ 底下的檔案（wasm、stdlib、wheel，共約 25 MB）存進瀏覽器 Cache Storage。
 // 換了 Pyodide 或 wheel 內容時改 PYO_CACHE 的版本號，舊快取會刪掉。瀏覽器不給用 Cache Storage 時（例如沙箱 iframe）照常下載。
-const PYO_CACHE = 'ef-pyodide-0.29.5-slim2';
+const PYO_CACHE = 'ef-pyodide-0.29.5-slim3';   // slim3：開啟完整性檢查，舊快取一律重抓
 let pyoCache = null;
 try {
   if (self.caches) pyoCache = caches.keys()
@@ -38,14 +38,32 @@ async function pyoFetch(url, input, init) {
 }
 // 開頁就先開始下載的 wheel（url → Promise<Uint8Array>）：loadPackage 來要同一個檔時直接用，不重複下載
 const prefetched = new Map();
+// loadPackage 會把 pyodide-lock.json 的 sha256 以 init.integrity（"sha256-<base64>"）傳進 fetch。
+// 這裡改寫了網址、也可能從預下載或 Cache Storage 取檔，瀏覽器不會替我們檢查，所以自己比對。
+// scipy wheel 在 build_bundle.py 瘦身後，lock 檔裡的 sha256 也一起改成瘦身後的值。
+async function checkSri(buf, integrity, name) {
+  const m = /^sha256-([A-Za-z0-9+/=]+)$/.exec(String(integrity || '').trim());
+  if (!m) return;
+  const dig = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+  let bin = ''; for (const b of dig) bin += String.fromCharCode(b);
+  if (btoa(bin) !== m[1]) throw new Error(name + ' 的 SHA-256 和 pyodide-lock.json 不符，檔案可能損毀或被竄改');
+}
 self.fetch = async (input, init) => {
   let url = typeof input === 'string' ? input : (input && input.url) || String(input);
   if (!url.startsWith(PYO)) return netFetch(input, init);
+  const integrity = init && init.integrity;
   // .whl 在主機上存成 .whl.wasm（見 build_bundle.py）：pyodide.loadPackage 照 pyodide-lock.json 要 .whl，這裡改寫網址
   if (url.split('?')[0].endsWith('.whl')) { url = url.split('?')[0] + '.wasm'; input = url; init = undefined; }
+  if (integrity && init) init = Object.assign({}, init, {integrity: undefined});
   const pre = prefetched.get(url);
-  if (pre) return new Response(await pre, {status: 200, headers: {'Content-Type': 'application/octet-stream'}});
-  return pyoFetch(url, input, init);
+  let r = pre ? new Response(await pre, {status: 200, headers: {'Content-Type': 'application/octet-stream'}})
+              : await pyoFetch(url, input, init);
+  if (integrity && r.ok) {
+    const buf = await r.arrayBuffer();
+    await checkSri(buf, integrity, url.split('/').pop().replace(/\.wasm$/, ''));
+    r = new Response(buf, {status: 200, headers: {'Content-Type': 'application/octet-stream'}});
+  }
+  return r;
 };
 // Pyodide 內部 fetch 失敗時是 unhandled rejection，不會讓 loadPyodide reject：在這裡接住，讓畫面顯示失敗而不是卡住
 self.addEventListener('unhandledrejection', (ev) => post({type: 'fatal', error: 'Pyodide 載入錯誤：' + String(ev.reason && ev.reason.message || ev.reason)}));
@@ -92,12 +110,12 @@ async function init() {
   // 只用 Pyodide 公開 API（不碰 py._api，升級 Pyodide 時才不會無聲壞掉）：
   //  - numpy / scipy / pyyaml（含 .so）走 loadPackage：照 pyodide-lock.json 解依賴、解壓並載入動態函式庫；
   //    檔案由上面的 self.fetch 提供（.whl → .whl.wasm、用預先下載好的內容）。
-  //    scipy wheel 在 build_bundle.py 裡瘦身過，sha256 和 lock 檔不同，所以關掉 checkIntegrity。
+  //    完整性檢查保持開啟：build_bundle.py 瘦身 scipy 後已把 lock 檔的 sha256 換成瘦身後的值，上面的 self.fetch 會比對。
   //  - uncertainties 是純 Python（沒有 .so）：lock 檔仍列著舊的 future 依賴，改用 unpackArchive 解到 site-packages。
   const pkgs = ['numpy', 'scipy', 'pyyaml'];
   post({type: 'status', text: '安裝 ' + pkgs.join(' / '), step: 2.5});
   const errs = [];
-  await py.loadPackage(pkgs, {checkIntegrity: false, messageCallback: () => {}, errorCallback: (m) => errs.push(m)});
+  await py.loadPackage(pkgs, {checkIntegrity: true, messageCallback: () => {}, errorCallback: (m) => errs.push(m)});
   const missing = pkgs.filter((p) => !(p in py.loadedPackages));
   if (missing.length) throw new Error('安裝 ' + missing.join(', ') + ' 失敗' + (errs.length ? '：' + errs.join('；') : ''));
   const pure = WHEELS.filter((w) => w.endsWith('-none-any.whl'));

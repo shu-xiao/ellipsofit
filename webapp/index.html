@@ -163,7 +163,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
 <body>
 <noscript><section style="max-width:860px;margin:16px auto;padding:16px;border:1px solid #ccc;border-radius:8px">
  <h2>ellipsofit 使用說明（給無 JS 瀏覽器與 AI 讀取）</h2>
- <p>ellipsofit 是純瀏覽器運算的光譜橢偏（Spectroscopic Ellipsometry）擬合工具（Pyodide + JS），資料不會上傳。完整 AI 指南請見 <a href="llms.txt">llms.txt</a>。</p>
+ <p>ellipsofit 是純瀏覽器運算的光譜橢偏（Spectroscopic Ellipsometry）擬合工具（Pyodide + JS），量測資料不會上傳；只有選用的「AI 讀圖」會把你選的圖片送到你填 API Key 的服務商。完整 AI 指南請見 <a href="llms.txt">llms.txt</a>。</p>
  <ol>
   <li><b>上傳資料</b>：支援 WVASE 匯出 .dat（Ψ, Δ, T，含 nm / eV / Å / µm / cm⁻¹）、簡易兩欄／寬格式／ΨΔ 分開檔（預設 nm，表頭含 eV 自動換算），或按「曲線圖取點（本機）」／Ctrl+V 貼上曲線截圖直接數位化。</li>
   <li><b>Auto fit</b>：選基板與薄膜類別（金屬／半導體／絕緣體），按「開始 Auto fit」。Quick 會先套用建議模型並在背景精修 MSE 前 3 名候選與粗糙層 EMA／補振盪器變體；Full 採由簡入繁逐步建模。</li>
@@ -613,6 +613,17 @@ function defaultModel() {
 let model = migrateModel(load('ef_model')) || defaultModel();
 clearDemoSub();
 let materials = ['air','Si'];
+// 內建材料名稱（小寫）：上傳的材料檔撞名時改名成 <名稱>_user，不讓它無聲取代內建材料（Python 端也會拒絕撞名）
+const builtinMatNames = new Set(['air', 'sapphire', 'sapphire_uniaxial', 'al2o3_uniaxial']);
+function noteBuiltinMats(names) {
+ const user = new Set(uploaded.mats.map((f) => String(f.stem).toLowerCase()));
+ for (const n of names || []) { const l = String(n).toLowerCase(); if (!user.has(l)) builtinMatNames.add(l); }
+}
+function safeMatStem(stem) {
+ let s = String(stem), i = 1;
+ while (builtinMatNames.has(s.toLowerCase())) { s = `${stem}_user${i > 1 ? i : ''}`; i++; }
+ return s;
+}
 let dataInfo = null, lastRes = null, undoModel = null, autoGen = 0, autoBaseModel = null;
 // ready：JS 計算核心（材料庫）可用；pyReady：Python（Pyodide）可用，只有擬合、Auto fit、多樣品等才需要
 let worker = null, ready = false, pyReady = false, busy = false, seq = 0;
@@ -712,7 +723,7 @@ async function afterReady(w) {
   try { await rawCall('load_sample', [s.name, await rawCall('upload', s.R), 'R']); if (worker !== w) return; if (s.T) await rawCall('load_sample', [s.name, await rawCall('upload', s.T), 'T']); } catch(e) {}
   if (worker !== w) return;
  }
- try { const ms = await rawCall('materials', []); if (worker !== w) return; materials = [...new Set([...materials, ...ms])].sort(); } catch(e) {}
+ try { const ms = await rawCall('materials', []); if (worker !== w) return; noteBuiltinMats(ms); materials = [...new Set([...materials, ...ms])].sort(); } catch(e) {}
  if (worker !== w) return;
  pyReady = true; $('prog').style.width = '0';
  setStatus('Python 已就緒（可以擬合）');
@@ -726,7 +737,7 @@ async function initJs() {
  try {
   const r = await fetch('jsmat.json'); if (!r.ok) throw new Error('HTTP ' + r.status);
   EFCore.loadLibrary(await r.json());
-  materials = EFCore.materialNames();
+  materials = EFCore.materialNames(); noteBuiltinMats(materials);
   ready = true;
   setStatus('可以開始了：預覽和手動調參立即可用，Python 在背景載入中');
   syncAutoMode(); renderLayers(); setButtons();
@@ -978,13 +989,14 @@ $('demo').onclick = async () => {
 };
 $('fMat').onchange = async (e) => {
  for (const file of e.target.files) {
-  const f = await readFile(file); f.stem = file.name.replace(/\.[^.]+$/, '');
+  const f = await readFile(file); const rawStem = file.name.replace(/\.[^.]+$/, ''); f.stem = safeMatStem(rawStem);
   try {
    if (/\.csv$/i.test(file.name)) {
     const t = EFCore.parseCsvTable(new TextDecoder().decode(f.bytes)); EFCore.registerTable(f.stem, t.wl, t.n, t.k);
     if (pyReady) { const p = await rawCall('upload', f); await rawCall('register_material', [f.stem, p]); }
    } else { const p = await call('upload', f); await call('register_material', [f.stem, p]); }   // .mat 交給 Python 解析
-   uploaded.mats.push(f); if (!materials.includes(f.stem)) materials = [...materials, f.stem].sort(); setStatus(`材料 ${f.stem} 已加入`); renderLoadedFiles();
+   uploaded.mats.push(f); if (!materials.includes(f.stem)) materials = [...materials, f.stem].sort();
+   setStatus(f.stem !== rawStem ? `材料 ${rawStem} 和內建材料同名，已改名為 ${f.stem} 加入（內建的 ${rawStem} 不變）` : `材料 ${f.stem} 已加入`); renderLoadedFiles();
   }
   catch(err) { setStatus(`材料 ${file.name} 讀取失敗：${err.error||err.message||err}`); }
  }
@@ -1987,11 +1999,12 @@ async function callByokJson(prompt, images, fast) {
  const reqOnce = async (mName) => {
   let resp, data;
   if (cfg.provider === 'gemini') {
-   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mName)}:generateContent?key=${encodeURIComponent(cfg.key)}`;
+   // 金鑰放 x-goog-api-key header，不放網址：網址會留在瀏覽器紀錄、代理伺服器與錯誤訊息裡
+   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mName)}:generateContent`;
    const parts = [{text: prompt}, ...encoded.map(im => ({inline_data: {mime_type: im.mime, data: im.b64}}))];
    resp = await fetch(url, {
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers: {'Content-Type': 'application/json', 'x-goog-api-key': cfg.key},
     body: JSON.stringify({contents: [{parts}], generationConfig: {responseMimeType: 'application/json', temperature: 0.1}})
    });
    data = await resp.json().catch(() => ({}));
@@ -3626,7 +3639,7 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  const pData = proj.data || {};
  for (const m of (pData.mats || [])) {
   if (!m || !m.b64) continue;
-  const f = {name: m.name || `${m.stem || 'mat'}.csv`, stem: m.stem || String(m.name || 'mat').replace(/\.[^.]+$/, ''), bytes: b64ToAb(m.b64)};
+  const f = {name: m.name || `${m.stem || 'mat'}.csv`, stem: safeMatStem(m.stem || String(m.name || 'mat').replace(/\.[^.]+$/, '')), bytes: b64ToAb(m.b64)};
   try {
    if (/\.csv$/i.test(f.name)) {
     const t = EFCore.parseCsvTable(new TextDecoder().decode(f.bytes));
