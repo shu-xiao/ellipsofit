@@ -1511,7 +1511,7 @@ function showResult() {
    k.push(`<div title="Durbin-Watson（白雜訊≈2；<1.2 代表殘差具明顯正自相關，誤差棒可能偏樂觀），lag-1 自相關 = ${l1}">殘差 DW<b${dwWarn}>${dw.toFixed(2)}</b></div>`);
   }
  }
- $('kpis').innerHTML = k.join('') + (r.kind === 'fit' && Array.isArray(r.warnings) && r.warnings.length
+ $('kpis').innerHTML = k.join('') + (Array.isArray(r.warnings) && r.warnings.length
   ? `<div class="note" style="flex-basis:100%;color:var(--bad);margin:4px 0 0">⚠ 診斷警告：${r.warnings.map(w => esc(w)).join('；')}</div>` : '');
  if (r.kind === 'fit') {
   // 停在上下限、或 ±90% 比值本身大很多（幾乎無約束）就標出來
@@ -2850,6 +2850,10 @@ function computeCandLight(c, bestMse) {
  if (mse > 5.0 || mc > 0.95 || (bestMse != null && isFinite(bestMse) && bestMse > 0 && mse > 1.5 * bestMse)) return 'yellow';
  return 'green';
 }
+function autofitErrorsHtml(out) {
+ const errs = (out && Array.isArray(out.errors)) ? out.errors : [];
+ return errs.length ? `<div class="note" style="color:var(--warn,#d97706)">⚠ 有些起點或變體擬合失敗、已略過（結果可能不完整）：${errs.map(esc).join('；')}</div>` : '';
+}
 function candStatusTag(c) {
  if (c.fullState === 'done') return '<span class="tag fullDone">✓ 已完整擬合</span>';
  if (c.fullState === 'running') return `<span class="tag fullRun">完整擬合中 ${Math.round(c.fillPct || 10)}%</span>`;
@@ -2863,7 +2867,7 @@ function candCardHtml(c, i, isRec, bestMse) {
  const cls = ['cand', i === appliedCandIdx ? 'applied' : '', c.fullState === 'done' ? 'full-done' : '', c.fullState === 'running' ? 'filling' : ''].filter(Boolean).join(' ');
  const style = c.fullState === 'running' ? ` style="--fill:${Math.round(c.fillPct || 10)}%"` : '';
  return `<div class="${cls}" data-ci="${i}"${style}><div class="cand-hd"><button class="sm" data-cand="${i}">套用</button><span class="mId">${candIdTag(c, i)}</span><span>${LIGHT[light] || ''}</span><b>${esc(c.label)}${eg != null ? `（Eg ${eg.toFixed(2)} eV）` : ''}</b>${tag}${candStatusTag(c)}</div>` +
-  `<div class="cand-st">厚度 <b>${fmt(c.thickness)} nm</b> · MSE <b>${fmt(c.mse)}</b>${egTxt} · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span></div>` +
+  `<div class="cand-st">厚度 <b>${fmt(c.thickness)} nm</b>${c.thk_sys && c.thk_sys.total != null ? `<span title="固定參數（${esc(Object.keys(c.thk_sys.shifts || {}).join('、'))}）讓厚度移動的量；FOM 誤差棒不含這部分" style="${c.thk_sys.exceeds_fom ? 'color:var(--bad)' : ''}">（固定參數 ±${fmt(c.thk_sys.total)} nm）</span>` : ''} · MSE <b>${fmt(c.mse)}</b>${egTxt} · ΔAIC ${fmt(c.dAIC)} · ${c.n_param} 個參數 · 最大相關 <span style="${(c.max_corr||0) > 0.98 ? 'color:var(--bad)' : ''}">${Math.min(c.max_corr || 0, 1).toFixed(3)}</span></div>` +
   `<div class="cand-why">${esc((c.reasons || []).join('；'))}</div></div>`;
 }
 let appliedCandIdx = -1;
@@ -3118,6 +3122,7 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  const added = ex.candidates || [];
  if (!added.length) {
   box.textContent = ex.skipped ? `背景進階測試略過：${ex.reason || ''}` : `背景進階測試完成（${(ex.elapsed || 0).toFixed(1)} 秒），沒有額外候選。`;
+  if (!ex.skipped) box.insertAdjacentHTML('beforeend', autofitErrorsHtml(ex));
   return;
  }
  const startIdx = autoCands.length;
@@ -3131,6 +3136,7 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  } else {
   box.textContent = `背景進階測試完成（${ex.elapsed.toFixed(1)} 秒，已測：${(ex.tested || []).join('、')}），已併入下方候選清單並依 MSE 排序。`;
  }
+ box.insertAdjacentHTML('beforeend', autofitErrorsHtml(ex));
 }
 async function autoB(extra) {
  ensureFilm();
@@ -3156,7 +3162,12 @@ async function autoB(extra) {
   bestIdx = autoCands.findIndex(c => c.recommended);
   if (bestIdx < 0 && autoCands.length) bestIdx = 0;
   appliedCandIdx = bestIdx;
-  $('autoInfo').innerHTML = `<b>逐步建模完成</b>（${out.elapsed.toFixed(0)} 秒）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方可隨時切換其他候選：` +
+  if (!autoCands.length) {
+   $('autoInfo').innerHTML = `<b>逐步建模沒有產生任何候選</b>（${out.elapsed.toFixed(0)} 秒），模型沒有變更。` + autofitErrorsHtml(out);
+   bestIdx = -1;
+   return;
+  }
+  $('autoInfo').innerHTML = `<b>逐步建模完成</b>（${out.elapsed.toFixed(0)} 秒）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方可隨時切換其他候選：` + autofitErrorsHtml(out) +
    `<div id="applyNote"></div>` +
    `<div id="fullCands"></div>` +
    `<div class="note" style="margin-top:6px">燈號：🟢 收斂良好（MSE ≤ 5 且相關 ≤ 0.95）；🟡 可用但要留意（MSE 5–10、相關 > 0.95 或比最佳 MSE 高 1.5 倍以上）；🔴 不建議採用（MSE > 10 或未通過篩選）。</div>`;
@@ -3343,12 +3354,12 @@ async function autoQ() {
   autoCands.length = 0;
   out.candidates.forEach((c, i) => autoCands.push({...c, modelId: i + 1, film, quick: true, subOpaque: out.substrate_opaque}));
   const L = model.layers[film]; best = autoCands[0] || null;
-  $('autoInfo').innerHTML = !best ? 'Quick auto fit 沒有找到可用的結果' :
+  $('autoInfo').innerHTML = !best ? 'Quick auto fit 沒有找到可用的結果' + autofitErrorsHtml(out) :
    `<b>Quick auto fit 完成</b>（${out.elapsed.toFixed(0)} 秒${out.substrate_opaque ? '，基板當不透明' : ''}）。已自動套用建議模型到「${esc(L.name || 'L'+film)}」，下方依 MSE 排行可隨時切換：` +
    `<div id="applyNote"></div><div id="bgAltNote" class="bgNote"></div><div id="bgExtraNote" class="bgNote"></div>` +
    `<div id="quickCands"></div>` +
-   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.95、MSE > 5、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、或另一個厚度起點 MSE 差不多，可能有多重解）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或 MSE > 10）。每張卡片最下面一行是原因。</div>` +
-   (best.advice ? `<div>${esc(best.advice)}</div>` : '');
+   `<div>燈號：🟢 檢查全部通過；🟡 可用但要留意（參數相關 > 0.95、MSE > 5、厚度和猜測差 3 倍以上、金屬厚度超過約 100 nm（只有光學常數可信）、另一個厚度起點 MSE 差不多（可能有多重解）、ΔAIC 比最佳候選差 10 以上、或固定參數（薄中間層厚度 ±1 nm、入射角 ±0.2°）讓厚度移動超過擬合誤差與厚度 2% 的較大者）；🔴 不建議採用（ε₂ 出現負值、參數停在上下限、或 MSE > 10）。每張卡片最下面一行是原因。</div>` +
+   (best.advice ? `<div>${esc(best.advice)}</div>` : '') + autofitErrorsHtml(out);
   appliedCandIdx = 0;
   renderQuickCands();
  } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }

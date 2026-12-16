@@ -208,10 +208,17 @@ function poleMerge(base, ov) {
   return Object.assign(out, ov || {});
 }
 
+// simulate() 期間收集 Tauc-Lorentz 超出 WVASE 區間的提醒（同 Python fitter.check_tauc_lorentz_bounds）
+let _tlNotes = null;
+function _tlNote(msg) { if (_tlNotes && !_tlNotes.includes(msg)) _tlNotes.push(msg); }
 function taucLorentz(E, A, E0, Cc, Eg) {
   if (A === 0 || !(E0 > 0) || Math.abs(Cc) < 1e-12) return E.map(() => C(0, 0));
+  const g4 = (x) => +x.toPrecision(4);
+  if (Eg >= E0) _tlNote(`Tauc-Lorentz: Eg (${g4(Eg)} eV) >= E0 (${g4(E0)} eV)，超出 WVASE 允許範圍（ε2 在 Eg 以下為 0）`);
+  if (Math.abs(Cc) >= 2 * E0) _tlNote(`Tauc-Lorentz: C (${g4(Math.abs(Cc))} eV) >= 2·E0 (${g4(2 * E0)} eV)，計算時 C 被夾到 2·E0，C 沒有作用`);
+  // 同 Python oscillators.tauc_lorentz_eps：Eg ≥ E0 照公式算（不夾），C ≥ 2E0 公式不成立只能夾到 2E0
   Cc = Math.min(Math.abs(Cc), 2 * E0 * (1 - 1e-9));
-  Eg = Math.max(Math.min(Eg, E0 * (1 - 1e-9)), 0);
+  Eg = Math.max(Eg, 0);
   const alpha = Math.sqrt(4 * E0 * E0 - Cc * Cc), gamma2 = E0 * E0 - Cc * Cc / 2;
   const L1 = Math.log((E0 * E0 + Eg * Eg + alpha * Eg) / (E0 * E0 + Eg * Eg - alpha * Eg));
   const AT = Math.PI - Math.atan((2 * Eg + alpha) / Cc) + Math.atan((alpha - 2 * Eg) / Cc);
@@ -1210,9 +1217,14 @@ function simulate(job, R, Tdat) {
   }
   const layers = toLayers(cfg);
   const back = mo.backside_reflections === 'inf' ? Infinity : +(mo.backside_reflections || 0);
-  const res = calculate(layers, d.wavelength, d.angles.map((a) => a + (+mo.angle_offset || 0)),
-    {nBack: back, firstFrac: mo.first_reflection ?? 1, wantT: T != null, thkuni: mo.thickness_nonuniformity,
-     tAoi: (Tdat && Tdat.angle) || 0, tPol: (Tdat && Tdat.polarization) || 'u'});
+  const warnings = [];
+  _tlNotes = warnings;
+  let res;
+  try {
+    res = calculate(layers, d.wavelength, d.angles.map((a) => a + (+mo.angle_offset || 0)),
+      {nBack: back, firstFrac: mo.first_reflection ?? 1, wantT: T != null, thkuni: mo.thickness_nonuniformity,
+       tAoi: (Tdat && Tdat.angle) || 0, tPol: (Tdat && Tdat.polarization) || 'u'});
+  } finally { _tlNotes = null; }
   // WVASE MSE（fitter._compute_wvase_mse，不含 %Depol）
   const w = (cfg.fit || {}).weighting || {}, M = varyNames(cfg).length;
   const safeSig = (v, fb) => (v != null && isFinite(v) && v > 0) ? v : fb;
@@ -1249,7 +1261,7 @@ function simulate(job, R, Tdat) {
     psi_fit: res.psi, delta_fit: res.delta, T_meas: T, T_fit: T ? res.T : null,
     mse: fin(Math.sqrt(mse2)),
     nk: res.nk.map((a, i) => ({index: i, name: layers[i].name, n: a.map((x) => x.re), k: a.map((x) => x.im), thickness: isFinite(layers[i].thickness) ? layers[i].thickness : null})),
-    vary: varyNames(cfg), engine: 'js',
+    vary: varyNames(cfg), engine: 'js', warnings,
   };
 }
 

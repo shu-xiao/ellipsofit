@@ -82,7 +82,11 @@ JOBS = [
     _job([_osc_film('qc', [{'type': 'drude_qc', 'amp': 121.7, 'br': 1.86, 'Q': 0.75, 'temp': 300.0},
                            {'type': 'lorentz', 'amp': 5.0, 'en': 5.6, 'br': 2.4}], e1=1.6, thk=10.0)],
          sub='Si', angles=[55.0, 65.0, 75.0]),
+    # Tauc-Lorentz 的 Eg 大於 E0（WVASE 不允許）：兩邊都照公式算、不再把 Eg 夾到 E0，並且都要警告
+    _job([_osc_film('tl', [{'type': 'tauc_lorentz', 'amp': 80.0, 'en': 3.0, 'br': 2.0, 'Eg': 4.0}],
+                    e1=1.5, thk=40.0)], sub='Si', angles=[70.0]),
 ]
+TL_BAD_JOB = len(JOBS) - 1
 
 E = list(np.round(np.linspace(0.5, 6.5, 121), 6))
 EPS = [{'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5, 'style': 0},
@@ -95,6 +99,7 @@ EPS = [{'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5, 'style': 0},
        {'type': 'drude_qc', 'amp': 90.0, 'br': 0.9, 'Q': 0.5, 'temp': 0.0},
        {'type': 'drude_qc', 'amp': 60.0, 'br': 2.2, 'Q': 0.0},
        {'type': 'tauc_lorentz', 'amp': 100.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.5},
+       {'type': 'tauc_lorentz', 'amp': 100.0, 'en': 3.0, 'br': 2.0, 'Eg': 4.0},
        {'type': 'cody_lorentz', 'amp': 100.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.5, 'Ep': 1.0, 'Et': 0.1, 'Eu': 0.05},
        {'type': 'tolo', 'amp': 1.0, 'elo': 0.12, 'blo': 0.01, 'en': 0.1, 'br': 0.01},
        {'type': 'cpm0', 'amp': 5.0, 'en': 3.0, 'br': 0.5},
@@ -281,3 +286,13 @@ def test_transmission_unit_detection_matches_python(tmp_path):
         py_t = read_transmission(p, unit=unit)
         assert js_t['unit'] == py_t.unit
         np.testing.assert_allclose(js_t['T'], py_t.T, rtol=1e-12, atol=1e-12)
+
+
+def test_tauc_lorentz_eg_above_e0_warns_on_both_sides(both):
+    js, py = both
+    for side in (js, py):
+        sim = side['sims'][TL_BAD_JOB]
+        assert any('Eg' in w and 'WVASE' in w for w in sim['warnings']), sim['warnings']
+    for i, _ in enumerate(JOBS[:TL_BAD_JOB]):
+        assert not any('Tauc-Lorentz' in w for w in py['sims'][i]['warnings'])
+        assert not any('Tauc-Lorentz' in w for w in js['sims'][i]['warnings'])

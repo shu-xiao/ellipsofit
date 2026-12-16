@@ -31,6 +31,7 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import functools
 from typing import Callable, Optional
 
 import numpy as np
@@ -42,10 +43,79 @@ from .fitter import (Fitter, _delta_residual, _sincos_magnitude,
                      model_option_values)
 from .io import EllipsometryData, TransmissionData
 from .tmm_vec import (_beam_weight_sum, _coh_r_sp_parratt, _iface,
-                      coh_rt_vec, forward_cos, stokes_to_ellips)
+                      coh_rt_vec, forward_cos, forward_cos_uniaxial,
+                      stokes_to_ellips)
 from .units import HC_eVnm
 
 HC = HC_eVnm
+
+
+# ---------------------------------------------------------------------------
+# 擬合失敗回報：單一起點／變體擬合失敗可以略過，但要記下來交給使用者
+# ---------------------------------------------------------------------------
+
+class AutofitError(RuntimeError):
+    """Auto fit 每個起點都失敗，沒有任何候選"""
+
+
+# 這些例外代表程式或設定錯誤（找不到材料檔、參數名稱打錯、型別錯…），換個起點也一樣會錯，
+# 所以不略過、直接拋給呼叫端；其他例外（數值發散、矩陣奇異、參數超出定義域）才當成擬合失敗略過。
+_RERAISE = (TypeError, AttributeError, NameError, KeyError, IndexError, ImportError,
+            AssertionError, NotImplementedError, OSError)
+
+_STEP_NAME = {
+    'quick_autofit': 'Quick', 'quick_extra_variants': 'Quick 背景變體',
+    'staged_autofit': 'Full', 'staged_simple': 'Full 由簡入繁', 'staged_drude_lorentz': 'Full Drude + Lorentz',
+    '_scan_thickness_genosc': '厚度起點掃描', '_thickness_dielectric': '定厚度（介電）',
+    '_prune_oscillators': '拿掉多餘振盪器', 'point_by_point': '逐點 n,k',
+    '_point_by_point_fallback': '逐點 n,k', 'fit_to_eps': '振盪器對逐點 ε 擬合',
+}
+
+_ERRLOG: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar('autofit_errors', default=None)
+
+
+def _note_error(where: str, ex: BaseException, record: bool = True) -> None:
+    """在 except 區塊裡呼叫：設定／程式錯誤直接重新拋出，擬合失敗記到這次 Auto fit 的 errors"""
+    if isinstance(ex, _RERAISE):
+        raise ex
+    log = _ERRLOG.get()
+    if record and log is not None:
+        log.append(f'{_STEP_NAME.get(where, where)}：{type(ex).__name__}: {ex}')
+
+
+def _summarize_errors(log: list, limit: int = 8) -> list:
+    """同樣的訊息合併成一行並註明次數（逐點 n,k 可能每個波長各失敗一次）"""
+    counts: dict = {}
+    for m in log:
+        counts[m] = counts.get(m, 0) + 1
+    out = [m if n == 1 else f'{m}（{n} 次）' for m, n in counts.items()]
+    if len(out) > limit:
+        out = out[:limit] + [f'…另有 {len(out) - limit} 種錯誤']
+    return out
+
+
+def _reports_errors(fn=None, *, raise_if_empty: bool = True):
+    """公開的 Auto fit 函式：收集略過的擬合失敗放進 out['errors']；
+    raise_if_empty 時，因為擬合失敗而沒有任何候選就拋 AutofitError（不再回傳空結果假裝成功）"""
+    if fn is None:
+        return functools.partial(_reports_errors, raise_if_empty=raise_if_empty)
+
+    @functools.wraps(fn)
+    def wrap(*a, **k):
+        if _ERRLOG.get() is not None:      # 巢狀呼叫：沿用外層的紀錄
+            return fn(*a, **k)
+        log: list = []
+        tok = _ERRLOG.set(log)
+        try:
+            out = fn(*a, **k)
+        finally:
+            _ERRLOG.reset(tok)
+        if isinstance(out, dict):
+            out['errors'] = _summarize_errors(log)
+            if raise_if_empty and log and not out.get('candidates') and not out.get('skipped'):
+                raise AutofitError('所有起點都擬合失敗，沒有任何候選。第一個錯誤：' + log[0])
+        return out
+    return wrap
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +417,8 @@ def _scan_thickness_genosc(cfg, idx, data, T, e1_0, oscs0, grid, say, tag,
             r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, oscs0), th, True), ds, Ts,
                      max_iter=coarse_iter, coarse=True)
             pool.append((r, _read_back(r, idx, e1_0, oscs0)))
-        except Exception:
+        except Exception as ex:
+            _note_error('_scan_thickness_genosc', ex)
             pass
         if not fix_first:
             continue
@@ -359,7 +430,8 @@ def _scan_thickness_genosc(cfg, idx, data, T, e1_0, oscs0, grid, say, tag,
             r2 = _fit(_with_film(cfg, idx, genosc_spec(e1f, of), th, True), ds, Ts,
                       max_iter=coarse_iter, coarse=True)
             pool.append((r2, _read_back(r2, idx, e1f, of)))
-        except Exception:
+        except Exception as ex:
+            _note_error('_scan_thickness_genosc', ex)
             pass
     pool = [p for p in pool if np.isfinite(p[0].mse) and p[1][0] is not None]
     if not pool:
@@ -372,7 +444,8 @@ def _scan_thickness_genosc(cfg, idx, data, T, e1_0, oscs0, grid, say, tag,
         try:
             e10, o0 = _clip_rep(e10, o0)
             rf = _fit(_with_film(cfg, idx, genosc_spec(e10, o0), t0, True), data, T, max_iter=refine_iter)
-        except Exception:
+        except Exception as ex:
+            _note_error('_scan_thickness_genosc', ex)
             continue
         tf, e1f, of = _read_back(rf, idx, e10, o0)
         paths.append((rf, float(tf if tf is not None else t0), e1f, of))
@@ -425,7 +498,8 @@ def _prune_oscillators(r, state, oscs_of, drop, refit, corr_of, say, tag):
         for j in cand:
             try:
                 rj, sj = refit(drop(state, j))
-            except Exception:
+            except Exception as ex:
+                _note_error('_prune_oscillators', ex)
                 continue
             if not np.isfinite(rj.mse):
                 continue
@@ -476,7 +550,8 @@ def _thickness_dielectric(cfg, idx, data, T, say, o=None):
         say(f'定厚度（介電，{lo:.0f} nm 以上透明區）：起點 {th} nm（{k+1}/{len(grid)}）')
         try:
             results.append(_fit(_with_film(cfg, idx, mat, th, True), d, t, max_iter=15, coarse=True))
-        except Exception:
+        except Exception as ex:
+            _note_error('_thickness_dielectric', ex)
             continue
     if not results:
         return None
@@ -564,7 +639,8 @@ def _point_by_point_fallback(cfg, idx, data, thk, nk0, order, say=None):
             r = _fit(_with_film(cfg, idx, mat, thk, False), d1, t1, max_iter=25)
             n, k = r.params[f'L{idx}__n'], r.params[f'L{idx}__k']
             n_out[i], k_out[i], ok[i] = n, k, True
-        except Exception:
+        except Exception as ex:
+            _note_error('_point_by_point_fallback', ex)
             pass
     return n_out, k_out, ok
 
@@ -613,8 +689,13 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
 
     # 迴圈外預計算固定層複數折射率（僅算 order 中需要的波長；展開 EMA 耦合參照）
     wl_ord = wl[order]
-    nk_ord = [None if li == idx else create_dispersion(resolve_material_spec(layers_cfg, li)).n_complex(wl_ord)
-              for li, ld in enumerate(layers_cfg)]
+    # 單軸（c 軸垂直膜面）層另取 n_e：p 偏振的 cos、相位、介面阻抗與基板吸收都要用它（例如 c 切藍寶石）
+    disp_ord = [None if li == idx else create_dispersion(resolve_material_spec(layers_cfg, li))
+                for li in range(len(layers_cfg))]
+    nk_ord = [None if d is None else d.n_complex(wl_ord) for d in disp_ord]
+    ne_ord = [d.n_complex_e(wl_ord) if (d is not None and hasattr(d, 'n_complex_e')) else None
+              for d in disp_ord]
+    uniaxial = any(ne is not None for ne in ne_ord)
 
     films_d = [float(ld['thickness']) for ld in layers_cfg[1:-1]]
     films_d[idx - 1] = float(thk)
@@ -663,20 +744,35 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
                      for li in range(len(layers_cfg))] + [1.0 + 0j]
             cos_fwd = [forward_cos(val, nsin) if li != idx else None
                        for li, val in enumerate(fwd_n)]
+            fwd_ne = [None if ne_ord[li] is None else complex(ne_ord[li][c])
+                      for li in range(len(layers_cfg))] + [None]
         else:
             fwd_n = [complex(nk_ord[li][c]) if li != idx else (1.0 + 0j)
                      for li in range(len(layers_cfg))]
             cos_fwd = [forward_cos(val, nsin) if li != idx else None
                        for li, val in enumerate(fwd_n)]
+            fwd_ne = [None if ne_ord[li] is None else complex(ne_ord[li][c])
+                      for li in range(len(layers_cfg))]
+        # p 偏振的前進波因子；各向同性時與 s 共用（cos_p = None 交給 parratt 走原本路徑）
+        cos_p = ([forward_cos_uniaxial(val, ne, nsin) if li != idx else None
+                  for li, (val, ne) in enumerate(zip(fwd_n, fwd_ne))] if uniaxial else None)
 
         use_backside = sub_finite and (not sub_coh) and (n_back > 0)
         if use_backside:
             c_sub = cos_fwd[-1]
             c_exit = forward_cos(1.0 + 0j, nsin)
             kz_sub = 2.0 * np.pi * n_sub * c_sub / w
-            A = np.exp(-4.0 * (kz_sub * d_sub).imag)
+            one_s = np.exp(-2.0 * (kz_sub * d_sub).imag)
+            A = A_p = A_ps = one_s * one_s
             rb_s, _ = _iface('s', n_sub, c_sub, 1.0 + 0j, c_exit)
-            rb_p, _ = _iface('p', n_sub, c_sub, 1.0 + 0j, c_exit)
+            c_sub_p = c_sub if cos_p is None else cos_p[-1]
+            rb_p, _ = _iface('p', n_sub, c_sub_p, 1.0 + 0j, c_exit)
+            if cos_p is not None and fwd_ne[-1] is not None:
+                # 與 tmm_vec.incoherent_substrate_vec 相同：p/s 各自衰減，同一光束內累積雙折射相位
+                kz_sub_p = 2.0 * np.pi * n_sub * c_sub_p / w
+                one_p = np.exp(-2.0 * (kz_sub_p * d_sub).imag)
+                A_p = one_p * one_p
+                A_ps = one_p * one_s * np.exp(2j * (kz_sub_p - kz_sub).real * d_sub)
 
         psi_m = np.asarray(data.psi[i], dtype=float)
         del_m = np.asarray(data.delta[i], dtype=float)
@@ -699,13 +795,15 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
             nc = complex(x[0], x[1])
             fwd_n[idx] = nc
             cos_fwd[idx] = forward_cos(nc, nsin)
+            if cos_p is not None:
+                cos_p[idx] = cos_fwd[idx]
 
             if not sub_finite or sub_coh:
-                rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w)
+                rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w, cos_p_list=cos_p)
                 psi_c = np.rad2deg(np.arctan2(np.abs(rp), np.abs(rs)))
                 del_c = np.rad2deg(np.angle(-rp * np.conj(rs)))
             elif not use_backside:
-                rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w)
+                rs, rp = _coh_r_sp_parratt(fwd_n, fwd_d, cos_fwd, w, cos_p_list=cos_p)
                 Spp = first_frac * (rp.real * rp.real + rp.imag * rp.imag)
                 Sss = first_frac * (rs.real * rs.real + rs.imag * rs.imag)
                 Sps = first_frac * (rp * np.conj(rs))
@@ -714,23 +812,24 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
             else:
                 rev_n = fwd_n[::-1]
                 cos_rev = cos_fwd[::-1]
+                cp_f = cos_fwd if cos_p is None else cos_p
                 rf_s, tf_s, _ = coh_rt_vec('s', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
                 rfr_s, tfr_s, _ = coh_rt_vec('s', rev_n, rev_d, nsin, w, cos_list=cos_rev)
-                rf_p, tf_p, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, w, cos_list=cos_fwd)
-                rfr_p, tfr_p, _ = coh_rt_vec('p', rev_n, rev_d, nsin, w, cos_list=cos_rev)
+                rf_p, tf_p, _ = coh_rt_vec('p', fwd_n, fwd_d, nsin, w, cos_list=cp_f)
+                rfr_p, tfr_p, _ = coh_rt_vec('p', rev_n, rev_d, nsin, w, cos_list=cp_f[::-1])
                 tp_term = tf_p * rb_p * tfr_p
                 ts_term = tf_s * rb_s * tfr_s
                 zp_term = rfr_p * rb_p
                 zs_term = rfr_s * rb_s
                 Spp = (first_frac * (rf_p * np.conj(rf_p))
-                       + _beam_weight_sum(tp_term * np.conj(tp_term) * A,
-                                          zp_term * np.conj(zp_term) * A, n_back)).real
+                       + _beam_weight_sum(tp_term * np.conj(tp_term) * A_p,
+                                          zp_term * np.conj(zp_term) * A_p, n_back)).real
                 Sss = (first_frac * (rf_s * np.conj(rf_s))
                        + _beam_weight_sum(ts_term * np.conj(ts_term) * A,
                                           zs_term * np.conj(zs_term) * A, n_back)).real
                 Sps = (first_frac * (rf_p * np.conj(rf_s))
-                       + _beam_weight_sum(tp_term * np.conj(ts_term) * A,
-                                          zp_term * np.conj(zs_term) * A, n_back))
+                       + _beam_weight_sum(tp_term * np.conj(ts_term) * A_ps,
+                                          zp_term * np.conj(zs_term) * A_ps, n_back))
                 psi_r, del_r, _ = stokes_to_ellips(Spp, Sss, Sps)
                 psi_c, del_c = np.rad2deg(psi_r), np.rad2deg(del_r)
 
@@ -754,7 +853,8 @@ def point_by_point(cfg, idx, data, T, thk, nk0, say=None, max_points=None):
             if converged and np.all(np.isfinite(sol.x)):
                 n, k = float(sol.x[0]), float(sol.x[1])
                 n_out[i], k_out[i], ok[i] = n, k, True
-        except Exception:
+        except Exception as ex:
+            _note_error('point_by_point', ex)
             pass
     return n_out, k_out, ok
 
@@ -809,7 +909,8 @@ def fit_to_eps(E, eps, e1, oscs):
     try:
         sol = least_squares(res, x0, bounds=(lo, hi), max_nfev=400)
         return unpack(sol.x)
-    except Exception:
+    except Exception as ex:
+        _note_error('fit_to_eps', ex)
         return e1, oscs
 
 
@@ -843,6 +944,7 @@ def drude_lorentz_start(n_lorentz: int = 2, Emin: float = 0.6, Emax: float = 4.1
     return oscs
 
 
+@_reports_errors
 def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None, max_extra=1, opts=None):
     """預設流程：固定 Drude + n 個 Lorentz 的結構
 
@@ -867,7 +969,8 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
         try:
             r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), th, True), ds, Ts, max_iter=12, coarse=True)
             trials.append((r.mse, r))
-        except Exception:
+        except Exception as ex:
+            _note_error('staged_drude_lorentz', ex)
             continue
     if not trials:
         return {'candidates': [], 'pbp': {}}
@@ -877,7 +980,8 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
         thk, e1, oscs = _read_back(r0, idx, e1_0, base)
         try:
             r, thk, e1, oscs = _full_fit(cfg, idx, data, T, thk, e1, oscs, say, f'{tag}（起點 {rank+1}）')
-        except Exception:
+        except Exception as ex:
+            _note_error('staged_drude_lorentz', ex)
             continue
         c = _candidate(f'{tag}（厚度起點 {r0.params[f"L{idx}__thickness"]:.0f} nm 附近）', r, thk, e1, oscs)
         cands.append(c)
@@ -900,7 +1004,8 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
             cands.append(_candidate(f'{tag}（逐點 ε 校正後）', rb, thkb, e1b, ob))
             if rb.mse < r.mse:
                 r, thk, e1, oscs = rb, thkb, e1b, ob
-        except Exception:
+        except Exception as ex:
+            _note_error('staged_drude_lorentz', ex)
             pass
         # 4. 多一個 Lorentz 當參考
         for extra in range(max_extra):
@@ -912,7 +1017,8 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
             say(f'{tag}：試加第 {n_lorentz + 1} 個 Lorentz（{E[ok][j]:.2f} eV）')
             try:
                 r3, thk3, e13, o3 = _full_fit(cfg, idx, data, T, thk, e1, trial, say, f'{tag}+1')
-            except Exception:
+            except Exception as ex:
+                _note_error('staged_drude_lorentz', ex)
                 break
             c3 = _candidate(f'Drude + {n_lorentz + 1} Lorentz（參考：多一個振盪器）', r3, thk3, e13, o3)
             c3['extra'] = True
@@ -969,7 +1075,8 @@ def _residual_lorentz(E, eps_pbp, e1, oscs):
     if 0 < j < diff.size - 1 and diff[j] > diff[j - 1] and diff[j] > diff[j + 1]:
         try:
             w = float(peak_widths(diff, [j], rel_height=0.5)[0][0]) * dE
-        except Exception:
+        except Exception as ex:
+            _note_error('_residual_lorentz', ex, record=False)
             w = 1.0
     else:
         w = 1.0
@@ -988,6 +1095,7 @@ def _step_fit(cfg, idx, data, T, thk, e1, oscs, free, fit_thk, max_iter):
     return r, (t2 if t2 is not None else thk), e12, o2
 
 
+@_reports_errors
 def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
                   min_gain=0.10, max_corr=0.98, daic_min=-10.0, opts=None, big_gain=0.5):
     """由簡入繁（見本節說明）。回傳 {'candidates': [...], 'pbp': {...}, 'steps': [...]}"""
@@ -1014,7 +1122,8 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
     try:
         say(f'{tag} 第 1 步（e1 + Drude，厚度固定 {thk:.3g} nm）')
         r = _fit(_with_film(cfg, idx, genosc_spec(e1_0, base), thk, False), data, T, max_iter=40)
-    except Exception:
+    except Exception as ex:
+        _note_error('staged_simple', ex)
         return {'candidates': [], 'pbp': {}, 'steps': []}
     _, e1, oscs = _read_back(r, idx, e1_0, base)
     c0 = _candidate(f'第 1 步：e1 + Drude', r, thk, e1, oscs)
@@ -1057,6 +1166,7 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
             say(f'{tag} {lab}：全部參數（含厚度）一起擬合')
             rr, t2, e12, o2 = _step_fit(cfg, idx, data, T, t2, e12, o2, all_free(e12, o2), True, 60)
         except Exception as ex:
+            _note_error('staged_simple', ex)
             say(f'{tag} {lab}：擬合失敗 {ex}')
             break
         c = _candidate(lab, rr, t2, e12, o2)
@@ -1112,7 +1222,8 @@ def staged_simple(cfg, data, T, film_index=1, max_lorentz=3, progress=None,
                 c['kept'], c['rejected'] = False, True
                 c['note'] = f'未採用：MSE 變成 {r3.mse:.3g}（原 {r.mse:.3g}）'
             cands.append(c); steps.append(c)
-        except Exception:
+        except Exception as ex:
+            _note_error('staged_simple', ex)
             pass
 
     # 排序：最後一個保留的（建議）排第一，其他保留的往前回溯，未採用的放最後
@@ -1163,6 +1274,7 @@ def steps_kept_aic(steps) -> float:
     return float('inf')
 
 
+@_reports_errors
 def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionData] = None,
                    film_index: int = 1, kind: str = 'drude_lorentz',
                    progress: Optional[Callable[[str], None]] = None, max_extra: int = 2,
@@ -1211,6 +1323,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
             try:
                 r, thk2, e1, oscs = _full_fit(cfg, film_index, data, T, thk, e1, oscs, say, tag)
             except Exception as ex:
+                _note_error('staged_autofit', ex)
                 say(f'{tag}：擬合失敗 {ex}')
                 continue
             done.append((r, thk2, e1, oscs, ok, eps1, n, k, thk))
@@ -1245,7 +1358,8 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
             try:
                 r3, thk3, e13, o3 = _full_fit(cfg, film_index, data, T, thk2, e1, trial, say,
                                               f'{name}+{extra+1}')
-            except Exception:
+            except Exception as ex:
+                _note_error('staged_autofit', ex)
                 break
             c3 = _candidate(f'{name}：{len(o3)} 個振盪器（加 Gaussian @ {E[ok][j]:.2f} eV）',
                             r3, thk3, e13, o3)
@@ -1417,11 +1531,114 @@ def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict],
     if rival is not None:
         yellow.append(f'另一個厚度起點（{rival["thickness"]:.1f} nm）MSE 只差 {rival["gap"]*100:.0f}%，'
                       '可能有多重解')
+    for o in c.get('oscillators') or []:
+        if o.get('type') != 'tauc_lorentz':
+            continue
+        e0, br, eg = float(o.get('en', 0.0)), abs(float(o.get('br', 0.0))), o.get('Eg')
+        if eg is not None and e0 > 0 and float(eg) >= e0:
+            yellow.append(f'Tauc-Lorentz 的 Eg（{float(eg):.3g} eV）≥ E0（{e0:.3g} eV），超出 WVASE 允許範圍')
+        if e0 > 0 and br >= 2 * e0 * (1 - 1e-6):
+            yellow.append(f'Tauc-Lorentz 的 C（{br:.3g} eV）≥ 2·E0，計算時被夾到 2·E0，C 沒有作用')
+    sens = c.get('thk_sys')
+    fom_t = _thk_fom(c)
+    if sens and sens.get('total') is not None and c.get('fit_thickness', True):
+        tot = float(sens['total'])
+        detail = '、'.join(f'{k} → {v:.2g} nm' for k, v in sens['shifts'].items())
+        # 門檻：擬合誤差 FOM 與厚度的 SENS_REL 取大者。FOM 對金屬膜常只有 0.01 nm，單用它幾乎不會有綠燈；
+        # 低於厚度 2% 的系統偏移比 TEM 等交叉量測的不確定度還小，不另外警告
+        lim = max(fom_t or 0.0, SENS_REL * abs(float(c.get('thickness') or 0.0)))
+        sens['limit'] = lim
+        if tot > lim:
+            yellow.append(f'固定參數的不確定度會讓厚度移動約 ±{tot:.2g} nm（{detail}），'
+                          f'超過擬合誤差與厚度 {SENS_REL:.0%} 的較大者（±{lim:.2g} nm）；'
+                          '誤差棒沒有包含這部分，厚度可能有偏差')
+            sens['exceeds_fom'] = True
+        else:
+            sens['exceeds_fom'] = False
     if red:
         return 'red', red + yellow
     if yellow:
         return 'yellow', yellow
-    return 'green', ['檢查全部通過']
+    ok = ['檢查全部通過']
+    if sens and sens.get('total') is not None:
+        ok.append(f'固定參數（{"、".join(sens["shifts"])}）的不確定度只讓厚度移動 ±{float(sens["total"]):.2g} nm，'
+                  '在容許範圍內（誤差棒不含這部分）')
+    else:
+        ok.append('誤差棒只含擬合統計誤差，不含固定參數（中間層厚度、入射角）的不確定度')
+    return 'green', ok
+
+
+DAIC_YELLOW = 10.0   # ΔAIC 比最佳候選差超過這個值：資料明顯比較支持最佳候選（Burnham & Anderson 2002：Δ > 10 幾乎沒有支持）
+
+
+def _downgrade_by_daic(c: dict, ref: str = '最佳候選') -> None:
+    """綠燈但 ΔAIC > 10 的候選改黃燈：它本身可能沒問題，但和最佳候選比資料明顯不支持它"""
+    d = c.get('dAIC')
+    if c.get('light') == 'green' and d is not None and np.isfinite(d) and d > DAIC_YELLOW:
+        c['light'] = 'yellow'
+        c['reasons'] = [f'AIC 比{ref}差 {d:.0f}（> {DAIC_YELLOW:g}），資料明顯比較支持{ref}；'
+                        '這個候選的厚度可能有偏差'] + [r for r in c.get('reasons', []) if r != '檢查全部通過']
+
+
+def _thk_fom(c: dict) -> Optional[float]:
+    for k, v in (c.get('fom90') or {}).items():
+        if k.endswith('__thickness') and v is not None and np.isfinite(v):
+            return float(v)
+    return None
+
+
+SENS_LAYER_DT = 1.0     # nm：固定的薄中間層（原生氧化層等）厚度假設的典型不確定度
+SENS_LAYER_MAX = 20.0   # nm：只對這麼薄的固定層做敏感度（厚層通常另外量過）
+SENS_AOI = 0.2          # 度：入射角校正的典型不確定度
+SENS_REL = 0.02         # 系統偏移超過 max(FOM, 厚度 × 2%) 才降成黃燈
+
+
+def _fixed_param_sensitivity(base_cfg, idx, data, T, rep, thk, thk_bounds, max_iter=40) -> Optional[dict]:
+    """固定參數敏感度：每個固定的薄中間層厚度 ±1 nm、入射角 ±0.2°，重新擬合看膜厚移動多少
+
+    固定參數錯了不會讓 MSE 變大很多（其他參數會補償），但膜厚會系統性偏移，而 FOM 誤差棒完全不含這部分。
+    回傳 {'shifts': {來源: 最大 |Δ厚度|}, 'total': 平方和開根號}，沒有可擾動的固定參數時回傳 None。
+    """
+    layers = base_cfg.get('layers') or []
+    perturb = []
+    for j, L in enumerate(layers):
+        if j in (0, idx, len(layers) - 1) or not isinstance(L, dict) or L.get('fit_thickness'):
+            continue
+        t = L.get('thickness')
+        if isinstance(t, str) or t is None or not np.isfinite(float(t)) or float(t) > SENS_LAYER_MAX:
+            continue
+        label = f'{L.get("name") or f"第 {j} 層"} 厚度 ±{SENS_LAYER_DT:g} nm'
+        for sgn in (1, -1):
+            tv = max(0.0, float(t) + sgn * SENS_LAYER_DT)
+            if tv == float(t):
+                continue
+            c = copy.deepcopy(base_cfg)
+            c['layers'][j]['thickness'] = tv
+            perturb.append((label, c))
+    mo = base_cfg.get('model_options') or {}
+    if 'angle_offset' not in (mo.get('fit') or []):
+        a0 = float(mo.get('angle_offset', 0.0) or 0.0)
+        for sgn in (1, -1):
+            c = copy.deepcopy(base_cfg)
+            c.setdefault('model_options', {})
+            c['model_options']['angle_offset'] = a0 + sgn * SENS_AOI
+            perturb.append((f'入射角 ±{SENS_AOI:g}°', c))
+    if not perturb:
+        return None
+    shifts: dict = {}
+    for label, c in perturb:
+        try:
+            r = _fit(_with_film(c, idx, quick_spec(rep), thk, True, thk_bounds), data, T, max_iter,
+                     compute_stats=False)
+        except Exception as ex:
+            _note_error('quick_autofit', ex)
+            continue
+        t2 = r.params.get(f'L{idx}__thickness')
+        if t2 is not None and np.isfinite(t2):
+            shifts[label] = max(shifts.get(label, 0.0), abs(float(t2) - float(thk)))
+    if not shifts:
+        return None
+    return {'shifts': shifts, 'total': float(np.sqrt(sum(v * v for v in shifts.values())))}
 
 
 def _advice(material: str, thin: bool, has_T: bool) -> str:
@@ -1437,6 +1654,7 @@ def _advice(material: str, thin: bool, has_T: bool) -> str:
     return '建議：' + '；'.join(tips)
 
 
+@_reports_errors
 def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionData] = None,
                   film_index: int = 1, material: str = 'metal',
                   thickness_guess: Optional[float] = None, egap: Optional[float] = None,
@@ -1444,7 +1662,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
                   substrate_opaque: Optional[bool] = None, variants: bool = True,
                   progress: Optional[Callable[[str], None]] = None, direct: bool = True,
                   max_iter: Optional[int] = None,
-                  coarse_iter: Optional[int] = None) -> dict:
+                  coarse_iter: Optional[int] = None, sensitivity: bool = True) -> dict:
     """Quick auto fit（見本節開頭說明）
 
     direct=True（預設）：每個厚度起點都是整個模型一起擬合，最好的起點再整個模型直接擬合一次，
@@ -1458,6 +1676,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     library_material : 材料庫名稱（如 'Au_JC'）。厚度猜測 < 10 nm 時固定這個 ε、只擬厚度
     substrate_opaque : None = 有穿透數據就保留背面反射，否則不透明
     variants : 是否比較 e1 offset／厚度／pole 的放開與固定
+    sensitivity : 對基本模型做固定參數敏感度（固定的薄中間層 ±1 nm、入射角 ±0.2°）；
+                  厚度移動超過擬合誤差 FOM 就不給綠燈（結果存在 candidate['thk_sys']）
     max_iter : 全資料精修迭代次數（5–300，預設 60）
     coarse_iter : 厚度起點粗掃迭代次數（3–60，預設 10）
 
@@ -1471,7 +1691,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
                                  thickness_guess=thickness_guess, egap=egap,
                                  library_material=library_material,
                                  substrate_opaque=substrate_opaque, variants=variants,
-                                 progress=progress, direct=direct)
+                                 progress=progress, direct=direct, sensitivity=sensitivity)
     import time
     t0 = time.time()
     say = progress or (lambda s: None)
@@ -1503,7 +1723,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
             try:
                 r = _fit(_with_film(base_cfg, idx, library_material, th, True, thk_bounds), data, T, 30)
                 trials.append(r)
-            except Exception:
+            except Exception as ex:
+                _note_error('quick_autofit', ex)
                 continue
         if not trials:
             return {'candidates': [], 'starts': [], 'material': material, 'elapsed': time.time() - t0}
@@ -1530,7 +1751,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         try:
             r = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th, True, thk_bounds), ds, Ts, 10, coarse=True)
             trials.append((float(r.mse), th, r))
-        except Exception:
+        except Exception as ex:
+            _note_error('quick_autofit', ex)
             continue
     if not trials:
         return {'candidates': [], 'starts': [], 'material': material, 'elapsed': time.time() - t0}
@@ -1593,7 +1815,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     for rank, (_, th0, r0) in enumerate(picked):
         try:
             path = full_from(r0)
-        except Exception:
+        except Exception as ex:
+            _note_error('quick_autofit', ex)
             if rank == 0:
                 raise
             continue
@@ -1615,7 +1838,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         for th_init in extra_thks[:3]:
             try:
                 path = full_from_thk(th_init)
-            except Exception:
+            except Exception as ex:
+                _note_error('quick_autofit', ex)
                 continue
             if best_path is None or _aic(path[0]) < _aic(best_path[0]):
                 best_path = path
@@ -1638,7 +1862,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
             if abs(t2f - thk_b) > 0.2 * max(thk_b, 1.0) and gap < 0.1:
                 rival = {'thickness': float(t2f), 'gap': float(max(gap, 0.0))}
                 break
-        except Exception:
+        except Exception as ex:
+            _note_error('quick_autofit', ex)
             continue
 
     def candidate(label, r, rep_c, thk_c, fit_thk, base=False):
@@ -1653,6 +1878,9 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
              'material_spec': quick_spec(rep_out, fit=False),
              'min_e2': float(np.min(np.imag(eps))), 'fom90': r.params_fom90 or {},
              'at_bounds': _at_bounds(r, spec, idx, thk_bounds if fit_thk else (0, np.inf))}
+        if base and sensitivity:
+            say(f'{name}：固定參數敏感度（中間層厚度 ±{SENS_LAYER_DT:g} nm、入射角 ±{SENS_AOI:g}°）')
+            c['thk_sys'] = _fixed_param_sensitivity(base_cfg, idx, data, T, rep_out, float(t_out), thk_bounds)
         c['light'], c['reasons'] = _judge(c, thickness_guess, rival if base else None, material)
         return c
 
@@ -1720,6 +1948,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
                 rr = _fit(_with_film(base_cfg, idx, quick_spec(rv), tv, fit_t, thk_bounds), data, T, 40)
                 cands.append(candidate(f'{name}：{label}', rr, rv, tv, fit_t))
             except Exception as ex:
+                _note_error('quick_autofit', ex)
                 say(f'{name}：變體「{label}」失敗 {ex}')
 
     # 排序：不物理的負 ε2 排最後；MSE 明顯較差（> 1.5× 最佳）不可因燈號排到前面；
@@ -1730,6 +1959,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     best_mse = min(finite_mse) if finite_mse else np.inf
     for c in cands:
         c['dAIC'] = (c['aic'] - a0) if np.isfinite(c['aic']) else np.inf
+        _downgrade_by_daic(c)
     cands.sort(key=lambda c: (
         not np.isfinite(c['mse']),
         c['min_e2'] < -1e-3,
@@ -1768,6 +1998,7 @@ def _wavelength_residual_profile(cfg: dict, data: EllipsometryData, T: Optional[
     return data.wavelength, rms
 
 
+@_reports_errors(raise_if_empty=False)   # 背景變體是選用的，全部失敗也只回報、不中斷
 def quick_extra_variants(cfg: dict, data: EllipsometryData,
                          T: Optional[TransmissionData] = None,
                          base_cand: Optional[dict] = None,
@@ -1851,7 +2082,8 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
         uv_ratio = uv_rms / max(ir_rms_half, 1e-9)
         ir_ratio = ir_rms_30 / max(uv_rms, 1e-9)
         E_worst = float(np.clip(HC / float(wl_s[int(np.argmax(rms_s))]), Emin + 0.1, Emax + 0.5))
-    except Exception:
+    except Exception as ex:
+        _note_error('quick_extra_variants', ex, record=False)
         uv_ratio, ir_ratio, E_worst = 1.0, 1.0, 0.5 * (Emin + Emax)
 
     cands = []
@@ -1883,6 +2115,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
         if extra_note:
             c['reasons'].append(extra_note)
         c['dAIC'] = float(c['aic'] - base_aic)
+        _downgrade_by_daic(c, '基本模型')
         c['roughness'] = roughness
         c['model_options'] = model_options
         c['diagnostic'] = bool(diagnostic)
@@ -1968,6 +2201,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                     extra_note=f'加入 50% void Bruggeman 粗糙層（厚度 {rt2:.2f} nm），與主膜即時連動',
                 ))
         except Exception as ex:
+            _note_error('quick_extra_variants', ex)
             say(f'{name}（背景）：表面粗糙層嘗試失敗 {ex}')
 
     # ---- 2. 欠擬合補 1 個關鍵振盪器（MSE > 3.0）----
@@ -1995,6 +2229,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                 rr = _fit(_with_film(base_cfg, idx, quick_spec(rv), base_thk, True, thk_bounds), data, T, 60)
                 cands.append(_build_cand(f'{name}：{lab}', rr, rep_c=rv, thk_c=base_thk, fit_thk=True))
             except Exception as ex:
+                _note_error('quick_extra_variants', ex)
                 say(f'{name}（背景）：「{lab}」失敗 {ex}')
 
     # ---- 3. 進階診斷變體（MSE > 3.0）----
@@ -2036,6 +2271,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                         cand_b['substrate_thickness_mm'] = 1.0
                     cands.append(cand_b)
             except Exception as ex:
+                _note_error('quick_extra_variants', ex)
                 say(f'{name}（背景）：背面反射嘗試失敗 {ex}')
 
         # 3b. 多角度 → 試放開 angle_offset（±1.5°，僅作診斷提示，不搶第一名）
@@ -2064,6 +2300,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                         extra_note=f'僅作儀器入射角校正診斷（偏移 {aoi:+.2f}°）；確認非樣品傾斜前建議先檢查模型本身',
                     ))
             except Exception as ex:
+                _note_error('quick_extra_variants', ex)
                 say(f'{name}（背景）：角度偏移診斷失敗 {ex}')
 
     cands.sort(key=lambda c: (

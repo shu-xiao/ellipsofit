@@ -122,15 +122,23 @@ def tauc_lorentz_eps(E, A, E0, C, Eg):
 
     ε2 = A·E0·C·(E − Eg)² / [(E² − E0²)² + C²E²] / E   (E > Eg)，否則 0
     ε1 為完整解析 KK（不含 ε∞）。WVASE 內部限制 Eg < E0、C < 2E0（Vol2 8-23 註 [b]）。
+
+    Eg ≥ E0：照公式算（E ≤ Eg 時 ε2 = 0，解析 ε1 與數值 KK 一致到 1e-5），不再默默把 Eg
+    夾到 E0；超出 WVASE 區間由 fitter.check_tauc_lorentz_bounds 與 Auto fit 燈號告訴使用者。
+    C ≥ 2E0：α = √(4E0² − C²) 變成虛數，公式不成立，只能把 C 夾到 2E0（C 再大也沒有作用），
+    所以發出 UserWarning。
     """
     E = np.asarray(E, dtype=float)
     A = float(A)
     E0 = float(E0)
     if A == 0.0 or E0 <= 0.0 or abs(float(C)) < 1e-12:
         return np.zeros(E.shape, dtype=complex)
-    C = float(min(abs(C), 2 * E0 * (1 - 1e-9)))
-    Eg = float(min(Eg, E0 * (1 - 1e-9)))
-    Eg = max(Eg, 0.0)
+    C = abs(float(C))
+    if C >= 2 * E0 * (1 - 1e-9):
+        # 訊息不含數值：擬合每次迭代都會算，固定文字才會被 warnings 預設過濾成只顯示一次
+        warnings.warn('Tauc-Lorentz C >= 2·E0: formula undefined, C clamped to 2·E0', UserWarning, stacklevel=2)
+        C = 2 * E0 * (1 - 1e-9)
+    Eg = max(float(Eg), 0.0)
     e2 = np.zeros_like(E)
     m = E > Eg
     Em = E[m]
