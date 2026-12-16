@@ -83,7 +83,8 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
              delta_mse: float = WVASE_FIT_DEFAULTS['delta_mse'],
              deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment'],
              abort_check: Optional[Callable] = None,
-             lam0: float = 1e-3, patience: int = 1) -> LMResult:
+             lam0: float = 1e-3, patience: int = 1,
+             mse_report: Optional[Callable] = None) -> LMResult:
     """舊版（bound_mode='clip'，λ0 = 1e-3、Change in MSE 只看一次）：試探步直接夾回邊界。
     只留著重現舊結果用；一般擬合用 wvase_lm 的預設 'fraction'（見 wvase_lm 說明）。
 
@@ -102,6 +103,18 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
     nfev = 1
     mse = _mse(r, m)
     history = [mse]
+    _rep_cache = {}
+
+    def _below_min(xv, mse_int):
+        if not (min_mse > 0):
+            return False
+        if mse_report is None:
+            return mse_int < min_mse
+        key = xv.tobytes()
+        if key not in _rep_cache:
+            _rep_cache.clear()
+            _rep_cache[key] = float(mse_report(xv.copy()))
+        return _rep_cache[key] < min_mse
     lam = lam0
     reason = 'max_iter'
     J = None
@@ -115,7 +128,7 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
         if abort_check is not None and abort_check():
             reason = 'aborted'
             break
-        if mse < min_mse:
+        if _below_min(x, mse):
             reason = 'min_mse'
             break
         J, n_extra = numerical_jacobian(fun, x, r, lo, hi, deriv_inc)
@@ -155,7 +168,7 @@ def _wvase_lm_clip(fun: Callable, x0, lo, hi,
         x, r, mse = x_try, r_try, mse_try
         history.append(mse)
         lam = max(lam / 10.0, 1e-12)
-        if mse < min_mse:
+        if _below_min(x, mse):
             reason = 'min_mse'
             break
         small = small + 1 if improvement < delta_mse else 0
@@ -175,7 +188,8 @@ def wvase_lm(fun: Callable, x0, lo, hi,
              lam0: float = WVASE_FIT_DEFAULTS['initial_lambda'],
              patience: int = WVASE_FIT_DEFAULTS['delta_mse_count'],
              bound_mode: str = WVASE_FIT_DEFAULTS['bound_mode'],
-             boundary_fraction: float = 0.9) -> LMResult:
+             boundary_fraction: float = 0.9,
+             mse_report: Optional[Callable] = None) -> LMResult:
     """Marquardt-Levenberg（WVASE Normal Fit 的停止邏輯）
 
     fun : x → 殘差向量（已除以 σ、已加權）
@@ -195,11 +209,14 @@ def wvase_lm(fun: Callable, x0, lo, hi,
         - 連續 patience 次（預設 3）被接受的步，相對改善 (MSE_old − MSE_new)/MSE_old < delta_mse
           （舊版只看一次：λ 剛被放大後的一小步就會讓擬合提早停。連續次數是推論）
         - 試了 16 個 λ 都找不到讓 MSE 下降的步（no_improvement，已在局部最小）
+    mse_report : x → 對外回報的 MSE（例如 WVASE 2N−M 定義）。給了時 min_mse 停止條件用它判斷，
+        不用內部殘差的 √(Σr²/(r.size−M))（sin_cos 目標 r.size = 3N、有 T 時分母不同，兩者會差很多）。
+        步驟接受與否仍看內部目標函數。
     """
     if bound_mode == 'clip':
         return _wvase_lm_clip(fun, x0, lo, hi, max_iter=max_iter, min_mse=min_mse,
                               delta_mse=delta_mse, deriv_inc=deriv_inc, abort_check=abort_check,
-                              lam0=lam0, patience=patience)
+                              lam0=lam0, patience=patience, mse_report=mse_report)
     if bound_mode != 'fraction':
         raise ValueError(f'未知 bound_mode: {bound_mode}')
     lo = np.asarray(lo, dtype=float)
@@ -210,6 +227,18 @@ def wvase_lm(fun: Callable, x0, lo, hi,
     nfev = 1
     mse = _mse(r, m)
     history = [mse]
+    _rep_cache = {}
+
+    def _below_min(xv, mse_int):
+        if not (min_mse > 0):
+            return False
+        if mse_report is None:
+            return mse_int < min_mse
+        key = xv.tobytes()
+        if key not in _rep_cache:
+            _rep_cache.clear()
+            _rep_cache[key] = float(mse_report(xv.copy()))
+        return _rep_cache[key] < min_mse
     if m == 0:
         return LMResult(x=x, mse=mse, n_iter=0, nfev=nfev, reason='no_params', history=history, r=r)
     if not np.isfinite(mse):
@@ -225,7 +254,7 @@ def wvase_lm(fun: Callable, x0, lo, hi,
         if abort_check is not None and abort_check():
             reason = 'aborted'
             break
-        if mse < min_mse:
+        if _below_min(x, mse):
             reason = 'min_mse'
             break
         J, n_extra = numerical_jacobian(fun, x, r, lo, hi, deriv_inc)
@@ -279,7 +308,7 @@ def wvase_lm(fun: Callable, x0, lo, hi,
         x, r, mse = x_try, r_try, mse_try
         history.append(mse)
         lam = max(lam / 10.0, 1e-12)
-        if mse < min_mse:
+        if _below_min(x, mse):
             reason = 'min_mse'
             break
         small = small + 1 if improvement < delta_mse else 0
