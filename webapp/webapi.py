@@ -124,7 +124,9 @@ def load_transmission(path: str, unit: str = 'auto', x_unit: str = 'auto') -> st
     t = read_transmission(path, unit=unit, x_unit=x_unit)
     _DATA['T'] = t
     _RAW.pop('T', None)
-    return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T, 'unit': t.unit, 'x_unit': t.x_unit}))
+    return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T, 'unit': t.unit, 'x_unit': t.x_unit,
+                              'angle': float(t.angle or 0.0), 'polarization': t.polarization,
+                              'is_wvase': bool(getattr(t, 'is_wvase', False))}))
 
 
 def clear_transmission() -> str:

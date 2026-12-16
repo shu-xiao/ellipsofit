@@ -115,7 +115,11 @@ class EllipsometryData:
 
 @dataclass
 class TransmissionData:
-    """穿透量測資料（normal incidence T）"""
+    """穿透量測資料
+
+    angle：量測入射角（度）；polarization：'u'（非偏振，uT / 一般 T）、'p'（pT）、's'（sT）。
+    0° 時三種相同。模型的 T 依這兩個值計算（tmm_calc.calculate 的 T_aoi_deg / T_pol）。
+    """
     wavelength: np.ndarray
     T: np.ndarray
     sigma_T: Optional[np.ndarray] = None
@@ -123,6 +127,7 @@ class TransmissionData:
     source: str = ''
     unit: str = 'fraction'          # 'fraction' (0–1) 或 'percent' (原檔為 0–100%，已除以 100)
     x_unit: str = 'nm'              # 原檔橫軸單位（'nm'、'ev'、'um' 等，已換算為 nm）
+    polarization: str = 'u'         # 'u' / 'p' / 's'
 
     def crop_wavelength(self, w_min: float, w_max: float) -> 'TransmissionData':
         mask = (self.wavelength >= w_min) & (self.wavelength <= w_max)
@@ -134,12 +139,13 @@ class TransmissionData:
             source=self.source,
             unit=self.unit,
             x_unit=self.x_unit,
+            polarization=self.polarization,
         )
 
     def __repr__(self):
         rng = (f'[{self.wavelength.min():.0f}, {self.wavelength.max():.0f}] nm'
                if len(self.wavelength) else 'empty')
-        return (f'TransmissionData({len(self.wavelength)} λ, AOI={self.angle}°, '
+        return (f'TransmissionData({len(self.wavelength)} λ, {self.polarization}T AOI={self.angle}°, '
                 f'range={rng})')
 
 
@@ -157,6 +163,7 @@ def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> Transmiss
             wavelength=wl, T=nan,
             sigma_T=(np.full(wl.shape, np.nan, dtype=float) if ts is not None else None),
             angle=T.angle, source=T.source, unit=T.unit, x_unit=T.x_unit,
+            polarization=T.polarization,
         )
     if tw.size > 1 and np.any(np.diff(tw) < 0):
         order = np.argsort(tw)
@@ -167,7 +174,7 @@ def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> Transmiss
     sig_al = np.interp(wl, tw, ts, left=np.nan, right=np.nan) if ts is not None else None
     return TransmissionData(
         wavelength=wl, T=T_al, sigma_T=sig_al, angle=T.angle, source=T.source,
-        unit=T.unit, x_unit=T.x_unit,
+        unit=T.unit, x_unit=T.x_unit, polarization=T.polarization,
     )
 
 
@@ -361,40 +368,62 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto',
         nm
         pT  <nm>  <AOI>  <T>  <σ_T>
 
-    依 WVASE 手冊 Vol4 p.13，WVASE 穿透資料一律為 0–1 絕對分數，auto 不自動除以 100。
+    依 WVASE 手冊 Vol4 p.13，WVASE 穿透資料（pT / sT / uT）一律為 0–1 絕對分數：
+    unit='auto' 永遠視為分數，不依數值大小自動除以 100（低穿透的檔可到 ~0.001）。
+    只有明確指定 unit='percent' 才除以 100。
+
+    入射角（第 2 欄）與偏振（pT → 'p'、sT → 's'、uT / T → 'u'）會保存下來，模型的 T
+    依該角度與偏振計算。同一個檔混了不同入射角或偏振時直接報錯（請分檔載入）。
     """
-    rows = []
+    pol_of = {'pT': 'p', 'sT': 's', 'uT': 'u', 'T': 'u'}
+    rows, pols = [], []
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
         for line in f:
             parts = line.strip().split()
             if not parts:
                 continue
-            # 第一欄如果是 'pT' / 'sT' 等字母前綴 → 跳過該欄
+            # 第一欄如果是 'pT' / 'sT' 等字母前綴 → 記下偏振，跳過該欄
+            pol = 'u'
             try:
                 vals = list(map(float, parts))
             except ValueError:
-                if len(parts) >= 5 and parts[0] in ('pT', 'sT', 'uT', 'T'):
+                if len(parts) >= 5 and parts[0] in pol_of:
                     try:
                         vals = list(map(float, parts[1:]))
                     except ValueError:
                         continue
+                    pol = pol_of[parts[0]]
                 else:
                     continue
             rows.append(vals)
+            pols.append(pol)
 
-    arr = np.array(rows)
-    if arr.size == 0:
+    if not rows:
         raise ValueError(f'找不到數據於 {path}')
+    ncol = min(len(r) for r in rows)
+    arr = np.array([r[:ncol] for r in rows], dtype=float)
 
-    # 預期欄位：nm AOI T σ_T  → 取 col 0=nm, 2=T, 3=σ_T（AOI=0 忽略）
+    # 預期欄位：nm AOI T σ_T（4 欄）；少於 4 欄沿用舊行為（第 2 欄為 T，視為 0°）
     resolved_x = wvase_unit(_header_lines(path)) if x_unit == 'auto' else x_unit
     wavelength = to_nm(arr[:, 0], resolved_x)
     if arr.shape[1] >= 4:
+        aoi = arr[:, 1]
         T = arr[:, 2]
         sigma_T = arr[:, 3]
     else:
+        aoi = np.zeros(arr.shape[0])
         T = arr[:, 1]
         sigma_T = None
+
+    angles = np.unique(np.round(aoi, 6))
+    if angles.size > 1:
+        raise ValueError(f'這個 T 檔含多個入射角（{", ".join(f"{a:g}°" for a in angles)}）；'
+                         '目前一次只能擬合一個入射角的 T，請分成單一角度的檔再載入')
+    upol = sorted(set(pols))
+    if len(upol) > 1:
+        raise ValueError(f'這個 T 檔混了不同偏振（{", ".join(p + "T" for p in upol)}）；請分成單一偏振的檔再載入')
+    angle = float(angles[0])
+    polarization = upol[0]
 
     # 排序
     s = np.argsort(wavelength)
@@ -403,11 +432,7 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto',
     if sigma_T is not None:
         sigma_T = sigma_T[s]
 
-    # WVASE pT/sT/uT 依手冊 Vol4 p.13 通常為 0–1 分數；但物理上分數不可能 > 1.5，超過代表 0–100%
-    if unit == 'auto':
-        resolved = 'percent' if (T.size > 0 and float(np.nanmax(T)) > 1.5) else 'fraction'
-    else:
-        resolved = unit
+    resolved = 'fraction' if unit == 'auto' else unit
     if resolved == 'percent':
         T = T / 100.0
         if sigma_T is not None:
@@ -415,7 +440,8 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto',
 
     return TransmissionData(
         wavelength=wavelength, T=T, sigma_T=sigma_T,
-        angle=0.0, source=str(path), unit=resolved, x_unit=resolved_x,
+        angle=angle, source=str(path), unit=resolved, x_unit=resolved_x,
+        polarization=polarization,
     )
 
 

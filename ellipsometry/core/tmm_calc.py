@@ -151,7 +151,9 @@ def calculate(layers: list[Layer],
               compute_R: bool = False,
               nk_cache: Optional[dict] = None,
               backside: Optional[dict] = None,
-              nonideal: Optional[dict] = None) -> TMMResult:
+              nonideal: Optional[dict] = None,
+              T_aoi_deg: float = 0.0,
+              T_pol: str = 'u') -> TMMResult:
     """正向計算 Ψ, Δ, T
 
     Parameters
@@ -161,7 +163,9 @@ def calculate(layers: list[Layer],
     wavelength_nm : array (Nw,)
     aoi_deg_list : list[float]
     compute_transmission : bool
-        True=計算 T (AOI=0)，需要基板有有限厚度
+        True=計算 T（入射角 T_aoi_deg、偏振 T_pol），需要基板有有限厚度
+    T_aoi_deg, T_pol : float, str
+        穿透量測的入射角（度）與偏振：'u' 非偏振（uT）、'p'（pT）、's'（sT）。預設 0°、'u'
     compute_R : bool
         True=額外回傳非偏振反射強度
     nk_cache : dict, optional
@@ -190,7 +194,7 @@ def calculate(layers: list[Layer],
         ni.update({k: v for k, v in nonideal.items() if v is not None})
     if any(float(ni[k]) != 0.0 for k in ('thickness_nonuniformity', 'bandwidth', 'angle_spread')):
         return _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmission,
-                                   compute_R, nk_cache, backside, ni)
+                                   compute_R, nk_cache, backside, ni, T_aoi_deg=T_aoi_deg, T_pol=T_pol)
 
     wl = np.asarray(wavelength_nm, dtype=float)
     Nw = len(wl)
@@ -217,7 +221,7 @@ def calculate(layers: list[Layer],
         return _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
                                      compute_transmission, compute_R,
                                      n_back, first_frac, nk_cache=nk_cache,
-                                     ne_table=ne_table)
+                                     ne_table=ne_table, T_aoi_deg=T_aoi_deg, T_pol=T_pol)
 
     # ---------- 以下為舊版 fallback（中間有 incoherent 層）----------
 
@@ -262,8 +266,10 @@ def calculate(layers: list[Layer],
             if compute_R:
                 R_unp[i, j] = 0.5 * (Rs + Rp)
 
-    # 穿透：normal incidence（無限厚基板對齊 _calculate_vectorized，預設以 1e6 nm 估算）
+    # 穿透：入射角 T_aoi_deg、偏振 T_pol（無限厚基板對齊 _calculate_vectorized，預設以 1e6 nm 估算）
     if compute_transmission:
+        pol = _check_T_pol(T_pol)
+        th_T = np.deg2rad(float(T_aoi_deg))
         if substrate_finite:
             n_T, d_T, c_T = n_arrays_R, d_R, c_R
         else:
@@ -272,8 +278,12 @@ def calculate(layers: list[Layer],
             c_T = ['i'] + [_coh_flag(ly) for ly in layers[1:-1]] + ['i', 'i']
         for i, wlam in enumerate(wl):
             n_list = [arr[i] for arr in n_T]
-            inc = tmm.inc_tmm('s', n_list, d_T, c_T, 0.0, wlam)
-            T[i] = inc['T']
+            if th_T == 0.0:
+                T[i] = tmm.inc_tmm('s', n_list, d_T, c_T, 0.0, wlam)['T']
+            else:
+                Ts = tmm.inc_tmm('s', n_list, d_T, c_T, th_T, wlam)['T'] if pol != 'p' else 0.0
+                Tp = tmm.inc_tmm('p', n_list, d_T, c_T, th_T, wlam)['T'] if pol != 's' else 0.0
+                T[i] = {'s': Ts, 'p': Tp, 'u': 0.5 * (Ts + Tp)}[pol]
 
     warnings.warn(
         "Intermediate incoherent film detected: Δ is approximated from the top coherent "
@@ -344,9 +354,23 @@ def _static_cos_override(layers, nk_table, wl, theta_arr, aoi_deg_list, nk_cache
     return out
 
 
+def _check_T_pol(T_pol) -> str:
+    pol = str(T_pol or 'u').strip().lower()
+    pol = {'ut': 'u', 'pt': 'p', 'st': 's', 't': 'u'}.get(pol, pol)
+    if pol not in ('u', 'p', 's'):
+        raise ValueError(f"不支援的穿透偏振：{T_pol!r}（可用 'u' / 'p' / 's'）")
+    return pol
+
+
+def _pick_T(o: dict, pol: str):
+    if pol == 'u':
+        return o['T']
+    return o['Tp'] if pol == 'p' else o['Ts']
+
+
 def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
                           compute_transmission, compute_R, n_back, first_frac,
-                          nk_cache=None, ne_table=None):
+                          nk_cache=None, ne_table=None, T_aoi_deg=0.0, T_pol='u'):
     """膜層全相干時的向量化路徑（見 calculate docstring），所有 AOI 以 (Nw, Nang) 一次廣播"""
     Nw, Nang = len(wl), len(aoi_deg_list)
     substrate = layers[-1]
@@ -402,17 +426,24 @@ def _calculate_vectorized(layers, nk_table, wl, aoi_deg_list,
 
     T = None
     if compute_transmission:
+        pol = _check_T_pol(T_pol)
+        th_T = float(np.deg2rad(float(T_aoi_deg)))
+        oblique = th_T != 0.0
         if finite and substrate.coherent:
-            T = coherent_full_vec([n_amb] + films_n + [n_sub, n_exit],
-                                  [np.inf] + films_d + [substrate.thickness_nm, np.inf],
-                                  0.0, wl, want_T=True)['T']
+            ne_T = ([None] + films_ne + [ne_sub, None]) if (oblique and ne_table is not None) else None
+            T = _pick_T(coherent_full_vec([n_amb] + films_n + [n_sub, n_exit],
+                                          [np.inf] + films_d + [substrate.thickness_nm, np.inf],
+                                          th_T, wl, want_T=True, ne_list=ne_T), pol)
         else:
             # 穿透：所有穿透光束都收（WVASE Et/pT 不受 Model|Options 光束數影響）；
             # 若基板厚度未填（infinite），以 1 mm 非相干基板估算（透明基板近似無吸收、不透明基板自動歸零），避免回傳全 0 水平線
             d_sub_T = substrate.thickness_nm if finite else 1e6
-            T = incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
-                                         d_sub_T, n_exit, 0.0, wl,
-                                         n_back=np.inf, want_T=True, want_R=False)['T']
+            ne_kw = (dict(films_ne=films_ne, ne_sub=ne_sub)
+                     if (oblique and ne_table is not None) else {})
+            T = _pick_T(incoherent_substrate_vec(n_amb, films_n, films_d, n_sub,
+                                                 d_sub_T, n_exit, th_T, wl,
+                                                 n_back=np.inf, want_T=True, want_R=False,
+                                                 **ne_kw), pol)
 
     return TMMResult(wavelength=wl, angles=list(aoi_deg_list),
                      psi=psi, delta=delta, T=T, R_unp=R_unp,
@@ -435,7 +466,7 @@ def _shifted_wl(wl, shift, nk_cache):
 
 
 def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmission,
-                        compute_R, nk_cache, backside, ni):
+                        compute_R, nk_cache, backside, ni, T_aoi_deg=0.0, T_pol='u'):
     """非理想效應：對厚度 / 波長 / AOI 取樣，Mueller（強度量）加權相加"""
     if not all(ly.coherent for ly in layers[1:-1]):
         raise NotImplementedError('非理想效應目前只支援膜層全為 coherent 的模型')
@@ -485,7 +516,7 @@ def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmissio
                 lys, nk_table, wl_k, flat_aois,
                 compute_transmission=compute_transmission, compute_R=False,
                 n_back=n_back, first_frac=first_frac, nk_cache=nk_cache,
-                ne_table=ne_table,
+                ne_table=ne_table, T_aoi_deg=T_aoi_deg, T_pol=T_pol,
             )
             w_tb = wt * wb
             if n_a == 1:
@@ -498,7 +529,7 @@ def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmissio
                 Sss += w_tb * np.tensordot(res.S_ss.reshape(Nw, n_a, Nang), wa_arr, axes=([1], [0]))
                 Sps += w_tb * np.tensordot(res.S_ps.reshape(Nw, n_a, Nang), wa_arr, axes=([1], [0]))
             if compute_transmission and res.T is not None:
-                T += w_tb * res.T     # T 在 0°，不受 AOI 發散影響
+                T += w_tb * res.T     # T 在 T_aoi_deg，不套用 AOI 發散
                 got_T = True
     psi, delta, depol = stokes_to_ellips(Spp, Sss, Sps)
     return TMMResult(wavelength=wl, angles=list(aoi_deg_list),

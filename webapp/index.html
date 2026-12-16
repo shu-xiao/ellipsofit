@@ -197,7 +197,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
   </div>
   <p class="note" style="margin:4px 0 0" title="檔名沒有 psi／del 的話，檔案第一行要寫 header（例如 nm  Psi_70、nm  Delta_70）。角度寫在檔名（例如 S1_psi_70.dat）、表頭，或選完後填">Ψ、Δ 分開存：檔名含 psi／del，兩個一起選。</p>
   <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
-  <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tXUnit" aria-label="穿透橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
+  <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tTUnit" aria-label="穿透率單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">T：自動判斷</option><option value="fraction">T：0–1 分數</option><option value="percent">T：%（除以 100）</option></select><select id="tXUnit" aria-label="穿透橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片／曲線圖</h3>
   <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap"><button type="button" class="sm primary" id="btnDigitize">曲線圖取點（本機）</button><button type="button" class="sm" id="btnAiPhoto" title="使用自己的 Gemini / OpenAI / Anthropic API Key 自動讀圖">AI 讀圖（API Key）</button></div>
@@ -900,24 +900,31 @@ $('rXUnit').onchange = async () => {
  await setReflection(uploaded.R, $('rXUnit').value);
  if (jsData.R) livePreview();
 };
-function showTUnit(unit, isWvase, resolvedX = 'nm', selectedX = 'auto') {
- // 穿透率單位一律自動判斷，不顯示冗餘文字；僅非 WVASE 簡易檔或橫軸 eV 時顯示橫軸單位切換
- const show = !isWvase || resolvedX !== 'nm' || selectedX !== 'auto';
- $('tUnitBox').hidden = !show;
- $('tUnitInfo').textContent = resolvedX === 'ev' ? '橫軸已由 eV 換算為 nm' : '';
+function showTUnit(unit, isWvase, resolvedX = 'nm', selectedX = 'auto', angle = 0, pol = 'u', selectedT = 'auto') {
+ // 簡易兩欄檔：顯示判斷出的 T 單位並可切換 0–1 / %；WVASE pT/sT/uT 檔一律 0–1，只顯示偏振與入射角
+ $('tUnitBox').hidden = false;
+ const parts = [];
+ if (isWvase) parts.push(`WVASE ${pol}T，入射角 ${+angle || 0}°，數值為 0–1 分數`);
+ else parts.push(unit === 'percent' ? 'T 判斷為 %，已除以 100' : 'T 判斷為 0–1 分數');
+ if (resolvedX === 'ev') parts.push('橫軸已由 eV 換算為 nm');
+ $('tUnitInfo').textContent = parts.join('；');
+ $('tTUnit').hidden = isWvase && selectedT === 'auto';
+ $('tTUnit').value = selectedT;
 }
 async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
- let resolved = 'fraction', resolvedX = 'nm', isWvase = false;
+ let resolved = 'fraction', resolvedX = 'nm', isWvase = false, angle = 0, pol = 'u';
  try {
-  jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes), 'auto', xUnit);
+  jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes), unit, xUnit);
   resolved = jsData.T.unit || 'fraction'; resolvedX = jsData.T.x_unit || 'nm'; isWvase = !!jsData.T.is_wvase;
+  angle = jsData.T.angle || 0; pol = jsData.T.polarization || 'u';
  } catch(je) {
   jsData.T = null;
   const p = await call('upload', f);
-  const res = await call('load_transmission', [p, 'auto', xUnit]);
+  const res = await call('load_transmission', [p, unit, xUnit]);
   resolved = (res && res.unit) || 'fraction'; resolvedX = (res && res.x_unit) || 'nm';
+  isWvase = !!(res && res.is_wvase); angle = (res && res.angle) || 0; pol = (res && res.polarization) || 'u';
  }
- uploaded.T = {...f, unit: 'auto', x_unit: xUnit}; $('useT').checked = true;
+ uploaded.T = {...f, unit, x_unit: xUnit}; $('useT').checked = true;
  delete jsData._rawT; hpLast = null; if ($('btnHpUndo')) $('btnHpUndo').disabled = true;
  // 載入穿透 T 時若基板厚度還空白（半無限），自動填入預設基板厚度（1 mm）避免 T 計算被當不透明
  const subL = model.layers[model.layers.length - 1];
@@ -925,10 +932,15 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
   subL.subThk = String(num($('autoBackThk') && $('autoBackThk').value, 1));
   save(); renderLayers(); syncAutoSub();
  }
- $('tXUnit').value = xUnit; showTUnit(resolved, isWvase, resolvedX, xUnit);
+ $('tXUnit').value = xUnit; showTUnit(resolved, isWvase, resolvedX, xUnit, angle, pol, unit);
  renderLoadedFiles();
- if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, 'auto', xUnit]); }
+ if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, unit, xUnit]); }
 }
+$('tTUnit').onchange = async () => {
+ if (!uploaded.T) return;
+ try { await setTransmission(uploaded.T, $('tTUnit').value, uploaded.T.x_unit || 'auto'); setStatus('已切換 T 單位'); if (jsData.R) livePreview(); }
+ catch(err) { setStatus('T 單位切換失敗：' + (err.error||err)); }
+};
 $('fT').onchange = async (e) => {
  const file = e.target.files[0]; if (!file) return;
  const f = await readFile(file);
@@ -948,7 +960,7 @@ $('fT').onchange = async (e) => {
 };
 $('tXUnit').onchange = async () => {
  if (!uploaded.T) return;
- try { await setTransmission(uploaded.T, 'auto', $('tXUnit').value); setStatus('已切換 T 橫軸單位'); if (jsData.R) livePreview(); }
+ try { await setTransmission(uploaded.T, uploaded.T.unit || 'auto', $('tXUnit').value); setStatus('已切換 T 橫軸單位'); if (jsData.R) livePreview(); }
  catch(err) { setStatus('T 橫軸單位切換失敗：' + (err.error||err)); }
 };
 $('demo').onclick = async () => {

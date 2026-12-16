@@ -714,14 +714,14 @@ function incoherentSub(nAmb, fn, fd, nSub, dSub, nExit, th0, wl, nBack, firstFra
   const [psi, delta, depol] = stokes(Spp, Sss, Sps);
   const out = {psi, delta, depol, Spp, Sss, Sps};
   if (wantT) {
-    let T = 0;
+    const Tq = {};
     for (const pol of ['s', 'p']) {
       const q = coef[pol];
       const Tf = powerT(pol, q.tf, nAmb, q.c0, nSub, cSub), Tb = powerT(pol, q.tb, nSub, cSub, nExit, cExit);
       const den = 1 - abs2(q.rfr) * abs2(q.rb) * A;
-      T += Math.abs(den) > 1e-300 ? 0.5 * Tf * single * Tb / den : 0;
+      Tq[pol] = Math.abs(den) > 1e-300 ? Tf * single * Tb / den : 0;
     }
-    out.T = T;
+    out.Ts = Tq.s; out.Tp = Tq.p; out.T = 0.5 * (Tq.s + Tq.p);
   }
   return out;
 }
@@ -733,14 +733,24 @@ function coherentFull(ns, ds, th0, wl, wantT) {
   const out = {psi: bothZero ? 0 : Math.atan2(absP, absS), delta: bothZero ? 0 : Math.atan2(prc.im, prc.re), Spp: abs2(p.r), Sss: abs2(s.r), Sps: mul(p.r, conj(s.r)), depol: 0};
   if (wantT) {
     const L = ns.length - 1;
-    out.T = 0.5 * (powerT('s', s.t, ns[0], s.cs[0], ns[L], s.cs[L]) + powerT('p', p.t, ns[0], p.cs[0], ns[L], p.cs[L]));
+    out.Ts = powerT('s', s.t, ns[0], s.cs[0], ns[L], s.cs[L]); out.Tp = powerT('p', p.t, ns[0], p.cs[0], ns[L], p.cs[L]);
+    out.T = 0.5 * (out.Ts + out.Tp);
   }
   return out;
 }
 
+// T 依偏振取值：'u' 非偏振（uT）、'p'（pT）、's'（sT）；與 tmm_calc._pick_T 相同
+function pickT(o, pol) { return pol === 'p' ? o.Tp : pol === 's' ? o.Ts : o.T; }
+function normTPol(p) {
+  const s = String(p || 'u').trim().toLowerCase(), m = {ut: 'u', pt: 'p', st: 's', t: 'u'}[s] || s;
+  if (!['u', 'p', 's'].includes(m)) throw new Error('不支援的穿透偏振：' + p);
+  return m;
+}
 // layers: [{material, thickness (nm 或 Infinity), coherent}]（含 ambient 與基板）
+// opt.tAoi / opt.tPol：穿透量測的入射角（度）與偏振（tmm_calc.calculate 的 T_aoi_deg / T_pol）
 function calculate(layers, wl, aois, opt = {}) {
   const nBack = opt.nBack ?? 0, firstFrac = opt.firstFrac ?? 1, wantT = !!opt.wantT, thkuni = +(opt.thkuni || 0);
+  const thT = (+opt.tAoi || 0) * Math.PI / 180, polT = normTPol(opt.tPol);
   if (layers.slice(1, -1).some((L) => !L.coherent)) throw new Unsupported('JS 核心只支援相干膜層');
   const nk = layers.map((L, i) => nComplex(resolveMaterialSpec(layers, i), wl));
   const sub = layers[layers.length - 1], finite = isFinite(sub.thickness);
@@ -776,9 +786,9 @@ function calculate(layers, wl, aois, opt = {}) {
       for (const [scale, wt] of axis) {
         const fd = layers.slice(1, -1).map((L) => L.thickness * scale);
         const o = (finite && sub.coherent)
-          ? coherentFull([nAmb, ...fn, nSub, nExit], [Infinity, ...fd, sub.thickness, Infinity], 0, wl[i], true)
-          : incoherentSub(nAmb, fn, fd, nSub, dSubT, nExit, 0, wl[i], Infinity, 1, true);
-        T[i] += wt * o.T;
+          ? coherentFull([nAmb, ...fn, nSub, nExit], [Infinity, ...fd, sub.thickness, Infinity], thT, wl[i], true)
+          : incoherentSub(nAmb, fn, fd, nSub, dSubT, nExit, thT, wl[i], Infinity, 1, true);
+        T[i] += wt * pickT(o, polT);
       }
     }
   }
@@ -1086,22 +1096,28 @@ function parseTransmission(text, unit = 'auto', xUnit = 'auto') {
   const xu = normalizeXUnit(xUnit);
   const lines = text.split(/\r?\n/), rows = [];
   if (/RTmethod\[/.test(lines.slice(0, 5).join('\n'))) {
+    // 與 io._read_transmission_wvase_real 相同：pT/sT/uT 前綴決定偏振，第 2 欄是入射角
+    const POL = {pT: 'p', sT: 's', uT: 'u', T: 'u'}, pols = [];
     for (const line of lines) {
       const p = line.trim().split(/\s+/); if (!p[0]) continue;
-      let v = p.map(Number);
-      if (!v.every(isFinite)) { if (p.length >= 5 && ['pT', 'sT', 'uT', 'T'].includes(p[0])) { v = p.slice(1).map(Number); if (!v.every(isFinite)) continue; } else continue; }
-      rows.push(v);
+      let v = p.map(Number), pol = 'u';
+      if (!v.every(isFinite)) { if (p.length >= 5 && p[0] in POL) { v = p.slice(1).map(Number); if (!v.every(isFinite)) continue; pol = POL[p[0]]; } else continue; }
+      rows.push(v); pols.push(pol);
     }
     if (!rows.length) throw new Error('找不到穿透數據');
     const unitWl = xu === 'auto' ? wvaseUnit(lines) : xu;
     if (unitWl !== 'nm') for (const r of rows) r[0] = toNm(r[0], unitWl);
-    const s = argsort(rows.map((r) => r[0])), four = rows[0].length >= 4;
+    const s = argsort(rows.map((r) => r[0])), four = rows.every((r) => r.length >= 4);
+    const aois = [...new Set(rows.map((r) => four ? Math.round(r[1] * 1e6) / 1e6 : 0))].sort((a, b) => a - b);
+    if (aois.length > 1) throw new Error(`這個 T 檔含多個入射角（${aois.map((a) => a + '°').join(', ')}）；目前一次只能擬合一個入射角的 T，請分成單一角度的檔再載入`);
+    const upol = [...new Set(pols)].sort();
+    if (upol.length > 1) throw new Error(`這個 T 檔混了不同偏振（${upol.map((p) => p + 'T').join(', ')}）；請分成單一偏振的檔再載入`);
     let wl = s.map((i) => rows[i][0]), T = s.map((i) => rows[i][four ? 2 : 1]);
     let sig = four ? s.map((i) => rows[i][3]) : null;          // 逐點 σ_T（WVASE pT 第 4 欄）
-    // WVASE pT/sT/uT 依手冊 Vol4 p.13 通常為 0–1 分數；但物理上分數不可能 > 1.5，超過代表 0–100%
-    const resolved = unit === 'auto' ? (Math.max(...T) > 1.5 ? 'percent' : 'fraction') : unit;
+    // WVASE pT/sT/uT 依手冊 Vol4 p.13 一律為 0–1 分數：auto 不依數值大小除以 100，只有明確指定 percent 才除
+    const resolved = unit === 'auto' ? 'fraction' : unit;
     if (resolved === 'percent') { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
-    return {wavelength: wl, T, sigma_T: sig, unit: resolved, x_unit: unitWl, is_wvase: true};
+    return {wavelength: wl, T, sigma_T: sig, unit: resolved, x_unit: unitWl, is_wvase: true, angle: aois[0], polarization: upol[0]};
   }
   // 簡易格式：% / # 註解，可有 header，兩欄 nm T（或三欄含 σ）；標頭明示 eV 時自動換算成 nm（預設 nm）
   for (const line of lines) {
@@ -1121,7 +1137,7 @@ function parseTransmission(text, unit = 'auto', xUnit = 'auto') {
   }
   const resolved = unit === 'auto' ? ((headerMentionsPercent(lines) || Math.max(...T) > 1.5) ? 'percent' : 'fraction') : unit;
   if (resolved === 'percent') { T = T.map((x) => x / 100); if (sig) sig = sig.map((x) => x / 100); }
-  return {wavelength: wl, T, sigma_T: sig, unit: resolved, x_unit: resolvedX, is_wvase: false};
+  return {wavelength: wl, T, sigma_T: sig, unit: resolved, x_unit: resolvedX, is_wvase: false, angle: 0, polarization: 'u'};
 }
 
 // ---------------------------------------------------------------------------
@@ -1195,7 +1211,8 @@ function simulate(job, R, Tdat) {
   const layers = toLayers(cfg);
   const back = mo.backside_reflections === 'inf' ? Infinity : +(mo.backside_reflections || 0);
   const res = calculate(layers, d.wavelength, d.angles.map((a) => a + (+mo.angle_offset || 0)),
-    {nBack: back, firstFrac: mo.first_reflection ?? 1, wantT: T != null, thkuni: mo.thickness_nonuniformity});
+    {nBack: back, firstFrac: mo.first_reflection ?? 1, wantT: T != null, thkuni: mo.thickness_nonuniformity,
+     tAoi: (Tdat && Tdat.angle) || 0, tPol: (Tdat && Tdat.polarization) || 'u'});
   // WVASE MSE（fitter._compute_wvase_mse，不含 %Depol）
   const w = (cfg.fit || {}).weighting || {}, M = varyNames(cfg).length;
   const safeSig = (v, fb) => (v != null && isFinite(v) && v > 0) ? v : fb;
