@@ -77,6 +77,9 @@ def test_uniaxial_oblique_energy_conservation():
         want_T=True,
         ne_list=[None, n_e, None],
     )
+    # s、p 各自守恆（平均會讓兩個偏振的誤差互相抵銷，所以分開檢查）
+    np.testing.assert_allclose(out["Sss"] + out["Ts"], 1.0, atol=1e-12)
+    np.testing.assert_allclose(out["Spp"] + out["Tp"], 1.0, atol=1e-12)
     R_unp = 0.5 * (out["Spp"] + out["Sss"])
     np.testing.assert_allclose(R_unp + out["T"], 1.0, atol=1e-12)
 

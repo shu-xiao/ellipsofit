@@ -18,7 +18,7 @@ import numpy as np
 
 from ellipsometry.core.dispersion import MaterialLibrary, create_dispersion
 from ellipsometry.core.units import HC_eVnm
-from ellipsometry.core.fitter import Fitter, check_tauc_lorentz_bounds
+from ellipsometry.core.fitter import Fitter, check_tauc_lorentz_bounds, check_material_warnings
 from ellipsometry.core.io import (EllipsometryData, align_transmission,
                                   read_psi_delta, read_reflection, read_transmission)
 
@@ -194,7 +194,8 @@ def simulate(cfg_json: str) -> str:
         'T_meas': T.T if T is not None else None, 'T_fit': res.T if T is not None else None,
         'mse': mse, 'nk': _nk_of_layers(layers, d.wavelength),
         'params': {n: p.value for n, p in f.params.items()},
-        'vary': names, 'warnings': check_tauc_lorentz_bounds(layers)}))
+        'vary': names,
+        'warnings': check_tauc_lorentz_bounds(layers) + check_material_warnings(layers, d.wavelength)}))
 
 
 METAL_AUTO_THK_MAX = 150.0   # nm：含 Drude 的金屬膜超過 ~100–150 nm 趨膚深度幾乎不透光，粗掃上限不應開到 2000 nm

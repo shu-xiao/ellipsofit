@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,24 @@ _CM1_TO_EV = HC_eVnm * 1e-7
 # 抽象基底類別
 # =============================================================================
 
+class MaterialRangeWarning(UserWarning):
+    """表格材料被要求超出資料範圍的波長（端點常數外推）"""
+
+
+class NonPassiveWarning(UserWarning):
+    """材料在部分波長 ε2 < 0（不符合被動吸收），ñ 會被取共軛"""
+
+
+# 這兩句提示網頁 JS 核心（webapp/core.js）用一模一樣的字串，改這裡要一起改
+NON_PASSIVE_MSG = ('有材料在部分波長 ε2 < 0（不符合被動吸收），計算時 ñ 取了共軛，等於把 ε2 當正值；'
+                   '請檢查振盪器參數（例如 TOLO 的 Elo、Blo、Eto、Bto）')
+NON_PASSIVE_TOL = 1e-6   # Im(ñ) 小於 −1e-6 才算非被動，避開數值捨入
+
+
+def range_warning_msg(name: str, lo: float, hi: float) -> str:
+    return f'材料 {name} 的 n,k 表格範圍是 {lo:.0f}–{hi:.0f} nm，超出的波長用端點值代替，那段的結果不可靠'
+
+
 class DispersionModel(ABC):
     """色散模型的抽象基底
 
@@ -51,7 +70,10 @@ class DispersionModel(ABC):
         """回傳複數折射率 ñ = √ε（取主分支 Im(ñ) ≥ 0）"""
         eps = self.epsilon(wavelength_nm)
         n = np.sqrt(eps)
-        # 保證 Im(ñ) ≥ 0
+        # 保證 Im(ñ) ≥ 0；ε2 < 0（非被動）時取共軛會把增益變成吸收，所以發 NonPassiveWarning，
+        # 不再默默改掉（網頁、桌面版會把它列進「診斷警告」）
+        if np.any(np.imag(n) < -NON_PASSIVE_TOL):
+            warnings.warn(NON_PASSIVE_MSG, NonPassiveWarning, stacklevel=2)
         n = np.where(n.imag < 0, np.conj(n), n)
         return n
 
@@ -78,7 +100,8 @@ class Pointwise(DispersionModel):
         'cubic'  — scipy CubicSpline（平滑但可能過衝）
         'pchip'  — scipy PchipInterpolator（預設，形狀保留，無過衝）
 
-    超出範圍時用最近端值常數外推並警告（一次性）。
+    超出範圍時用最近端值常數外推並發 MaterialRangeWarning（同一訊息 Python 預設只顯示一次；
+    網頁、桌面版會把它列進「診斷警告」）。
     """
 
     def __init__(self, wavelength_nm, n, k, method: str = 'pchip', name: str = ''):
@@ -102,7 +125,6 @@ class Pointwise(DispersionModel):
         self.k = k_arr
         self.method = method.lower()
         self.name = name
-        self._warned = False
         self._build_interpolator()
 
     def _build_interpolator(self):
@@ -141,10 +163,9 @@ class Pointwise(DispersionModel):
 
     def epsilon(self, wavelength_nm: np.ndarray) -> np.ndarray:
         wl = np.asarray(wavelength_nm, dtype=float)
-        if not self._warned and (wl.min() < self.wl.min() or wl.max() > self.wl.max()):
-            print(f'  ⚠️  Pointwise[{self.name}]: 請求 [{wl.min():.0f},{wl.max():.0f}] '
-                  f'超出資料 [{self.wl.min():.0f},{self.wl.max():.0f}], 端點外推')
-            self._warned = True
+        if wl.size and (np.nanmin(wl) < self.wl[0] or np.nanmax(wl) > self.wl[-1]):
+            warnings.warn(range_warning_msg(self.name, self.wl[0], self.wl[-1]),
+                          MaterialRangeWarning, stacklevel=2)
         n = self._interp(wl, self._n_fn, self.n)
         k = self._interp(wl, self._k_fn, self.k)
         nc = n + 1j * k
@@ -306,6 +327,9 @@ class Sellmeier(DispersionModel):
     """n²(λ) = 1 + Σᵢ Bᵢ λ² / (λ² - Cᵢ²)   (λ 單位 μm)
 
     coefficients: [B1, C1, B2, C2, B3, C3, ...] 列表
+
+    共振以下 n² < 0 時回傳實數負的 ε（ñ = √(n²+0j) 是純虛數，強反射），不再夾成 0；
+    剛好落在極點（|λ²−C²| < 1e-12）模型沒有定義，回傳 NaN，不給 1e12 這種假數值。
     """
     coefficients: list = field(default_factory=list)
 
@@ -316,10 +340,10 @@ class Sellmeier(DispersionModel):
             B = self.coefficients[i]
             C = self.coefficients[i + 1]
             denom = wl_um**2 - C**2
-            safe_denom = np.where(np.abs(denom) < 1e-12, np.where(denom < 0, -1e-12, 1e-12), denom)
-            n_sq += B * wl_um**2 / safe_denom
-        n = np.sqrt(np.maximum(n_sq, 0))
-        return (n + 0j)**2
+            pole = np.abs(denom) < 1e-12
+            n_sq = n_sq + np.where(pole, np.nan, B * wl_um**2 / np.where(pole, 1.0, denom))
+        n = np.sqrt(n_sq + 0j)
+        return n * n
 
 
 # =============================================================================
@@ -445,19 +469,6 @@ class DrudeLorentz(DispersionModel):
 # =============================================================================
 # 8. Tauc-Lorentz — 非晶半導體
 # =============================================================================
-
-def _tauc_lorentz_eps2(E_eV: np.ndarray, A: float, E0: float, C: float, Eg: float) -> np.ndarray:
-    """Tauc-Lorentz ε2（見 oscillators.tauc_lorentz_eps）"""
-    return _osc.tauc_lorentz_eps(E_eV, A, E0, C, Eg).imag
-
-
-def _tauc_lorentz_eps1_analytic(E_eV: np.ndarray, A: float, E0: float, C: float, Eg: float) -> np.ndarray:
-    """Tauc-Lorentz ε1（Jellison & Modine 1996 + Erratum，不含 ε∞）
-
-    舊版實作的 term3/term4 有誤（與數值 KK 差到 ~10），已改用 oscillators.tauc_lorentz_eps。
-    """
-    return _osc.tauc_lorentz_eps(E_eV, A, E0, C, Eg).real
-
 
 @dataclass
 class TaucLorentz(DispersionModel):

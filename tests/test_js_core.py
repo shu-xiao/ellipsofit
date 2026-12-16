@@ -87,6 +87,14 @@ JOBS = [
                     e1=1.5, thk=40.0)], sub='Si', angles=[70.0]),
 ]
 TL_BAD_JOB = len(JOBS) - 1
+JOBS += [
+    # 審查 P2 第 2 項：Au 表格只到 1700 nm，量 300–2000 nm 會端點外推 → 兩邊都要列出同一句警告
+    _job([{'name': 'au', 'thickness': 20.0, 'coherent': True, 'fit_thickness': False, 'material': 'Au'}],
+         sub='Si', angles=[70.0]),
+    # 審查 P2 第 1、3 項：非被動 TOLO（Bto·Elo² < Blo·Eto²）→ ε2 < 0，ñ 取共軛照舊但兩邊都要警告
+    _job([_osc_film('tolo', [{'type': 'tolo', 'amp': 1.0, 'elo': 3.0, 'blo': 1.0, 'en': 2.5, 'br': 0.1}],
+                    e1=2.0, thk=30.0)], sub='Si', angles=[70.0]),
+]
 
 E = list(np.round(np.linspace(0.5, 6.5, 121), 6))
 EPS = [{'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5, 'style': 0},
@@ -187,6 +195,22 @@ def test_simulate_matches_python(both, i):
         _close(la['n'], lb['n'], 1e-9)
         _close(la['k'], lb['k'], 1e-9)
     assert a['mse'] == pytest.approx(b['mse'], rel=1e-7)
+
+
+@pytest.mark.parametrize('i', range(len(JOBS)))
+def test_simulate_warnings_match_python(both, i):
+    js, py = both
+    # 表格外推與非被動兩種提示的字串兩邊一模一樣（Tauc-Lorentz 的提示措辭本來就不同，不比）
+    pick = lambda ws: sorted(w for w in ws if '表格範圍' in w or 'ε2 < 0' in w)  # noqa: E731
+    assert pick(js['sims'][i]['warnings']) == pick(py['sims'][i]['warnings'])
+
+
+def test_range_and_nonpassive_warnings_listed(both):
+    js, py = both
+    rng = [w for w in py['sims'][-2]['warnings'] if '表格範圍' in w]
+    assert rng and 'Au' in rng[0] and '1700' in rng[0]
+    assert any('ε2 < 0' in w for w in py['sims'][-1]['warnings'])
+    assert any('ε2 < 0' in w for w in js['sims'][-1]['warnings'])
 
 
 @pytest.mark.parametrize('i', range(len(_eps_cases())))

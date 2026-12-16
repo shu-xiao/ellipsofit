@@ -68,16 +68,6 @@ def kk_eps1_uniform(eps2: np.ndarray, h: float) -> np.ndarray:
     return (2.0 / np.pi) * conv[3 * N + i]
 
 
-def kk_on_grid(eps2_fn, E_query, E_max: float = 60.0, h: float = 0.004):
-    """在 [0, E_max] 格點上算 ε2 → 數值 KK → 內插到 E_query；回傳複數 ε"""
-    N = int(np.ceil(E_max / h))
-    Eg = np.arange(N + 1) * h
-    e2 = eps2_fn(Eg)
-    e1 = kk_eps1_uniform(e2, h)
-    Eq = np.asarray(E_query, dtype=float)
-    return np.interp(Eq, Eg, e1) + 1j * eps2_fn(Eq)
-
-
 # -----------------------------------------------------------------------------
 # 解析型振盪器
 # -----------------------------------------------------------------------------
@@ -89,12 +79,21 @@ def harmonic_eps(E, num, en, br):
 
 
 def check_tolo_passivity(elo: float, blo: float, eto: float, bto: float) -> list:
-    """檢查 TOLO 振盪器是否違反被動性必要條件（Elo >= Eto 且 Blo >= Bto，對應 Im(ε) >= 0）。"""
+    """檢查 TOLO 振盪器是否違反被動性（所有 E > 0 都要 Im(ε) ≥ 0，A > 0）。
+
+    Im ε ∝ E·[(Bto·Elo² − Blo·Eto²) + E²·(Blo − Bto)] / |Eto² − E² − iBto·E|²，
+    對所有 E > 0 非負的充要條件是 Blo ≥ Bto 且 Bto·Elo² ≥ Blo·Eto²。
+    舊版只查 Elo ≥ Eto 與 Blo ≥ Bto，漏掉第二個條件（例如 Blo 比 Bto 大很多、Elo 只比 Eto
+    略大時，低能量端 Im ε < 0）。Elo < Eto 仍列出（WVASE 慣例的必要條件）。
+    """
+    elo, blo, eto, bto = float(elo), float(blo), float(eto), float(bto)
     issues = []
-    if float(elo) < float(eto):
+    if elo < eto:
         issues.append(f"Elo ({elo:g}) < Eto ({eto:g})")
-    if float(blo) < float(bto):
+    if blo < bto:
         issues.append(f"Blo ({blo:g}) < Bto ({bto:g})")
+    if bto * elo ** 2 < blo * eto ** 2 * (1 - 1e-12):
+        issues.append(f"Bto·Elo² ({bto * elo ** 2:g}) < Blo·Eto² ({blo * eto ** 2:g})")
     return issues
 
 
@@ -103,7 +102,7 @@ def tolo_eps(E, amp, elo, blo, eto, bto):
 
     依手冊 8-19 的單項形式加到 GenOsc 總和（多個 TOLO 在文獻中是相乘，WVASE 的實作
     是否相乘手冊未說明，這裡依手冊方程式逐項相加）。
-    若違反被動性條件（Elo < Eto 或 Blo < Bto），維持 WVASE 公式不變但發出 UserWarning。
+    若違反被動性條件（見 check_tolo_passivity），維持 WVASE 公式不變但發出 UserWarning。
     """
     issues = check_tolo_passivity(elo, blo, eto, bto)
     if issues:

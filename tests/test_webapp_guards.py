@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_index_html_webapp_races_csv_and_cleanup():
+    # 這些世代／取消防護要在真的瀏覽器和 Web Worker 裡才跑得起來，這裡只能比對原始碼；
+    # 能在 node 裡跑的部分已改成行為測試（test_p2_group5_behaviour.py）
     html = (ROOT / 'webapp' / 'index.html').read_text(encoding='utf-8')
     # pyFail clears pending promises and resets busy
     pyfail = html[html.index('const pyFail ='):html.index('w.onerror =')]
@@ -23,8 +25,7 @@ def test_index_html_webapp_races_csv_and_cleanup():
     assert 'const sentMats = new Set();' in ar
     assert 'uploaded.R !== sentR' in ar
 
-    # arrMin/arrMax replace Math.min/max(...arr) spreads on potentially large arrays
-    assert 'const arrMin =' in html and 'const arrMax =' in html
+    # 不用 Math.min/max(...arr) 展開大陣列（arrMin/arrMax 的行為見 test_p2_group5_behaviour）
     assert 'Math.min(...wl)' not in html
     assert 'Math.max(...wl)' not in html
 
@@ -49,13 +50,6 @@ def test_index_html_webapp_races_csv_and_cleanup():
     assert 'const myRun = ++runGen;' in bg
     assert 'if (myRun !== runGen) return;' in bg
     assert 'finally { if (myRun === runGen) { busy = false; setButtons(); } }' in bg
-
-
-def test_worker_js_upload_sanitization_and_cleanup():
-    wjs = (ROOT / 'webapp' / 'worker.js').read_text(encoding='utf-8')
-    assert "replace(/^\\.+/, '')" in wjs
-    assert 'uploadHistory' in wjs
-    assert 'py.FS.unlink' in wjs
 
 
 def test_js_csv_cell_core_and_digitize_guards():
