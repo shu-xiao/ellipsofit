@@ -178,10 +178,10 @@ def test_version_numbers_agree():
 
 
 def test_privacy_statements_mention_ai_photo_exception():
-    for p in (ROOT / 'README.md', WEB / 'llms.txt'):
+    for p in (ROOT / 'README.md', ROOT / 'README.zh-TW.md', WEB / 'llms.txt'):
         t = p.read_text(encoding='utf-8')
         assert '資料不會上傳到任何伺服器' not in t
-        assert 'AI 讀圖' in t and 'Gemini' in t and 'OpenAI' in t and 'Anthropic' in t
+        assert ('AI 讀圖' in t or 'AI Image Reader' in t) and 'Gemini' in t and 'OpenAI' in t and 'Anthropic' in t
 
 
 def test_no_streamlit_leftovers():
