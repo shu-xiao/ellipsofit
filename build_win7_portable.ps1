@@ -32,11 +32,20 @@ $DistDir  = Join-Path $RepoRoot "dist\ellipsofit"
 $CacheDir = Join-Path $RepoRoot "dist\_cache"
 $PyDir    = Join-Path $DistDir "python"
 
+# Every download is checked before use; a mismatch deletes the file and stops the build.
 $PyVersion = "3.8.10"
 $PyZipUrl  = "https://www.python.org/ftp/python/$PyVersion/python-$PyVersion-embed-amd64.zip"
-$GetPipUrl = "https://bootstrap.pypa.io/pip/3.8/get-pip.py"
+# python.org publishes only MD5 for 3.8.10 (release page); python.exe is also checked for the PSF signature below.
+$PyZipMd5  = "3acb1d7d9bde5a79f840167b166bb633"
+# pip is bootstrapped from its PyPI wheel (immutable, SHA256 from https://pypi.org/pypi/pip/24.3.1/json)
+# instead of get-pip.py, whose URL is replaced in place by upstream and cannot be pinned.
+$PipVer    = "24.3.1"
+$PipUrl    = "https://files.pythonhosted.org/packages/ef/7d/500c9ad20238fcfcb4cb9243eede163594d7020ce87bd9610c9e02771876/pip-$PipVer-py3-none-any.whl"
+$PipSha256 = "3790624780082365f47549d032f3770eeb2b1e8bd1f7b2e02dace1afa361b4ed"
+# Same file as npm package plotly.js-basic-dist-min@2.35.2 (npm integrity checked); same SHA384 as the SRI in webapp/index.html.
 $PlotlyVer = "2.35.2"
-$PlotlyUrl = "https://cdn.plot.ly/plotly-basic-$PlotlyVer.min.js"
+$PlotlyUrl = "https://cdn.jsdelivr.net/npm/plotly.js-basic-dist-min@$PlotlyVer/plotly-basic.min.js"
+$PlotlySha256 = "138c2e81014b979dc00867a93da55b7605a17495ee78dd7afb433b7f021dfcfa"
 
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 if (Test-Path $DistDir) {
@@ -44,18 +53,30 @@ if (Test-Path $DistDir) {
 }
 New-Item -ItemType Directory -Force -Path $PyDir | Out-Null
 
-function Get-CachedFile([string]$Url, [string]$OutName) {
+function Get-VerifiedFile([string]$Url, [string]$OutName, [string]$Hash, [string]$Algorithm = "SHA256") {
+    # Cached files are re-checked too, so a tampered or truncated cache never gets used.
     $dest = Join-Path $CacheDir $OutName
     if (-not (Test-Path $dest)) {
         Write-Host "Downloading $Url ..."
         Invoke-WebRequest -Uri $Url -OutFile $dest -UseBasicParsing
     }
+    $actual = (Get-FileHash -Path $dest -Algorithm $Algorithm).Hash.ToLowerInvariant()
+    if ($actual -ne $Hash.ToLowerInvariant()) {
+        Remove-Item -Force $dest
+        throw "$Algorithm mismatch for $OutName (expected $Hash, got $actual). File deleted; build stopped."
+    }
+    Write-Host "Verified $OutName ($Algorithm)"
     return $dest
 }
 
 # 1. Embeddable Python 3.8.10 x64
-$pyZip = Get-CachedFile $PyZipUrl "python-$PyVersion-embed-amd64.zip"
+$pyZip = Get-VerifiedFile $PyZipUrl "python-$PyVersion-embed-amd64.zip" $PyZipMd5 "MD5"
+Write-Host ("python-$PyVersion-embed-amd64.zip SHA256: " + (Get-FileHash -Path $pyZip -Algorithm SHA256).Hash.ToLowerInvariant())
 Expand-Archive -Path $pyZip -DestinationPath $PyDir -Force
+$pySig = Get-AuthenticodeSignature -FilePath (Join-Path $PyDir "python.exe")
+if ($pySig.Status -ne "Valid" -or $pySig.SignerCertificate.Subject -notmatch "Python Software Foundation") {
+    throw "python.exe is not validly signed by the Python Software Foundation (status: $($pySig.Status)). Build stopped."
+}
 
 # Enable site-packages and add parent repo directory (..)
 $pthFile = Join-Path $PyDir "python38._pth"
@@ -67,28 +88,29 @@ if ($pthLines -notcontains "..") {
 }
 Set-Content -Path $pthFile -Value $pthLines -Encoding ASCII
 
-# 2. Bootstrap pip inside the embeddable Python and install Win7-compatible wheels
+# 2. Install Win7-compatible wheels with a pip run straight from its verified wheel
+#    (pip itself is not installed into the package). requirements-win7*.txt pin every
+#    wheel with its SHA256; --require-hashes makes pip refuse anything else.
 $pyExe  = Join-Path $PyDir "python.exe"
-$getPip = Get-CachedFile $GetPipUrl "get-pip-3.8.py"
-& $pyExe $getPip --no-warn-script-location
+$pipWhl = Get-VerifiedFile $PipUrl "pip-$PipVer-py3-none-any.whl" $PipSha256
+$pipDir = Join-Path $CacheDir "pip-$PipVer"
+if (Test-Path $pipDir) { Remove-Item -Recurse -Force $pipDir }
+$pipZip = Join-Path $CacheDir "pip-$PipVer.zip"
+Copy-Item -Path $pipWhl -Destination $pipZip -Force
+Expand-Archive -Path $pipZip -DestinationPath $pipDir -Force
+Remove-Item -Force $pipZip
 
-$packages = @(
-    "numpy==1.24.4",
-    "scipy==1.10.1",
-    "PyYAML",
-    "lmfit",
-    "tmm",
-    "uncertainties"
-)
+$reqArgs = @("-r", (Join-Path $RepoRoot "requirements-win7.txt"))
 if ($IncludePandas) {
-    $packages += "pandas==2.0.3"
+    $reqArgs += @("-r", (Join-Path $RepoRoot "requirements-win7-pandas.txt"))
 }
 
 Write-Host "Installing Python dependencies into embeddable Python..."
-& $pyExe -m pip install --no-cache-dir --no-warn-script-location @packages
+$pipBoot = "import sys; sys.path.insert(0, sys.argv.pop(1)); from pip._internal.cli.main import main; sys.exit(main())"
+& $pyExe -c $pipBoot $pipDir install --require-hashes --only-binary=:all: --no-cache-dir --no-warn-script-location @reqArgs
+if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
 
-# Strip pip/setuptools/wheel to reduce package size
-& $pyExe -m pip uninstall -y pip setuptools wheel | Out-Null
+# Make sure no pip/setuptools/wheel ends up in the package
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue `
     (Join-Path $PyDir "Scripts"), `
     (Join-Path $PyDir "Lib\site-packages\pip*"), `
@@ -109,7 +131,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue `
     (Join-Path $DistDir "webapp\build_bundle.py")
 
 # 4. Offline Plotly
-$plotlyFile = Get-CachedFile $PlotlyUrl "plotly-basic-$PlotlyVer.min.js"
+$plotlyFile = Get-VerifiedFile $PlotlyUrl "plotly-basic-$PlotlyVer.min.js" $PlotlySha256
 Copy-Item -Path $plotlyFile -Destination (Join-Path $DistDir "webapp\plotly-basic.min.js") -Force
 
 # 5. Optional bundled Chromium 109 x64
