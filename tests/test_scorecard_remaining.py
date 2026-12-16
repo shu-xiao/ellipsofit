@@ -32,29 +32,47 @@ def _cauchy_cfg(global_cfg=None):
 # ---------------------------------------------------------------- DE 預算
 
 def test_de_budget_allows_many_generations(monkeypatch):
-    """舊預算 100·n_vary 只夠 ~6 代；現在預設 popsize×n×(40+1)"""
+    """舊預算 100·n_vary 只夠 ~6 代；現在直接以代數控制（預設 40 代、族群 15）"""
     seen = {}
-    real = fitter_mod.lmfit.minimize
+    real = fitter_mod.differential_evolution
 
-    def spy(fn, params, **kw):
-        if kw.get('method') == 'differential_evolution':
-            seen.update(kw)
-            kw['max_nfev'] = 50          # 測試只要看參數，不真的跑完
-        return real(fn, params, **kw)
+    def spy(fn, bounds, **kw):
+        seen.update(kw)
+        kw['maxiter'] = 2                # 測試只要看參數，不真的跑完
+        return real(fn, bounds, **kw)
 
-    monkeypatch.setattr(fitter_mod.lmfit, 'minimize', spy)
+    monkeypatch.setattr(fitter_mod, 'differential_evolution', spy)
     cfg = _cauchy_cfg({'method': 'de'})
     d, _ = generate_data(cfg, np.linspace(500, 900, 9), [70], seed=0)
     Fitter(cfg, d).fit(verbose=False)
-    n_vary = 2
-    assert seen['popsize'] == 15
-    assert seen['max_nfev'] == 15 * n_vary * 41
-    assert seen['max_nfev'] // (15 * n_vary) >= 40          # 代數
+    assert seen['popsize'] == 15 and seen['maxiter'] == 40
 
     seen.clear()
     cfg = _cauchy_cfg({'method': 'de', 'de_generations': 10, 'de_popsize': 8})
     Fitter(cfg, d).fit(verbose=False)
-    assert seen['max_nfev'] == max(8 * n_vary * 11, 300)
+    assert seen['popsize'] == 8 and seen['maxiter'] == 10
+
+
+def test_de_returns_population_best(monkeypatch):
+    """回傳值必須是搜尋過程中最好的點（lmfit 版撞評估數上限時回傳最後一個試驗向量）"""
+    best = {'s': np.inf}
+    real_call = fitter_mod._DEObjective.__call__
+
+    def rec(self, x):
+        s = real_call(self, x)
+        best['s'] = min(best['s'], s)
+        return s
+
+    monkeypatch.setattr(fitter_mod._DEObjective, '__call__', rec)
+    cfg = _cauchy_cfg({'method': 'de', 'de_generations': 5})
+    d, _ = generate_data(cfg, np.linspace(500, 900, 9), [70], seed=0)
+    f = Fitter(cfg, d)
+    names = f._vary_names(f.params)
+    p, _ = f._global_search(f._residual_both, f._auto_finite_bounds(f.params.copy(), verbose=False),
+                            None, False)
+    r = f._residual_both(p)
+    assert float(np.sum(r * r)) == pytest.approx(best['s'], rel=1e-9)
+    assert len(names) == 2
 
 
 # ---------------------------------------------------------------- Global 多解

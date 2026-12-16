@@ -25,7 +25,7 @@ import numpy as np
 
 
 # (reference, citation, range_doc, tag)
-# tag → 決定輸出檔名後綴：'primary'='', 'jc'='_JC', 'palik'='_Palik'
+# tag → 決定輸出檔名後綴：'primary'='', 'jc'='_JC', 'palik'='_Palik', 'hagemann'='_Hagemann'
 MATERIALS = {
     'Si': [
         ('Franta-25C', 'Franta et al. 2017 (25°C), Crystals 7, 277',           '31-309000 nm', 'primary'),
@@ -37,7 +37,9 @@ MATERIALS = {
     ],
     'Al2O3': [
         ('Boidin',     'Boidin et al. 2016, Thin Solid Films 615, 11',         '250-2500 nm',  'primary'),
-        ('Querry',     'Querry 1985 (Palik Handbook ch.)',                     '200 nm-200 um','palik'),
+        # 舊的 'Querry' 路徑取回的是金屬鋁資料（見 SOURCES.md）；資料庫裡 Querry 1985 的
+        # Al2O3 是單晶藍寶石，分 o／e 光兩份，這裡取 o 光（c 軸垂直面時的面內折射率）
+        ('Querry-o',   'Querry 1985, Optical constants (CRDEC-CR-85034), sapphire ordinary ray', '210 nm-55 um', 'palik'),
     ],
     'TiO2': [
         ('Sarkar',     'Sarkar et al. 2019, ACS Appl. Opt. Mater.',            '300-2000 nm',  'primary'),
@@ -46,7 +48,9 @@ MATERIALS = {
     'Au': [
         ('McPeak',     'McPeak et al. 2015, ACS Photonics 2, 326 (template-stripped film)', '300-1700 nm', 'primary'),
         ('Johnson',    'Johnson & Christy 1972, Phys. Rev. B 6, 4370',         '188-1937 nm',  'jc'),
-        ('Hagemann',   'Hagemann et al. 1975 (Palik Handbook ch.)',            '1.24nm-249um', 'palik'),
+        # Hagemann 1975 在可見光點很稀疏、n 比 J&C／McPeak 高約 3 倍（@633 nm 0.48 vs 0.14–0.18），
+        # 不是 Palik 手冊的金表，檔名標原作者避免誤認
+        ('Hagemann',   'Hagemann, Gudat & Kunz 1975, J. Opt. Soc. Am. 65, 742', '1.24nm-249um', 'hagemann'),
     ],
     'Al': [
         ('Rakic',      'Rakić 1995, Appl. Opt. 34, 4755 (Brendel-Bormann)',    '125 nm-200 um','primary'),
@@ -97,8 +101,8 @@ ALIASES = {
     'sapphire': 'Sapphire_o_Sellmeier',
 }
 
-TAG_SUFFIX = {'primary': '', 'jc': '_JC', 'palik': '_Palik'}
-TAG_LABEL  = {'primary': '主要', 'jc': 'J&C', 'palik': 'Palik'}
+TAG_SUFFIX = {'primary': '', 'jc': '_JC', 'palik': '_Palik', 'hagemann': '_Hagemann'}
+TAG_LABEL  = {'primary': '主要', 'jc': 'J&C', 'palik': 'Palik', 'hagemann': 'Hagemann'}
 
 BASE_URL = 'https://raw.githubusercontent.com/polyanskiy/refractiveindex.info-database/master/database/data/main/{mat}/nk/{ref}.yml'
 
@@ -190,9 +194,27 @@ def download_one(material, reference, tag):
         n_arr = evaluate_formula(formula, wl_um)
         k_arr = np.zeros_like(n_arr)
 
+    check_plausible(material, wl_nm, n_arr, k_arr)
     out_path = os.path.join(OUT_DIR, f'{material}{TAG_SUFFIX[tag]}.csv')
     save_csv(out_path, wl_nm, n_arr, k_arr)
     return out_path, len(wl_nm), (wl_nm[0], wl_nm[-1])
+
+
+# 可見光透明的介電材料：500–1000 nm 應 n > 1.2、k < 0.05
+DIELECTRICS = {'SiO2', 'Al2O3', 'MgO', 'TiO2'}
+
+
+def check_plausible(material, wl_nm, n_arr, k_arr):
+    """下載內容的合理性檢查：擋下「路徑取回別種材料」這類錯檔（例如 Al2O3 拿到金屬鋁）"""
+    if material not in DIELECTRICS:
+        return
+    m = (np.asarray(wl_nm) >= 500) & (np.asarray(wl_nm) <= 1000)
+    if not np.any(m):
+        return
+    n, k = np.asarray(n_arr)[m], np.asarray(k_arr)[m]
+    if np.min(n) < 1.2 or np.max(k) > 0.05:
+        raise ValueError(f'{material} 在 500–1000 nm 的 n={np.min(n):.3f}–{np.max(n):.3f}、'
+                         f'k 最大 {np.max(k):.3f}，不像透明介電材料，可能取回了錯的資料')
 
 
 def main():
@@ -221,6 +243,11 @@ def main():
                 sources.append(f'- 實際下載：{npts} 點，{w0:.0f}–{w1:.0f} nm\n')
             except Exception as e:
                 print(f'  ✗ 失敗: {e}')
+                # 失敗時刪掉舊檔，避免留著上一次可能是錯的資料
+                stale = os.path.join(OUT_DIR, f'{material}{TAG_SUFFIX[tag]}.csv')
+                if os.path.exists(stale):
+                    os.remove(stale)
+                    print(f'  已刪除舊檔 {os.path.basename(stale)}')
                 sources.append(f'### {tag_label}：{reference}\n- ✗ 下載失敗：{e}\n')
 
     # 加上別名說明

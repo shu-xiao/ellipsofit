@@ -57,7 +57,7 @@ data:
 layers:
   # ---------- 環境（光從這側入射，一般是空氣）----------
   - name: ambient
-    material: air                  # 內建材料：air/Si/SiO2/MgO/sapphire/Al2O3（非晶膜）/TiO2/Au/Au_JC/Au_Palik/Al
+    material: air                  # 內建材料：air/Si/SiO2/MgO/sapphire/Al2O3（非晶膜）/TiO2/Au/Au_JC/Au_Hagemann/Al
     thickness: infinite            # 環境永遠 infinite
 
   # ---------- 薄膜：Drude-Lorentz（2 個 Lorentz 振盪器）----------

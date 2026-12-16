@@ -722,15 +722,22 @@ def wvase_unit(header_lines) -> str:
     單位行是只有一個字、不含 [ ] 的那一行（'r'、't' 這類檔頭標記除外）。
     找不到就當 nm（舊檔沒有單位行）；有單位行但不認得就丟錯，不要悄悄當成 nm。
     """
+    first = True
     for line in header_lines:
         t = line.strip()
-        if not t or '[' in t or len(t.split()) != 1:
+        if not t:
+            continue
+        is_first, first = first, False
+        if '[' in t or len(t.split()) != 1:
             continue
         u = t.lower()
         if u in _FILE_TAGS:
             continue
         if u in _UNIT_TO_NM:
             return u
+        if is_first:
+            # WVASE 格式第一行固定是註解／樣品名（如 SampleA、NbTiN_15nm），不會是單位行
+            continue
         raise ValueError(f'不認得的單位行「{t}」：可用 nm、eV、Å（A）、µm（um）、cm-1')
     return 'nm'
 

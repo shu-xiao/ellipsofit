@@ -13,7 +13,7 @@ import copy
 
 import numpy as np
 
-from .fitter import Fitter
+from .fitter import Fitter, fix_param_at
 from .io import EllipsometryData, TransmissionData
 from .oscillators import kk_eps1_uniform
 from .units import HC_eVnm
@@ -319,7 +319,7 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
             for k, v in pdict.items():
                 if k in p:
                     p[k].value = float(v)
-        p[name].set(value=float(dval), vary=False)
+        fix_param_at(p[name], dval)
         _, res = f._forward(p)
         return f._compute_wvase_mse(res.psi, res.delta, res.T, len(f._vary_names(p)), res.depol)
 

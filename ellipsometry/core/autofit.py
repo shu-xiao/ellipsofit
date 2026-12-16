@@ -1025,7 +1025,9 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
         e1b, ob = fit_to_eps(E[ok], eps, e1, oscs)
         try:
             rb, thkb, e1b, ob = _full_fit(cfg, idx, data, T, thk, e1b, ob, say, f'{tag}（逐點校正）')
-            cands.append(_candidate(f'{tag}（逐點 ε 校正後）', rb, thkb, e1b, ob))
+            cb = _candidate(f'{tag}（逐點 ε 校正後）', rb, thkb, e1b, ob)
+            cb['aic'] = _aic(rb)          # 沒有 aic 會被當成 inf 排到最後、也算不出 dAIC
+            cands.append(cb)
             if rb.mse < r.mse:
                 r, thk, e1, oscs = rb, thkb, e1b, ob
         except Exception as ex:
