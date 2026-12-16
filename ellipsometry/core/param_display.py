@@ -31,13 +31,14 @@ _OSC = re.compile(r'^oscillators_(\d+)__(\w+)$')
 _POLE = re.compile(r'^poles__(uv|ir)__(\w+)$')
 
 TYPE_ABBR = {'lorentz': 'Lor', 'gaussian': 'Gau', 'harmonic': 'Har', 'drude': 'Drd',
-             'drude_rt': 'Drude(ρ,τ)', 'tauc_lorentz': 'Tauc-Lor', 'cody_lorentz': 'Cody-Lor',
+             'drude_rt': 'Drude(ρ,τ)', 'drude_qc': 'Drude-QC', 'tauc_lorentz': 'Tauc-Lor', 'cody_lorentz': 'Cody-Lor',
              'tolo': 'TOLO', 'cppb': 'CPPB', 'cpm0': 'CPM0', 'cpm1': 'CPM1', 'cpm2': 'CPM2',
              'cpm3': 'CPM3', 'tanguy': 'Tanguy'}
 STYLED = ('lorentz', 'gaussian', 'harmonic', 'drude', 'tolo', 'cppb')
 PNAME = {'amp': 'Amp', 'en': 'En', 'br': 'Br', 'Eg': 'Eg', 'Ep': 'Ep', 'Et': 'Et', 'Eu': 'Eu',
          'elo': 'ELO', 'blo': 'BLO', 'mu': 'mu', 'phase': 'Phase', 'R': 'R', 'lng': 'ln g',
-         'rho': 'ρ', 'tau': 'τ'}
+         'rho': 'ρ', 'tau': 'τ', 'Q': 'Q', 'temp': 'T'}
+KB_eV = 8.617333262e-5
 
 
 def default_style(t: str) -> Optional[int]:
@@ -65,13 +66,17 @@ def wvase_unit(o: dict, k: str) -> str:
         return 'Ω·cm'
     if k == 'tau':
         return 'fs'
-    if k in ('mu', 'lng'):
+    if k in ('mu', 'lng', 'Q'):
         return ''
+    if k == 'temp':
+        return 'K'
     if k == 'phase':
         return 'rad'
     if k == 'amp':
         if t == 'drude':
             return {0: 'eV', 1: 'eV²', 5: 'cm⁻¹', 6: 'cm⁻²'}[st]
+        if t == 'drude_qc':
+            return 'eV²'
         if t in ('lorentz', 'gaussian', 'harmonic'):
             return {1: 'eV', 6: 'cm⁻¹'}.get(st, '')
         if t in ('tauc_lorentz', 'cody_lorentz'):
@@ -187,6 +192,20 @@ def rho_tau_from(wp_eV: float, g_eV: float) -> tuple:
     return rho, tau
 
 
+def drude_qc_rho_dc(wp_eV: float, g_eV: float, Q: float, T_K: float) -> float:
+    """量子修正 Drude 的直流電阻率 [μΩ·cm]（Kern 2024）：σ_DC = σ0·[1 − Q²(1 − √(πk_BT/ħΓ))]"""
+    rho_opt = rho_tau_from(wp_eV, g_eV)[0]
+    if not math.isfinite(rho_opt) or g_eV <= 0:
+        return math.inf
+    f = 1.0 - Q * Q * (1.0 - math.sqrt(math.pi * KB_eV * max(T_K, 0.0) / g_eV))
+    return rho_opt / f if f > 0 else math.inf
+
+
+def _qc_temp(o: dict) -> float:
+    v = o.get('temp')
+    return 300.0 if v is None or v == '' else float(v)
+
+
 def wp_gamma_from_rt(rho_ohm_cm: float, tau_fs: float) -> tuple:
     rho = rho_ohm_cm * 0.01
     tau = tau_fs * 1e-15
@@ -232,6 +251,15 @@ def report_quantities(o: dict) -> list:
         def wg(x): return wp_gamma_from_rt(float(x['rho']), float(x['tau']))
         return [('ωp', 'eV', lambda x: wg(x)[0]), ('Γ', 'eV', lambda x: wg(x)[1]),
                 ('ρ', 'μΩ·cm', lambda x: float(x['rho']) * 1e6), ('τ', 'fs', lambda x: float(x['tau']))]
+    if t == 'drude_qc':
+        def wq(x): return math.sqrt(max(float(x.get('amp') or 0), 0.0))
+        def gq(x): return float(x.get('br') or 0)
+        def qq(x): return float(x.get('Q') or 0)
+        return [('ωp', 'eV', wq), ('Γ', 'eV', gq), ('Q', '', qq),
+                ('k_F·l ≈ 1/Q', '', lambda x: 1.0 / qq(x) if qq(x) > 0 else math.inf),
+                ('ρ（光學，σ0）', 'μΩ·cm', lambda x: rho_tau_from(wq(x), gq(x))[0]),
+                ('ρ_DC（推算）', 'μΩ·cm', lambda x: drude_qc_rho_dc(wq(x), gq(x), qq(x), _qc_temp(x))),
+                ('τ', 'fs', lambda x: rho_tau_from(wq(x), gq(x))[1])]
     if t == 'lorentz':
         return [('E0', 'eV', lambda x: peak_params(x)[1]), ('γ', 'eV', lambda x: peak_params(x)[2]),
                 ('Δε', '', lambda x: peak_params(x)[0] * peak_params(x)[2] / peak_params(x)[1])]

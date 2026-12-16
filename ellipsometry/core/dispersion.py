@@ -592,6 +592,8 @@ class GenOscOscillator:
         drude:        (amp, br)             2 參數，無 en（共振在 E=0）
                                             amp = ωp² (eV²), br = Γ (eV)
         drude_rt:     (rho, tau)            WVASE 替代，rho [Ω·cm], tau [fs]
+        drude_qc:     (amp, br, Q, temp)    量子修正 Drude（Kern 2024），amp = ωp² (eV²),
+                                            br = Γ (eV), Q ≈ 1/(k_F·l), temp = T (K)
         tauc_lorentz: (amp, en, br, Eg)     4 參數
 
     無關參數會被忽略（不影響計算）。
@@ -617,6 +619,9 @@ class GenOscOscillator:
     # Tanguy：R（束縛能，eV）、lng = ln(g)
     R: float = 0.0
     lng: float = 0.0
+    # 量子修正 Drude（drude_qc）：Q ≈ 1/(k_F·l)，temp = 溫度 (K)
+    Q: float = 0.0
+    temp: float = 300.0
     # WVASE 振幅 style（手冊 Vol2 8-9/8-10、8-16）：只影響 Lorentz / Gaussian / Harmonic 的 Amp 定義
     #   0 (5) — Amp = ε2 峰高                  Lor.0: Amp·Br·En/(En²−E²−iBr·E)
     #   1 (6) — Amp/Br = ε2 峰高（∝ 面積）       Lor.1: Amp·En/(…)
@@ -695,6 +700,7 @@ OSC_PARAMS = {
     'harmonic':      ['amp', 'en', 'br'],
     'drude':         ['amp', 'br'],          # ⚠️ Drude (ωp²,Γ) 無 En
     'drude_rt':      ['rho', 'tau'],         # ⚠️ Drude (ρ,τ) 形式（WVASE 替代）
+    'drude_qc':      ['amp', 'br', 'Q', 'temp'],  # 量子修正 Drude（Kern 2024），無 En
     'tauc_lorentz':  ['amp', 'en', 'br', 'Eg'],
     'cody_lorentz':  ['amp', 'en', 'br', 'Eg', 'Ep', 'Et', 'Eu'],
     'tolo':          ['amp', 'elo', 'blo', 'en', 'br'],     # en/br = Eto/Bto
@@ -723,6 +729,14 @@ PARAM_LABELS_GENERIC = {
     'lng': ('ln g', '',  'Tanguy 屏蔽因子 ln(g)'),
 }
 
+# 量子修正 Drude（Kern 2024）
+PARAM_LABELS_DRUDE_QC = {
+    'amp':  ('Amp', 'eV²', 'ωp² plasma frequency squared'),
+    'br':   ('Br',  'eV',  'Γ damping (Drude 阻尼)'),
+    'Q':    ('Q',   '',    '量子修正強度 ≈ 1/(k_F·l)，0 = 一般 Drude'),
+    'temp': ('T',   'K',   '溫度（通常固定 300 K）'),
+}
+
 # Drude (ωp², Γ) 專用標籤
 PARAM_LABELS_DRUDE = {
     'amp': ('Amp', 'eV²', 'ωp² plasma frequency squared'),
@@ -742,6 +756,8 @@ def osc_param_labels(osc_type: str) -> dict:
         return PARAM_LABELS_DRUDE
     if osc_type == 'drude_rt':
         return PARAM_LABELS_DRUDE_RT
+    if osc_type == 'drude_qc':
+        return PARAM_LABELS_DRUDE_QC
     return PARAM_LABELS_GENERIC
 
 
@@ -813,6 +829,9 @@ def _genosc_term(osc, E, egap_default):
         return _drude_eps(E, np.sqrt(wp2), g)
     if t == 'drude_rt':
         return _drude_eps_rho_tau(E, osc.rho, osc.tau)
+    if t == 'drude_qc':
+        # 量子修正 Drude（Kern 2024 Eq. 3）：Amp = ωp² (eV²)、Br = Γ (eV)，ε1 由數值 KK 得到
+        return _osc.drude_qc_eps(E, osc.amp, osc.br, osc.Q, osc.temp)
     if t == 'tauc_lorentz':
         Eg = osc.Eg if osc.Eg > 0 else egap_default
         return _osc.tauc_lorentz_eps(E, osc.amp, osc.en, osc.br, Eg)
@@ -1124,7 +1143,8 @@ def create_dispersion(spec, *, layer_resolver=None) -> DispersionModel:
                 active=o.get('active', True),
                 Eg=o.get('Eg', 0.0),
                 style=o.get('style'),
-                **{k: o[k] for k in ('Ep', 'Et', 'Eu', 'elo', 'blo', 'mu', 'phase', 'R', 'lng')
+                **{k: o[k] for k in ('Ep', 'Et', 'Eu', 'elo', 'blo', 'mu', 'phase', 'R', 'lng',
+                                          'Q', 'temp')
                    if k in o},
             ))
         return GenOsc(

@@ -393,6 +393,9 @@ const scenarios = {
     // S8.22 振盪器選單包含 drude_rt (ρ, τ)
     const hasDrudeRt = await p.evaluate(() => [...document.querySelectorAll('select[data-f=otype] option')].some(o => o.value === 'drude_rt'));
     check('S8.22', 'GenOsc 振盪器選單支援 drude_rt (ρ, τ)', hasDrudeRt);
+    // S8.22b 振盪器選單包含量子修正 Drude（drude_qc，Kern 2024）
+    const hasDrudeQc = await p.evaluate(() => [...document.querySelectorAll('select[data-f=otype] option')].some(o => o.value === 'drude_qc'));
+    check('S8.22b', 'GenOsc 振盪器選單支援量子修正 Drude（drude_qc）', hasDrudeQc);
     // S8.23 進階功能：Quick / Full 粗掃與精修、套用後迭代次數、安全上限自動夾取與一鍵還原預設
     await p.evaluate(() => { const d = document.getElementById('advAll'); if (d) d.open = true; const ib = document.getElementById('iterBox'); if (ib) ib.open = true; });
     const iterIds = ['iterQuickCoarse', 'iterQuick', 'iterFullCoarse', 'iterFull', 'iterApply'];
