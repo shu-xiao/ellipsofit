@@ -552,24 +552,30 @@ def pseudo_epsilon(psi_deg: np.ndarray, delta_deg: np.ndarray,
                    aoi_deg: float, convention: str = 'tmm') -> np.ndarray:
     """偽介電函數 <ε>（假設樣品是半無限均勻體）
 
-        ρ = ±tan(Ψ)·exp(iΔ)        ← 符號由 convention 決定
-        <ε> = sin²θ · [1 + tan²θ · ((1-ρ)/(1+ρ))²]
+        ρ = rp/rs（物理慣例 e^{-iωt}、ñ = n + ik、rp 用 tmm 的 Fresnel 式）
+        <ε> = sin²θ · [1 + tan²θ · ((1-ρ)/(1+ρ))²]      （ambient ε = 1）
 
     Parameters
     ----------
-    convention : 'tmm' or 'standard'
-        'tmm'      — ρ = -rp/rs (Steven Byrnes tmm 套件慣例，本程式內部用)
-        'standard' — ρ =  rp/rs (Azzam & Bashara 教科書 / 多數 WVASE 輸出)
-        差別只在 Δ 偏 180°；對應 ρ 符號正/負。
+    convention : 'tmm'、'wvase' 或 'standard'
+        'tmm'      — Δ = arg(−rp/rs)（tmm 套件慣例，本程式內部、EllipsometryData.delta 皆用此）
+                     → ρ = −tanΨ·e^{iΔ}
+        'wvase'    — WVASE 檔案原始 Δ（Nebraska 慣例；io 讀檔時 Δ_tmm = 180° − Δ_WVASE）
+                     → ρ = tanΨ·e^{−iΔ}。兩者差的不只是 180°，Δ 的正負號也相反
+        'standard' — Δ = arg(rp/rs)，同樣是物理慣例 e^{-iωt}（= Δ_tmm + 180°）→ ρ = tanΨ·e^{iΔ}。
+                     不要把 WVASE 的 Δ 直接餵這個選項：會得到 ε2 < 0 的共軛結果
 
-    回傳複數 <ε>
+    回傳複數 <ε>（被動介質 Im<ε> ≥ 0）
     """
     psi = np.deg2rad(psi_deg)
     delta = np.deg2rad(delta_deg)
-    rho = np.tan(psi) * np.exp(1j * delta)
     if convention == 'tmm':
-        rho = -rho                                   # 轉成 rp/rs 的標準慣例
-    elif convention != 'standard':
+        rho = -np.tan(psi) * np.exp(1j * delta)
+    elif convention == 'wvase':
+        rho = np.tan(psi) * np.exp(-1j * delta)
+    elif convention == 'standard':
+        rho = np.tan(psi) * np.exp(1j * delta)
+    else:
         raise ValueError(f'unknown convention: {convention}')
 
     sin_t = np.sin(np.deg2rad(aoi_deg))
@@ -608,7 +614,8 @@ def invert_nk_pointbypoint(measured_psi: np.ndarray,
     substrate : Layer
         基板（nk 已知）
     initial_nk : (Nw, 2) array, optional
-        每個 λ 的初始 (n, k) 猜測。預設為 (1.5, 0.01)
+        每個 λ 的初始 (n, k) 猜測。未給時第一個 λ 用 (1.5, 0.01)，之後用前一個 λ 的解
+        （warm start：n, k 隨 λ 連續，避免每點從同一起點出發而在多重解之間跳支）
     verbose : bool
 
     Returns
@@ -620,13 +627,17 @@ def invert_nk_pointbypoint(measured_psi: np.ndarray,
     from .dispersion import Constant
 
     Nw = len(wavelength_nm)
-    if initial_nk is None:
+    warm_start = initial_nk is None
+    if warm_start:
         initial_nk = np.tile([1.5, 0.01], (Nw, 1))
+    prev_ok = None
 
     result = np.zeros((Nw, 2))
 
     for i, wl in enumerate(wavelength_nm):
         n0, k0 = initial_nk[i]
+        if warm_start and prev_ok is not None:
+            n0, k0 = prev_ok
         psi_meas = measured_psi[i]
         delta_meas = measured_delta[i]
 
@@ -652,6 +663,8 @@ def invert_nk_pointbypoint(measured_psi: np.ndarray,
                                 bounds=([0.01, 0], [10, 20]),
                                 max_nfev=50)
             result[i] = sol.x
+            if sol.success and np.all(np.isfinite(sol.x)):
+                prev_ok = (float(sol.x[0]), float(sol.x[1]))
             if verbose and i % 50 == 0:
                 print(f'  λ={wl:.0f}nm  n={sol.x[0]:.3f}  k={sol.x[1]:.3f}  '
                       f'cost={sol.cost:.2e}')

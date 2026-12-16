@@ -20,7 +20,8 @@ cfg = {
         {"name": "air", "material": "air", "thickness": "infinite"},
         {"name": "film", "thickness": 30.0, "coherent": True, "fit_thickness": True,
          "material": {"model": "cauchy", "params": {"A": 1.5, "B": 0.01, "C": 0.0}, "fit": [], "bounds": {}}},
-        {"name": "sub", "material": "Al2O3", "thickness": 1e6, "coherent": False, "fit_thickness": False},
+        # 藍寶石基板用 "sapphire"（Malitson o 光）；"Al2O3" 是非晶薄膜氧化鋁（n≈1.69），不是藍寶石
+        {"name": "sub", "material": "sapphire", "thickness": 1e6, "coherent": False, "fit_thickness": False},
     ],
     "model_options": {"angle_offset": 0.0, "backside_reflections": 0.0},
     "fit": {"target": "both", "engine": "wvase", "max_iter": 50,

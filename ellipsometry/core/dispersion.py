@@ -83,10 +83,23 @@ class Pointwise(DispersionModel):
 
     def __init__(self, wavelength_nm, n, k, method: str = 'pchip', name: str = ''):
         wl = np.asarray(wavelength_nm, dtype=float)
-        sort = np.argsort(wl)
-        self.wl = wl[sort]
-        self.n = np.asarray(n, dtype=float)[sort]
-        self.k = np.asarray(k, dtype=float)[sort]
+        n_arr = np.asarray(n, dtype=float)
+        k_arr = np.asarray(k, dtype=float)
+        ok = np.isfinite(wl) & (wl > 0) & np.isfinite(n_arr) & np.isfinite(k_arr)
+        wl, n_arr, k_arr = wl[ok], n_arr[ok], k_arr[ok]
+        sort = np.argsort(wl, kind='stable')
+        wl, n_arr, k_arr = wl[sort], n_arr[sort], k_arr[sort]
+        # 重複波長（例如 refractiveindex.info 兩段資料接縫，Al2O3_Palik 有 2 處）取平均，
+        # 否則 PCHIP / CubicSpline 要求嚴格遞增會直接拋錯，整個材料無法載入
+        wl_u, inv = np.unique(wl, return_inverse=True)
+        if wl_u.size != wl.size:
+            cnt = np.bincount(inv)
+            n_arr = np.bincount(inv, weights=n_arr) / cnt
+            k_arr = np.bincount(inv, weights=k_arr) / cnt
+            wl = wl_u
+        self.wl = wl
+        self.n = n_arr
+        self.k = k_arr
         self.method = method.lower()
         self.name = name
         self._warned = False

@@ -57,7 +57,7 @@ data:
 layers:
   # ---------- 環境（光從這側入射，一般是空氣）----------
   - name: ambient
-    material: air                  # 內建材料：air/Si/SiO2/MgO/Al2O3/TiO2/Au/Au_JC/Au_Palik/Al
+    material: air                  # 內建材料：air/Si/SiO2/MgO/sapphire/Al2O3（非晶膜）/TiO2/Au/Au_JC/Au_Palik/Al
     thickness: infinite            # 環境永遠 infinite
 
   # ---------- 薄膜：Drude-Lorentz（2 個 Lorentz 振盪器）----------
@@ -114,9 +114,12 @@ layers:
   #   coherent: false              # 透明基板必須
   #   fit_thickness: false
 
-  # (c) Sapphire（單晶 Al2O3）
+  # (c) Sapphire（單晶 Al2O3）：用 sapphire（= Sapphire_o_Sellmeier，Malitson 1962 o 光）；
+  #     c 切藍寶石要含 n_e 時用 sapphire_uniaxial。
+  #     ⚠️ 不要用 Al2O3：materials/Al2O3.csv 是非晶薄膜氧化鋁（Boidin 2016，n≈1.69），
+  #        和藍寶石（n_o≈1.774）差 0.09，70° 的 Ψ 會偏 1.5° 以上
   # - name: substrate
-  #   material: Al2O3
+  #   material: sapphire
   #   thickness: 1000000           # 1 mm
   #   coherent: false              # 透明基板必須
   #   fit_thickness: false
