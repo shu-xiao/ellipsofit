@@ -1526,8 +1526,10 @@ function showResult() {
    const badge = row.fixed ? '<span class="fixedTag">固定</span>' : '';
    const fomCell = row.fixed ? '固定' : (e != null ? '± ' + fmt(e) : '—');
    const statCell = row.fixed ? '—' : (st != null ? '± ' + fmt(st) : '—');
+   const ar1 = row.direct && !row.fixed ? (r.stat90_ar1 || {})[row.key] : null;
+   const statTitle = ar1 != null ? ` title="含殘差自相關修正（沿波長 AR(1)，非 WVASE 定義）：± ${fmt(ar1)}"` : '';
    const startCell = row.fixed ? '—' : fmt(row.start);
-   return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${badge}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${fomCell}</td><td class="num">${statCell}</td><td class="num">${startCell}</td></tr>`;
+   return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${badge}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${fomCell}</td><td class="num"${statTitle}>${statCell}</td><td class="num">${startCell}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="note">沒有參數</td></tr>';
   const cn = r.corr_names || [];
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
@@ -1540,8 +1542,8 @@ function showResult() {
 }
 $('copyRes').onclick = async () => {
  const r = lastRes; if (!r) return;
- const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差`];
- pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : (row.err.fom90 ?? '')}\t${row.fixed ? '' : (row.err.stat90 ?? '')}`));
+ const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差\t±90% 統計誤差（含自相關，非 WVASE）`];
+ pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : (row.err.fom90 ?? '')}\t${row.fixed ? '' : (row.err.stat90 ?? '')}\t${row.fixed || !row.direct ? '' : ((r.stat90_ar1 || {})[row.key] ?? '')}`));
  copyText(lines.join('\n'), '結果');
 };
 $('copyCurve').onclick = () => {
@@ -1796,8 +1798,8 @@ function reportCsv() {
  });
  if (incParams && r.kind === 'fit') {
   L.push('', '# ellipsofit 擬合參數', `# MSE,${r.mse}`, `# 迭代,${r.n_iter ?? ''}/${r.max_iter ?? ''}`, `# 數值單位,${pMode === 'report' ? '報告' : 'WVASE'}`);
-  L.push('參數,代號,值,±90% FOM,±90% 統計誤差,Profile 90% 下限,Profile 90% 上限');
-  pRows(r, pMode).forEach(row => { const p = row.direct ? plRes[row.key] : null; L.push([rowName(row), row.key, row.value, row.err.fom90, row.err.stat90, p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
+  L.push('參數,代號,值,±90% FOM,±90% 統計誤差,±90% 統計誤差（含自相關，非 WVASE）,Profile 90% 下限,Profile 90% 上限');
+  pRows(r, pMode).forEach(row => { const p = row.direct ? plRes[row.key] : null; L.push([rowName(row), row.key, row.value, row.err.fom90, row.err.stat90, row.direct ? (r.stat90_ar1 || {})[row.key] ?? '' : '', p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
  }
  const cn = r.corr_names || [];
  if (incCorr && cn.length) { L.push('', '相關矩陣', ['', ...cn.map(pname)].map(csvCell).join(',')); r.correlation.forEach((row, i) => L.push([pname(cn[i]), ...row].map(csvCell).join(','))); }
