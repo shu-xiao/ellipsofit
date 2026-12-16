@@ -6,7 +6,7 @@
 ;   2. Optional: place VC++ 2015-2019 Redistributable (x64) at dist\redist\vc_redist.x64.exe
 
 #define MyAppName      "ellipsofit"
-#define MyAppVersion   "1.0.0"
+#define MyAppVersion   "0.1.0"
 #define MyAppPublisher "ellipsofit"
 #define MyAppURL       "https://github.com/shu-xiao/ellipsofit"
 #define MyAppExeName   "ellipsofit.exe"

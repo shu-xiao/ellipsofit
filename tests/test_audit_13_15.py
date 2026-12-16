@@ -102,8 +102,8 @@ def test_worker_uses_only_public_pyodide_api():
     assert 'py.unpackArchive(' in code
     # loadPackage 依 pyodide-lock.json 要 .whl，主機上存成 .whl.wasm，fetch 攔截要改寫網址
     assert ".endsWith('.whl')" in code and "+ '.wasm'" in code
-    # scipy 在 build_bundle.py 瘦身過，sha256 和 lock 檔不同，所以要關掉完整性檢查
-    assert 'checkIntegrity: false' in code
+    # 完整性檢查保持開啟（build_bundle.py 會把瘦身後 scipy 的 sha256 寫回 lock 檔，見 test_p2_group1_security_docs）
+    assert 'checkIntegrity: true' in code
 
 
 def test_worker_wheels_match_bundle_and_lock_names():

@@ -37,6 +37,7 @@ def fetch_pyodide(dist: Path):
                 dst.write_bytes(r.read())
     scipy_whl = next(n for n in PYODIDE_RENAMED if n.startswith('scipy-'))
     slim_scipy(out / (scipy_whl + '.wasm'))
+    update_lock_sha256(out / 'pyodide-lock.json', scipy_whl, out / (scipy_whl + '.wasm'))
     # 最大的檔案 pyodide.asm.wasm（8.6 MB）多存一份 gzip（約 2.8 MB）：主機不一定會壓縮 .wasm，
     # worker.js 用瀏覽器內建的 DecompressionStream 自己解開；不支援時才下載原檔
     import gzip
@@ -75,6 +76,24 @@ def slim_scipy(path: Path):
     before = path.stat().st_size
     tmp.replace(path)
     print(f'scipy wheel: {before/1e6:.1f} MB → {path.stat().st_size/1e6:.1f} MB')
+
+
+def update_lock_sha256(lock_path: Path, file_name: str, whl_path: Path):
+    """瘦身後的 wheel 內容變了：把 pyodide-lock.json 裡該檔的 sha256 換成新值，worker.js 才能開著完整性檢查載入。"""
+    import hashlib
+    lock = json.loads(lock_path.read_text(encoding='utf-8'))
+    digest = hashlib.sha256(whl_path.read_bytes()).hexdigest()
+    hits = [p for p in lock.get('packages', {}).values() if p.get('file_name') == file_name]
+    if not hits:
+        raise SystemExit(f'pyodide-lock.json 裡找不到 {file_name}')
+    changed = False
+    for p in hits:
+        if p.get('sha256') != digest:
+            p['sha256'] = digest
+            changed = True
+    if changed:
+        lock_path.write_text(json.dumps(lock, separators=(',', ':')), encoding='utf-8')
+        print(f'pyodide-lock.json: {file_name} sha256 → {digest[:12]}…')
 
 
 def add_tree(out, base: Path, sub: str, exts):

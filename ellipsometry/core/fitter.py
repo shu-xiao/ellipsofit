@@ -965,7 +965,7 @@ class Fitter:
 
         # 兩段式擬合（新）：先 DE 全域搜索，再 LM 精調
         self.two_stage = fit_cfg.get('two_stage', False)
-        # DE 平行 workers：-1 用全部 CPU，1 單核（Streamlit/Notebook 安全預設）
+        # DE 平行 workers：-1 用全部 CPU，1 單核（Notebook／網頁版安全預設）
         self.de_workers = fit_cfg.get('de_workers', 1)
 
         # weighting

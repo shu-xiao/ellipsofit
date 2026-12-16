@@ -66,6 +66,18 @@ its respective license:
       Visual C++ Redistributable license terms, and is separate from the
       GPL-3.0 licensed ellipsofit source code.
 
+13. Pyodide (web version only: the browser build and GitHub Pages site bundle it
+    under pyodide/ to run the Python core in WebAssembly)
+    - License: Mozilla Public License 2.0 (MPL-2.0)
+    - Copyright (c) 2019-2025 Pyodide contributors and Mozilla.
+    - Source: https://github.com/pyodide/pyodide (files are redistributed unmodified,
+      except the bundled SciPy wheel, from which unused subpackages and tests are removed).
+
+14. dill (dependency of lmfit)
+    - License: BSD 3-Clause License
+    - Copyright (c) 2004-2016 California Institute of Technology; 2016-2024 The Uncertainty Quantification Foundation.
+    - https://github.com/uqfoundation/dill
+
 TRADEMARK NOTICE
 
 WVASE(R) and CompleteEASE(R) are registered trademarks of J.A. Woollam Co., Inc.

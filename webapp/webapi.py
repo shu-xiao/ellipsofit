@@ -55,8 +55,26 @@ def materials() -> str:
     return json.dumps(MaterialLibrary.list_available())
 
 
+_RESERVED_MATERIALS = {'air', 'sapphire', 'sapphire_uniaxial', 'al2o3_uniaxial'}
+
+
+def _builtin_material_names() -> set:
+    """內建材料名稱（小寫）：materials/*.csv、substrate .mat、以及 air / sapphire 等別名。不含使用者上傳的。"""
+    orig = getattr(MaterialLibrary, '_orig_list_available', None)
+    names = orig() if orig is not None else MaterialLibrary.list_available()
+    return {str(n).lower() for n in names} | _RESERVED_MATERIALS
+
+
 def register_material(name: str, path: str) -> str:
-    """使用者上傳的 .mat / .csv 材料檔 → 加進材料庫快取"""
+    """使用者上傳的 .mat / .csv 材料檔 → 加進材料庫快取
+
+    名稱和內建材料相同（不分大小寫，例如 Si.csv、air.csv）時拒絕：否則上傳檔會無聲取代內建材料，
+    之後用到同名材料的層都會算錯。網頁會先把撞名的檔名改成 <名稱>_user 再送進來。
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError('材料名稱不能是空的')
+    if name.lower() in _builtin_material_names():
+        raise ValueError(f'材料名稱 {name} 和內建材料相同，請把檔名改成別的名稱再上傳')
     if path.lower().endswith('.mat'):
         from ellipsometry.core.wvase_mat import read_wvase_mat
         model = read_wvase_mat(path)
@@ -84,6 +102,7 @@ def _patch_list_available():
     if getattr(MaterialLibrary, '_webapi_patched', False):
         return
     orig = MaterialLibrary.list_available.__func__
+    MaterialLibrary._orig_list_available = classmethod(orig).__get__(None, MaterialLibrary)
 
     @classmethod
     def list_available(cls):

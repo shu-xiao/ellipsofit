@@ -87,7 +87,7 @@ ellipsofit/
 ### 步驟 1：組裝免安裝 Python 3.8.10 x64 環境
 1. 下載官方 **Python 3.8.10 Windows embeddable package (64-bit)** 解壓至 `dist\ellipsofit\python\`。
 2. 編輯 `python\python38._pth`：取消註解 `import site`，並加上一行 `..`（讓 Python 自動找到上層的 `ellipsometry/` 與 `webapp/`）。
-3. 安裝核心相依至 `dist\ellipsofit\python\Lib\site-packages\`（省略 `jupyter`/`matplotlib`/`plotly`/`streamlit` 縮小體積；若使用 `_NumpyTable` 甚至可省略 `pandas`）：
+3. 安裝核心相依至 `dist\ellipsofit\python\Lib\site-packages\`（省略 `jupyter`/`matplotlib`/`plotly` 縮小體積；若使用 `_NumpyTable` 甚至可省略 `pandas`）：
    ```powershell
    py -3.8 -m pip install --target dist\ellipsofit\python\Lib\site-packages ^
      "numpy==1.24.4" "scipy==1.10.1" "pandas==2.0.3" PyYAML lmfit tmm uncertainties

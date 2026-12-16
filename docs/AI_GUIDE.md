@@ -42,10 +42,13 @@ python -m ellipsometry.core.fitter config.yaml
 
 ### 網頁／桌面版橋接 API（`webapp/webapi.py`）
 前端所有操作都對應到 `webapp/webapi.py` 的純字串 JSON 函式：
-- `load_reflection(path, x_unit='auto')` / `load_reflection_split(files_json, opts_json)` / `load_transmission(path, unit='auto', x_unit='auto')`
-- `simulate(cfg_json)` / `fit(cfg_json)`
-- `quick(cfg_json, opts_json)` / `quick_extra(cfg_json, opts_json, base_json)` / `staged(cfg_json, opts_json)`
-- `profile_likelihood` / `point_by_point` / `thickness_scan` / `hampel_filter` / `export_e1e2`
+- `materials()` / `register_material(name, path)`（上傳的材料名稱不可和內建材料相同，否則丟 `ValueError`）
+- `load_reflection(path, x_unit='auto')` / `load_reflection_split(files_json, opts_json)` / `load_transmission(path, unit='auto', x_unit='auto')` / `clear_transmission()`
+- `simulate(cfg_json)` / `fit(cfg_json, progress=None)` / `material_nk(spec_json, wl_json)` / `material_eps(spec_json, e_json)`
+- `quick(cfg_json, opts_json, progress=None)` / `quick_extra(cfg_json, opts_json, progress=None)` / `staged(cfg_json, opts_json, progress=None)`
+- 多樣品：`load_sample(name, path, kind='R')` / `remove_sample(name)` / `multi_fit(cfg_json, progress=None)`；產生模擬資料：`generate(cfg_json, opts_json)`
+- 進階分析都經 `advanced(kind, cfg_json, opts_json, progress=None)`，`kind` 為 `profile`（profile likelihood）、`pbp_kk`（逐點 n,k + KK 檢查）、`thk_scan`（厚度掃描）、`hampel` / `hampel_undo`（離群點過濾與復原）
+- ε₁/ε₂ 匯出在網頁端（JS）做，沒有對應的 webapi 函式
 
 ---
 
