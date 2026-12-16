@@ -31,7 +31,7 @@ from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
                         gauss_newton_inverse, numerical_jacobian, wvase_statistics)
 from .dispersion import (
-    DispersionModel, create_dispersion, ema_ref_target,
+    DispersionModel, create_dispersion, ema_ref_target, MaterialRangeWarning, NonPassiveWarning,
     GenOsc, TaucLorentz, Cauchy, Drude, Constant, EMA,
 )
 
@@ -116,6 +116,39 @@ def residual_autocorrelation(r) -> tuple:
         diff = np.diff(arr)
         dw = float(np.dot(diff, diff) / ss)
     return lag1, dw
+
+
+def check_material_warnings(layers: list, wavelength_nm) -> list:
+    """在最終波長格點上重算每層材料一次，收集表格外推（MaterialRangeWarning）與非被動
+    （NonPassiveWarning）提示，回傳不重複的訊息列表（給網頁、桌面版的「診斷警告」）。
+
+    只看最終層堆疊，擬合過程中途試過的非被動參數不算。其他種類的 warning 照常發出。
+    """
+    import warnings as _w
+    wl = np.asarray(wavelength_nm, dtype=float)
+    msgs: list = []
+    with _w.catch_warnings(record=True) as log:
+        _w.simplefilter('always')
+        for L in layers or []:
+            mat = getattr(L, 'material', None)
+            if mat is None or wl.size == 0:
+                continue
+            for fn in ('n_complex', 'n_complex_e'):
+                f = getattr(mat, fn, None)
+                if f is None:
+                    continue
+                try:
+                    f(wl)
+                except Exception:
+                    pass
+    for rec in log:
+        if issubclass(rec.category, (MaterialRangeWarning, NonPassiveWarning)):
+            m = str(rec.message)
+            if m not in msgs:
+                msgs.append(m)
+        else:
+            _w.warn_explicit(rec.message, rec.category, rec.filename, rec.lineno)
+    return msgs
 
 
 def check_tauc_lorentz_bounds(layers: list) -> list:
@@ -1760,7 +1793,8 @@ class Fitter:
         resid_lag1 = float(np.mean(lag1_vals)) if lag1_vals else float('nan')
         resid_dw = float(np.mean(dw_vals)) if dw_vals else float('nan')
 
-        fit_warnings = check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
+        fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
+                        + check_material_warnings(final_layers, self.data.wavelength))
         if getattr(final_calc, 'approx_delta', False):
             fit_warnings.append(
                 "Intermediate incoherent film: Δ is approximated from the top coherent sub-stack only."

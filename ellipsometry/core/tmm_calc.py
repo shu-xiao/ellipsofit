@@ -595,6 +595,10 @@ def pseudo_epsilon(psi_deg: np.ndarray, delta_deg: np.ndarray,
 # 點對點 nk 反演 (point-by-point inversion)
 # =============================================================================
 
+PBP_N_MAX = 10.0
+PBP_K_MAX = 50.0   # 舊上限 20 太緊：Al 在 2000 nm k ≈ 20.3，解會被卡在邊界
+
+
 def invert_nk_pointbypoint(measured_psi: np.ndarray,
                            measured_delta: np.ndarray,
                            wavelength_nm: np.ndarray,
@@ -666,7 +670,7 @@ def invert_nk_pointbypoint(measured_psi: np.ndarray,
 
         try:
             sol = least_squares(residual, [n0, k0],
-                                bounds=([0.01, 0], [10, 20]),
+                                bounds=([0.01, 0], [PBP_N_MAX, PBP_K_MAX]),
                                 max_nfev=50)
             result[i] = sol.x
             if sol.success and np.all(np.isfinite(sol.x)):
