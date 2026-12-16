@@ -309,3 +309,128 @@ def tanguy_eps(E, A, Eg, br, R, lng):
     g0 = _g_tilde(xi(0.0 + 0j), g)
     bracket = _g_tilde(xi(z), g) + _g_tilde(xi(-z), g) - 2.0 * g0
     return A * np.sqrt(R) / (z ** 2) * bracket
+
+
+# -----------------------------------------------------------------------------
+# 量子修正 Drude（無序金屬薄膜，NbN / NbTiN 類）
+# -----------------------------------------------------------------------------
+#
+# Kern et al., "Optical and transport properties of NbN thin films revisited",
+# arXiv:2405.03704 (2024), Eq. (1)–(3)：
+#
+#   Re σ(ω) = σ0/(1 + x²) · [1 − Q²·(1 − √(Ω/Γ))·exp(−x²/2)],   x = ħω/ħΓ
+#   ħΩ      = √((ħω)² + (π k_B T)²)                                  (Eq. 2)
+#   Im σ(ω) = Hilbert 轉換（Kramers–Kronig）
+#
+# σ0 = ε0 ωp²/Γ（Drude 直流電導率），Q = quantumness（≈ 1/k_F l），T = 量測溫度。
+# 寫成 ε（E = ħω，eV）：ε = −ωp²/(E² + iΓE) + Δε，
+#
+#   h(x)  = (1 − √(Ω/Γ))·exp(−x²/2)/(1 + x²)
+#   Δε    = (ωp² Q²/(Γ E))·[H[h](x) − i·h(x)]
+#   H[h](x) = (2x/π)·P∫₀^∞ h(s)/(x² − s²) ds
+#
+# Q = 0 時就是標準 Drude（Drd.1）。0 ≤ Q ≤ 1 時 ε2 ≥ 0（因 (1 − √(Ω/Γ))e^{−x²/2} ≤ 1）。
+# 直流：σ_DC = σ0·[1 − Q²(1 − √(πk_BT/ħΓ))]；T → 0 即論文的 σ_DC = σ0(1 − Q²)。
+#
+# H[h] 用數值積分：先扣掉 h(x) 去掉主值奇點，
+#   P∫₀^S h(s)/(x² − s²) ds = ∫₀^S [h(s) − h(x)]/(x² − s²) ds + h(x)·ln|(S + x)/(S − x)|/(2x)
+# s > S = 12 時 h < 1e-23 可忽略；s = u² 換變數吸收 T = 0 時 √s 的折點，
+# u ∈ [0, √S] 用 64 段 × 16 點 Gauss–Legendre。Kern 附錄 E 的近似解析式 (E4) 誤差 ~1%，
+# 這裡的數值解與 scipy quad(weight='cauchy') 相差 < 1e-9（tests/test_drude_qc.py）。
+
+KB_EV = 8.617333262e-5          # Boltzmann 常數 (eV/K)
+_QCD_S_MAX = 12.0
+_QCD_PANELS = 64
+_QCD_ORDER = 16
+_QCD_NODES: dict = {}
+
+
+def _qcd_nodes():
+    hit = _QCD_NODES.get('n')
+    if hit is not None:
+        return hit
+    xg, wg = np.polynomial.legendre.leggauss(_QCD_ORDER)
+    umax = np.sqrt(_QCD_S_MAX)
+    edges = np.linspace(0.0, umax, _QCD_PANELS + 1)
+    a, b = edges[:-1, None], edges[1:, None]
+    u = (0.5 * (b - a) * xg[None, :] + 0.5 * (a + b)).ravel()
+    wu = (0.5 * (b - a) * wg[None, :]).ravel()
+    s = u * u
+    w = wu * 2.0 * u                 # ds = 2u du
+    _QCD_NODES['n'] = (s, w)
+    return s, w
+
+
+def qcd_h(x, t):
+    """量子修正形狀函數 h(x) = (1 − (x² + t²)^{1/4})·exp(−x²/2)/(1 + x²)，t = πk_BT/ħΓ"""
+    x = np.asarray(x, dtype=float)
+    return (1.0 - (x * x + t * t) ** 0.25) * np.exp(-0.5 * x * x) / (1.0 + x * x)
+
+
+def hilbert_even(fn, x):
+    """偶函數 f(s) 的 KK 像：(2x/π)·P∫₀^∞ f(s)/(x² − s²) ds（f 在 s > 12 必須可忽略）
+
+    以 f = 1/(1 + s²)（Drude）驗證：結果 = x/(1 + x²)。
+    """
+    x = np.atleast_1d(np.asarray(x, dtype=float))
+    s, w = _qcd_nodes()
+    fx = fn(x)
+    fs = fn(s)
+    X = x[:, None]
+    den = X * X - s[None, :] * s[None, :]
+    num = fs[None, :] - fx[:, None]
+    near = np.abs(X - s[None, :]) < 1e-7 * np.maximum(1.0, X)
+    if np.any(near):
+        # 可去奇點：[f(s) − f(x)]/(x² − s²) → −f′(x)/(2x)
+        dx = 1e-6 * np.maximum(1.0, x)
+        fp = (fn(x + dx) - fn(np.maximum(x - dx, 0.0))) / (x + dx - np.maximum(x - dx, 0.0))
+        lim = np.broadcast_to((-fp / (2.0 * np.maximum(x, 1e-300)))[:, None], den.shape)
+        den = np.where(near, 1.0, den)
+        q = np.where(near, lim, num / den)
+    else:
+        q = num / den
+    integ = q @ w
+    S = _QCD_S_MAX
+    xs = np.where(np.abs(x - S) < 1e-9, S * (1 + 1e-9), x)
+    log_term = 0.5 * np.log(np.abs((S + xs) / (S - xs)))     # = x·[ln|(S+x)/(S−x)|/(2x)]
+    return (2.0 / np.pi) * (x * integ + fx * log_term)
+
+
+def drude_qc_eps(E, wp2, gamma, Q, T_K=300.0):
+    """量子修正 Drude（Kern et al. 2024, arXiv:2405.03704 Eq. 3）的 ε 貢獻
+
+    E [eV]；wp2 = (ħωp)² [eV²]（同 Drd.1 的 Amp）；gamma = ħΓ [eV]；Q 無因次；T_K [K]。
+    """
+    E = np.asarray(E, dtype=float)
+    wp2 = float(wp2)
+    g = float(gamma)
+    if wp2 <= 0.0 or g <= 0.0:
+        return np.zeros(E.shape, dtype=complex)
+    eps = -wp2 / (E ** 2 + 1j * g * E)
+    q2 = float(Q) ** 2
+    if q2 == 0.0:
+        return eps
+    t = np.pi * KB_EV * max(float(T_K), 0.0) / g
+    x = np.abs(E) / g
+
+    def h(z):
+        return qcd_h(z, t)
+
+    hx = h(x)
+    Hh = hilbert_even(h, x.ravel()).reshape(x.shape)
+    pre = wp2 * q2 / (g * E)
+    return eps + pre * (Hh - 1j * hx)
+
+
+def drude_qc_dc(wp2, gamma, Q, T_K=300.0) -> dict:
+    """直流極限：σ0 = ε0ωp²/Γ、σ_DC = σ0·[1 − Q²(1 − √(πk_BT/ħΓ))]；回傳 ρ（μΩ·cm）等"""
+    hbar, eps0 = 6.582119569e-16, 8.854187817e-12
+    wp2, g, Q = float(wp2), float(gamma), float(Q)
+    if wp2 <= 0 or g <= 0:
+        return {'sigma0': 0.0, 'sigma_dc': 0.0, 'rho_opt': float('inf'), 'rho_dc': float('inf')}
+    sigma0 = eps0 * wp2 / (hbar * g)                       # S/m（ωp²/Γ 換回 rad/s 要除 ħ）
+    t = np.pi * KB_EV * max(float(T_K), 0.0) / g
+    sigma_dc = sigma0 * (1.0 - Q * Q * (1.0 - np.sqrt(t)))
+    return {'sigma0': sigma0, 'sigma_dc': sigma_dc,
+            'rho_opt': 1e8 / sigma0,
+            'rho_dc': (1e8 / sigma_dc) if sigma_dc > 0 else float('inf')}

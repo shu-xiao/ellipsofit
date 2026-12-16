@@ -258,6 +258,63 @@ function tanguyOne(e, A, Eg, br, R, lng) {
   return scl(div(bracket, mul(z, z)), A * Math.sqrt(R));
 }
 
+// ---------- 量子修正 Drude（Kern et al. 2024, arXiv:2405.03704 Eq. 3；同 oscillators.drude_qc_eps）----------
+const KB_EV = 8.617333262e-5, QCD_S_MAX = 12.0, QCD_PANELS = 64, QCD_ORDER = 16;
+let QCD_NODES = null;
+function gaussLegendre(n) {
+  // Newton 法求 Legendre 多項式 P_n 的根（同 numpy.polynomial.legendre.leggauss）
+  const x = new Float64Array(n), w = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let z = Math.cos(Math.PI * (i + 0.75) / (n + 0.5)), pp = 0;
+    for (let it = 0; it < 100; it++) {
+      let p1 = 1, p2 = 0;
+      for (let j = 1; j <= n; j++) { const p3 = p2; p2 = p1; p1 = ((2 * j - 1) * z * p2 - (j - 1) * p3) / j; }
+      pp = n * (z * p1 - p2) / (z * z - 1);
+      const dz = p1 / pp; z -= dz;
+      if (Math.abs(dz) < 1e-15) break;
+    }
+    x[n - 1 - i] = z; w[n - 1 - i] = 2 / ((1 - z * z) * pp * pp);
+  }
+  return [x, w];
+}
+function qcdNodes() {
+  if (QCD_NODES) return QCD_NODES;
+  const [xg, wg] = gaussLegendre(QCD_ORDER), umax = Math.sqrt(QCD_S_MAX), h = umax / QCD_PANELS;
+  const s = new Float64Array(QCD_PANELS * QCD_ORDER), w = new Float64Array(QCD_PANELS * QCD_ORDER);
+  for (let k = 0; k < QCD_PANELS; k++) {
+    const a = k * h, b = (k + 1) * h;
+    for (let i = 0; i < QCD_ORDER; i++) {
+      const u = 0.5 * (b - a) * xg[i] + 0.5 * (a + b), idx = k * QCD_ORDER + i;
+      s[idx] = u * u; w[idx] = 0.5 * (b - a) * wg[i] * 2 * u;
+    }
+  }
+  return (QCD_NODES = [s, w]);
+}
+function qcdH(x, t) { return (1 - Math.pow(x * x + t * t, 0.25)) * Math.exp(-0.5 * x * x) / (1 + x * x); }
+function hilbertEven(fn, x) {
+  // (2x/π)·P∫₀^∞ f(s)/(x² − s²) ds，扣除 f(x) 去掉主值奇點，再加回解析的 log 項
+  const [s, w] = qcdNodes(), fx = fn(x);
+  let integ = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (Math.abs(x - s[i]) < 1e-7 * Math.max(1, x)) {
+      const dx = 1e-6 * Math.max(1, x), lo = Math.max(x - dx, 0);
+      integ += w[i] * (-(fn(x + dx) - fn(lo)) / (x + dx - lo) / (2 * Math.max(x, 1e-300)));
+    } else integ += w[i] * (fn(s[i]) - fx) / (x * x - s[i] * s[i]);
+  }
+  const xs = Math.abs(x - QCD_S_MAX) < 1e-9 ? QCD_S_MAX * (1 + 1e-9) : x;
+  return (2 / Math.PI) * (x * integ + fx * 0.5 * Math.log(Math.abs((QCD_S_MAX + xs) / (QCD_S_MAX - xs))));
+}
+function drudeQcEps(E, wp2, g, Q, T) {
+  if (!(wp2 > 0 && g > 0)) return E.map(() => C(0, 0));
+  const q2 = Q * Q, t = Math.PI * KB_EV * Math.max(+T || 0, 0) / g, fn = (z) => qcdH(z, t);
+  return E.map((e) => {
+    const base = div(C(-wp2), C(e * e, g * e));
+    if (q2 === 0) return base;
+    const x = Math.abs(e) / g, pre = wp2 * q2 / (g * e);
+    return add(base, C(pre * hilbertEven(fn, x), -pre * fn(x)));
+  });
+}
+
 function genoscTerm(o, E, egapDefault) {
   const t = o.type.toLowerCase();
   const v = (k) => +(o[k] || 0);
@@ -288,6 +345,7 @@ function genoscTerm(o, E, egapDefault) {
     const wp2 = (HBAR_EV_S * HBAR_EV_S) / (EPS0_SI * rhoSI * tauSI);
     return E.map((e) => div(C(-wp2), C(e * e, g * e)));
   }
+  if (t === 'drude_qc') return drudeQcEps(E, v('amp'), v('br'), v('Q'), (o.temp == null || o.temp === '') ? 300 : +o.temp);
   if (t === 'tauc_lorentz') return taucLorentz(E, v('amp'), v('en'), v('br'), v('Eg') > 0 ? v('Eg') : egapDefault);
   if (t === 'cody_lorentz') {
     const A = v('amp'), E0 = v('en'), br = v('br'), Eg = v('Eg') > 0 ? v('Eg') : egapDefault;
@@ -1182,10 +1240,10 @@ function simulate(job, R, Tdat) {
 const PD = (() => {
   const HBAR = 6.582119569e-16, EPS0 = 8.854187817e-12;
   const KEY = /^L(\d+)__(.+)$/, OSCK = /^oscillators_(\d+)__(\w+)$/, POLEK = /^poles__(uv|ir)__(\w+)$/;
-  const ABBR = {lorentz: 'Lor', gaussian: 'Gau', harmonic: 'Har', drude: 'Drd', drude_rt: 'Drude(ρ,τ)', tauc_lorentz: 'Tauc-Lor', cody_lorentz: 'Cody-Lor',
+  const ABBR = {lorentz: 'Lor', gaussian: 'Gau', harmonic: 'Har', drude: 'Drd', drude_rt: 'Drude(ρ,τ)', drude_qc: 'Drude-QC', tauc_lorentz: 'Tauc-Lor', cody_lorentz: 'Cody-Lor',
     tolo: 'TOLO', cppb: 'CPPB', cpm0: 'CPM0', cpm1: 'CPM1', cpm2: 'CPM2', cpm3: 'CPM3', tanguy: 'Tanguy'};
   const STYLED = ['lorentz', 'gaussian', 'harmonic', 'drude', 'tolo', 'cppb'];
-  const PNAME = {amp: 'Amp', en: 'En', br: 'Br', Eg: 'Eg', Ep: 'Ep', Et: 'Et', Eu: 'Eu', elo: 'ELO', blo: 'BLO', mu: 'mu', phase: 'Phase', R: 'R', lng: 'ln g', rho: 'ρ', tau: 'τ'};
+  const PNAME = {amp: 'Amp', en: 'En', br: 'Br', Eg: 'Eg', Ep: 'Ep', Et: 'Et', Eu: 'Eu', elo: 'ELO', blo: 'BLO', mu: 'mu', phase: 'Phase', R: 'R', lng: 'ln g', rho: 'ρ', tau: 'τ', Q: 'Q', temp: 'T'};
   const f0 = (x) => +(x || 0);
   const defStyle = (t) => (t === 'lorentz' || t === 'harmonic') ? 2 : t === 'drude' ? 1 : ['gaussian', 'tolo', 'cppb'].includes(t) ? 0 : null;
   const oscStyle = (o) => (o.style == null || o.style === '') ? defStyle(String(o.type || '').toLowerCase()) : +o.style;
@@ -1194,10 +1252,12 @@ const PD = (() => {
     const t = String(o.type || '').toLowerCase(), st = oscStyle(o), cm = st != null && st >= 5;
     if (k === 'rho') return 'Ω·cm';
     if (k === 'tau') return 'fs';
-    if (k === 'mu' || k === 'lng') return '';
+    if (k === 'mu' || k === 'lng' || k === 'Q') return '';
+    if (k === 'temp') return 'K';
     if (k === 'phase') return 'rad';
     if (k === 'amp') {
       if (t === 'drude') return {0: 'eV', 1: 'eV²', 5: 'cm⁻¹', 6: 'cm⁻²'}[st];
+      if (t === 'drude_qc') return 'eV²';
       if (['lorentz', 'gaussian', 'harmonic'].includes(t)) return {1: 'eV', 6: 'cm⁻¹'}[st] || '';
       if (t === 'tauc_lorentz' || t === 'cody_lorentz') return 'eV';
       return '';
@@ -1249,6 +1309,18 @@ const PD = (() => {
     if (t === 'drude_rt') {
       const wg = (x) => wgFromRT(+x.rho, +x.tau);
       return [['ωp', 'eV', (x) => wg(x)[0]], ['Γ', 'eV', (x) => wg(x)[1]], ['ρ', 'μΩ·cm', (x) => +x.rho * 1e6], ['τ', 'fs', (x) => +x.tau]];
+    }
+    if (t === 'drude_qc') {
+      const wq = (x) => Math.sqrt(Math.max(f0(x.amp), 0)), gq = (x) => f0(x.br), qq = (x) => f0(x.Q);
+      const tq = (x) => (x.temp == null || x.temp === '') ? 300 : +x.temp;
+      const rhoDc = (x) => {
+        const r = rhoTau(wq(x), gq(x))[0];
+        if (!isFinite(r) || !(gq(x) > 0)) return Infinity;
+        const f = 1 - qq(x) * qq(x) * (1 - Math.sqrt(Math.PI * KB_EV * Math.max(tq(x), 0) / gq(x)));
+        return f > 0 ? r / f : Infinity;
+      };
+      return [['ωp', 'eV', wq], ['Γ', 'eV', gq], ['Q', '', qq], ['k_F·l ≈ 1/Q', '', (x) => qq(x) > 0 ? 1 / qq(x) : Infinity],
+        ['ρ（光學，σ0）', 'μΩ·cm', (x) => rhoTau(wq(x), gq(x))[0]], ['ρ_DC（推算）', 'μΩ·cm', rhoDc], ['τ', 'fs', (x) => rhoTau(wq(x), gq(x))[1]]];
     }
     if (t === 'lorentz') return [['E0', 'eV', (x) => pk(x)[1]], ['γ', 'eV', (x) => pk(x)[2]], ['Δε', '', (x) => { const [a, en, br] = pk(x); return a * br / en; }]];
     if (t === 'harmonic') return [['E0', 'eV', (x) => pk(x)[1]], ['γ', 'eV', (x) => pk(x)[2]], ['Δε', '', (x) => { const [a, en, br] = pk(x); return a * br * en / (en * en + br * br / 4); }]];

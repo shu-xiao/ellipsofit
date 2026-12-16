@@ -78,6 +78,10 @@ JOBS = [
                     e1=1.5, thk=60.0, uv={'position': 9.0, 'magnitude': 2.0},
                     ir={'position': 0.0, 'magnitude': 0.4})], sub='MgO'),
     _job([_osc_film('g', [{'type': 'gaussian', 'amp': 2.0, 'en': 3.0, 'br': 1.0}], thk=25.0)], sub='Au_JC'),
+    # 量子修正 Drude（NbN 類，Kern 2024 的 6 nm 參數）+ 紫外 Lorentz，10 nm 在 Si 上
+    _job([_osc_film('qc', [{'type': 'drude_qc', 'amp': 121.7, 'br': 1.86, 'Q': 0.75, 'temp': 300.0},
+                           {'type': 'lorentz', 'amp': 5.0, 'en': 5.6, 'br': 2.4}], e1=1.6, thk=10.0)],
+         sub='Si', angles=[55.0, 65.0, 75.0]),
 ]
 
 E = list(np.round(np.linspace(0.5, 6.5, 121), 6))
@@ -87,6 +91,9 @@ EPS = [{'type': 'lorentz', 'amp': 3.0, 'en': 2.5, 'br': 1.5, 'style': 0},
        {'type': 'gaussian', 'amp': 2.0, 'en': 3.0, 'br': 1.0},
        {'type': 'drude', 'amp': 30.0, 'br': 0.2},
        {'type': 'drude_rt', 'rho': 1.0e-4, 'tau': 3.0},
+       {'type': 'drude_qc', 'amp': 121.7, 'br': 1.86, 'Q': 0.75, 'temp': 300.0},
+       {'type': 'drude_qc', 'amp': 90.0, 'br': 0.9, 'Q': 0.5, 'temp': 0.0},
+       {'type': 'drude_qc', 'amp': 60.0, 'br': 2.2, 'Q': 0.0},
        {'type': 'tauc_lorentz', 'amp': 100.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.5},
        {'type': 'cody_lorentz', 'amp': 100.0, 'en': 3.5, 'br': 2.0, 'Eg': 1.5, 'Ep': 1.0, 'Et': 0.1, 'Eu': 0.05},
        {'type': 'tolo', 'amp': 1.0, 'elo': 0.12, 'blo': 0.01, 'en': 0.1, 'br': 0.01},

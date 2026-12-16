@@ -564,11 +564,11 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','
 const arrMin = (a) => { let m = Infinity; for (let i = 0; i < a.length; i++) if (a[i] < m) m = a[i]; return m; };
 const arrMax = (a) => { let m = -Infinity; for (let i = 0; i < a.length; i++) if (a[i] > m) m = a[i]; return m; };
 const OSC = {
- lorentz:['amp','en','br'], gaussian:['amp','en','br'], harmonic:['amp','en','br'], drude:['amp','br'], drude_rt:['rho','tau'],
+ lorentz:['amp','en','br'], gaussian:['amp','en','br'], harmonic:['amp','en','br'], drude:['amp','br'], drude_rt:['rho','tau'], drude_qc:['amp','br','Q','temp'],
  tauc_lorentz:['amp','en','br','Eg'], cody_lorentz:['amp','en','br','Eg','Ep','Et','Eu'],
  tolo:['amp','elo','blo','en','br'], cpm0:['amp','en','br'], tanguy:['amp','Eg','br','R','lng']
 };
-const OSC_DEF = {amp:[5,0,100],en:[3,0.1,10],br:[0.5,0.01,5],rho:[1e-4,1e-8,100],tau:[5,0.01,1000],Eg:[1.5,0.1,6],Ep:[1,0.01,5],Et:[0.1,0,2],Eu:[0.05,0.001,1],elo:[0.12,0.01,1],blo:[0.01,0.001,1],R:[0.01,0,1],lng:[1,0,10]};
+const OSC_DEF = {amp:[5,0,100],en:[3,0.1,10],br:[0.5,0.01,5],rho:[1e-4,1e-8,100],tau:[5,0.01,1000],Eg:[1.5,0.1,6],Ep:[1,0.01,5],Et:[0.1,0,2],Eu:[0.05,0.001,1],elo:[0.12,0.01,1],blo:[0.01,0.001,1],R:[0.01,0,1],lng:[1,0,10],Q:[0.5,0,1],temp:[300,0,1000]};
 const P = (v, fit=false, min='', max='') => ({v, fit, min, max});
 // 存檔版本：2 = Pole 強度用 WVASE 的 A（eV²，ε₁ = A/(En² − E²)）。
 // 舊版（沒有版本）的 UV pole 強度是 A/En²，載入時乘 En² 換成 A；IR pole 在 0 eV，A 和舊值一樣不用換。
@@ -1036,7 +1036,7 @@ function renderLayers() {
    body += prmRow('ε₁ offset', 'e1', L.e1, `layers.${i}.e1`);
    body += prmRow('UV pole（Pole #1）位置 eV', 'uvE', L.uvE, `layers.${i}.uvE`) + prmRow('UV pole 強度 A eV²', 'uvA', L.uvA, `layers.${i}.uvA`);
    body += prmRow('IR pole（Pole #2，0 eV）強度 A eV²', 'irA', L.irA, `layers.${i}.irA`);
-   body += L.osc.map((o, j) => `<div class="osc"><div class="row"><select data-p="layers.${i}.osc.${j}.type" data-f="otype" aria-label="振盪器類型">${Object.keys(OSC).map(t=>`<option value="${t}" ${t===o.type?'selected':''}>${t==='drude_rt'?'drude_rt (ρ, τ)':t}</option>`).join('')}</select>
+   body += L.osc.map((o, j) => `<div class="osc"><div class="row"><select data-p="layers.${i}.osc.${j}.type" data-f="otype" aria-label="振盪器類型">${Object.keys(OSC).map(t=>`<option value="${t}" ${t===o.type?'selected':''}>${t==='drude_rt'?'drude_rt (ρ, τ)':t==='drude_qc'?'drude_qc（量子修正）':t}</option>`).join('')}</select>
      ${styleSel(o, `layers.${i}.osc.${j}.style`)}<button class="sm danger" data-act="delosc" data-i="${i}" data-j="${j}">刪除</button></div>
      ${OSC[o.type].map(k => prmRow(oscPrmLabel(o, k), k, o[k], `layers.${i}.osc.${j}.${k}`)).join('')}</div>`).join('');
    body += `<button class="sm" data-act="addosc" data-i="${i}" style="margin-top:6px">＋ 振盪器</button>`;
@@ -1089,6 +1089,8 @@ function roughLayer() {
 function newOsc(type){ const o = {type}; for (const k of OSC[type]) { const d = OSC_DEF[k]; o[k] = P(d[0], ['amp','en','br','rho','tau'].includes(k), d[1], d[2]); }
  if (type === 'drude') { o.amp = P(30, true, 0, 1e4); o.br = P(0.5, true, 0.001, 20); }
  if (type === 'drude_rt') { o.rho = P(1e-4, true, 1e-8, 100); o.tau = P(5, true, 0.01, 1000); }
+ // 量子修正 Drude（Kern 2024）：預設接近無序 NbN；溫度通常固定在量測溫度
+ if (type === 'drude_qc') { o.amp = P(100, true, 0, 1e4); o.br = P(1.8, true, 0.001, 20); o.Q = P(0.5, true, 0, 1); o.temp = P(300, false, 0, 1000); }
  return o; }
 document.querySelector('aside').addEventListener('change', (e) => {
  if (e.target.id === 'fImg') return;
@@ -2429,8 +2431,8 @@ document.addEventListener('paste', (e) => {
 // ---------- ε1 ε2 編輯（拖曳振盪器）----------
 // Drude 的 Br 在 Drd.5/6 是 cm⁻¹：換成 eV 才能放在能量軸上
 const drdK = (o) => (+o.style >= 5 ? EFCore.HC * 1e-7 : 1);
-const OSC_LABEL = {lorentz:'Lorentz', gaussian:'Gaussian', harmonic:'Harmonic', drude:'Drude', drude_rt:'Drude (ρ, τ)', tauc_lorentz:'Tauc-Lorentz', cody_lorentz:'Cody-Lorentz', tolo:'TOLO', cpm0:'CPM0', tanguy:'Tanguy'};
-const PRM_LABEL = {amp:'Amp', en:'En (eV)', br:'Br (eV)', rho:'ρ (Ω·cm)', tau:'τ (fs)', Eg:'Eg (eV)', Ep:'Ep (eV)', Et:'Et (eV)', Eu:'Eu (eV)', elo:'Elo (eV)', blo:'Blo (eV)', R:'R', lng:'lng'};
+const OSC_LABEL = {lorentz:'Lorentz', gaussian:'Gaussian', harmonic:'Harmonic', drude:'Drude', drude_rt:'Drude (ρ, τ)', drude_qc:'Drude（量子修正）', tauc_lorentz:'Tauc-Lorentz', cody_lorentz:'Cody-Lorentz', tolo:'TOLO', cpm0:'CPM0', tanguy:'Tanguy'};
+const PRM_LABEL = {amp:'Amp', en:'En (eV)', br:'Br (eV)', rho:'ρ (Ω·cm)', tau:'τ (fs)', Eg:'Eg (eV)', Ep:'Ep (eV)', Et:'Et (eV)', Eu:'Eu (eV)', elo:'Elo (eV)', blo:'Blo (eV)', R:'R', lng:'lng', Q:'Q', temp:'T (K)'};
 // 下方數值表：可直接輸入；拖曳時即時更新
 function epsEditRows(L, i) {
  const inp = (path, p, lab) => `<label style="display:inline-flex;gap:4px;align-items:center;margin-right:8px">${lab}<input type="number" step="any" data-ep="${path}" value="${esc(p.v)}" aria-label="${esc(lab)}"></label>`;
@@ -2506,12 +2508,12 @@ function drawEps() {
   (d.parts || []).forEach((p, j) => {
    const o = L.osc[j]; if (!p || !o) return;
    if (!o.en) {
-    if (o.type !== 'drude' && o.type !== 'drude_rt') return;
+    if (o.type !== 'drude' && o.type !== 'drude_rt' && o.type !== 'drude_qc') return;
     // Drude / drude_rt：沒有中心能量。三角形放在 E = Γ（夾在圖內），左右拖改 Br / τ、上下拖改 Amp / ρ
     g += `<path d="${path(p)}" fill="none" stroke="#7048e8" stroke-width="1" stroke-dasharray="4 3" opacity=".8"/>`;
     const gEv = o.type === 'drude_rt' ? 0.6582119569 / Math.max(num(o.tau.v, 5), 1e-3) : num(o.br.v, 0.5) * drdK(o);
     const Eh = Math.min(EGRID[EGRID.length-1] - 0.2, Math.max(EGRID[0] + 0.15, gEv)), hx = s.x(Eh), hy = s.y(at(p, Eh));
-    const lab = `osc${j+1} ${o.type === 'drude_rt' ? 'Drude(ρ,τ)' : 'Drude'}`, right = hx > s.W - 170;
+    const lab = `osc${j+1} ${o.type === 'drude_rt' ? 'Drude(ρ,τ)' : o.type === 'drude_qc' ? 'Drude-QC' : 'Drude'}`, right = hx > s.W - 170;
     const tip = o.type === 'drude_rt' ? `${lab}：左右拖改 τ、上下拖改 ρ` : `${lab}：左右拖改 Br、上下拖改 Amp`;
     g += `<path class="h" data-h="drude" data-j="${j}" d="M${hx},${hy-11}L${hx+10},${hy+7}L${hx-10},${hy+7}Z" fill="#7048e8" stroke="#fff" stroke-width="2"><title>${tip}</title></path><text x="${hx+(right?-14:14)}" y="${hy-10}" text-anchor="${right?'end':'start'}">${lab}</text>`;
     if (eps.drag && eps.drag.j === j) {
@@ -2800,7 +2802,7 @@ try { const st = JSON.parse(localStorage.getItem('ef_fullSteps') || 'null'); if 
 for (const id of ['stScan', 'stPbpAll', 'stExtras']) $(id).onchange = () => { try { localStorage.setItem('ef_fullSteps', JSON.stringify({stScan: $('stScan').checked, stPbpAll: $('stPbpAll').checked, stExtras: $('stExtras').checked})); } catch(e) {} if (typeof syncSlowWarn === 'function') syncSlowWarn(); };
 const autoCands = [];
 function oscToLayer(L, c) {
- const B = {amp:[0, 1e4], en:[0.05, 30], br:[0.01, 20], Eg:[0.1, 10]};
+ const B = {amp:[0, 1e4], en:[0.05, 30], br:[0.01, 20], Eg:[0.1, 10], Q:[0, 1], temp:[0, 1000]};
  return {kind:'genosc', name: L.name, thk: P(+c.thickness.toPrecision(6), true, 0, 5000), e1: P(+c.e1_offset.toPrecision(6), true, -20, 50),
   uvE: P(10, false, 5, 30), uvA: P(0, false, 0, 1e5), irA: P(0, false, 0, 100), pv: 2,
   osc: c.oscillators.map(o => { const r = {type: o.type}; for (const k of OSC[o.type]) r[k] = P(+(+o[k]).toPrecision(6), true, B[k][0], B[k][1]); return r; })};

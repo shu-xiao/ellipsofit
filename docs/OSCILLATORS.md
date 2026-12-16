@@ -93,6 +93,46 @@ $$
 - 舊版 ellipsofit 的 Drude 一律當 Drd.1；現在 style 留空也還是 Drd.1，舊模型結果不變。
 - **`.mat` 匯入：** Drude 行（type 6）照 [Genosc-Parser](https://github.com/ivergara/genosc-parser) 讀成「Amp、Br」兩欄，style 在第三個整數欄。這個排法還沒用 WVASE 實際存出的 Drude `.mat` 驗證；若第二欄是 0 而第三欄大於 0，改當成「Amp、En(=0)、Br」。
 
+## 量子修正 Drude（`drude_qc`，無序金屬薄膜）
+
+給 NbN、NbTiN 這類 $k_F l \sim 1$ 的無序薄膜用。出處：Kern et al., *Optical and transport properties of NbN thin films revisited*, arXiv:2405.03704 (2024)，Eq. (1)–(3)：
+
+$$
+\operatorname{Re}\sigma(\omega) = \frac{\sigma_0}{1+x^2}\left[1 - Q^2\left(1-\sqrt{\Omega/\Gamma}\right)e^{-x^2/2}\right],\qquad x = \frac{\hbar\omega}{\hbar\Gamma},\qquad \hbar\Omega = \sqrt{(\hbar\omega)^2 + (\pi k_BT)^2}
+$$
+
+$\operatorname{Im}\sigma$ 由 Kramers–Kronig 得到。寫成 $\varepsilon$（$E = \hbar\omega$，eV）：
+
+$$
+\varepsilon(E) = -\frac{\omega_p^2}{E^2 + i\Gamma E} + \frac{\omega_p^2 Q^2}{\Gamma E}\Big[\mathcal{H}[h](x) - i\,h(x)\Big],\qquad
+h(x) = \frac{\left(1-(x^2+t^2)^{1/4}\right)e^{-x^2/2}}{1+x^2},\qquad t = \frac{\pi k_BT}{\hbar\Gamma}
+$$
+
+$$
+\mathcal{H}[h](x) = \frac{2x}{\pi}\,\mathrm{P}\!\!\int_0^\infty \frac{h(s)}{x^2-s^2}\,ds
+$$
+
+| 參數 | 意義 | 單位 |
+|--|--|--|
+| Amp | $\omega_p^2 = \sigma_0\hbar\Gamma/\varepsilon_0$（同 Drd.1）| eV² |
+| Br | $\Gamma$ | eV |
+| Q | 量子修正強度，$Q \approx 1/(k_F l)$；$Q = 0$ 就是一般 Drude | — |
+| T | 量測溫度（預設 300 K，通常固定不擬合）| K |
+
+- 直流電導率：$\sigma_{DC} = \sigma_0\left[1 - Q^2\left(1-\sqrt{\pi k_BT/\hbar\Gamma}\right)\right]$；$T \to 0$ 時就是論文的 $\sigma_{DC} = \sigma_0(1-Q^2)$。所以光學的 $\rho = 1/\sigma_0$ 比直流電阻率小。報告模式同時列出 $\rho$（光學，$\sigma_0$）和 $\rho_{DC}$（推算）。
+- $0 \le Q \le 1$ 時 $\varepsilon_2 \ge 0$（被動）。
+- **數值 KK：** 先扣掉 $h(x)$ 去掉主值奇點，$\int_0^{12}[h(s)-h(x)]/(x^2-s^2)\,ds$ 用 $s = u^2$ 換變數、64 段 × 16 點 Gauss–Legendre，再加回解析的 $h(x)\ln|(12+x)/(12-x)|/(2x)$。$s > 12$ 時 $h < 10^{-23}$，可忽略。與 scipy `quad(weight='cauchy')` 相差 < 1e-10（`tests/test_drude_qc.py`）。Python 在 `ellipsometry/core/oscillators.py`，JS 在 `webapp/core.js`，兩邊由 `tests/test_js_core.py` 逐點對照。
+- **和 Baránek 2024 的差別：** Baránek et al., arXiv:2408.00623 (2024) 引用同一個模型，但指數和分母寫成 $\Omega$ 而不是 $\omega$。這裡照原始出處 Kern 的 Eq. (3)；300 K、$\Gamma \approx 2$ eV 時 $\pi k_BT \approx 0.08$ eV，兩種寫法只在很低能量有差別。
+- Kern 把交叉尺度固定在 $\Gamma/2$（論文的選擇），更無序的樣品可能不同。
+
+**能分辨多少（300–2000 nm 的 Ψ/Δ）：** 用 Kern 的 NbN 參數做合成數據（5–50 nm，Si 或 Si 上 100/300 nm SiO₂，55/65/75°，σΨ = 0.05°、σΔ = 0.1°）：
+
+- 量子修正 Drude 和「一般 Drude + 紫外 Lorentz + 1.2 eV 附近的寬 Lorentz」都能擬合到雜訊內（χ̃ < 1），ε 相差 ≤ 1.8%（最大在 2000 nm）。只靠 Ψ/Δ 分不出這兩種模型。
+- 在模型內，Q 與 Γ 的相關係數 −0.8 到 −0.99，與 $\omega_p^2$ 為 −0.7 到 −0.95。
+- 一般 Drude + 一個紫外 Lorentz 擬合 Q = 0.75 的數據明顯不好（χ̃ 6–10），Q = 0.45 時 χ̃ 1.4–2。
+
+所以這個波段擬合出的 Q 是**模型內**的數值，不能單獨當作 $k_F l$ 的量測結果。Kern 擬合 300–800 nm，另外用中紅外（1.7–7.2 μm）和直流電阻驗證；Baránek 用 400–1000 nm。
+
 ## Tauc-Lorentz
 
 $$
@@ -128,6 +168,7 @@ $$
 | 厚度 | nm | nm |
 | Pole | Pole #1/#2 Pos（eV）、Mag $A$（eV²）| 位置（eV）、$\Delta\varepsilon_1(0) = A/E_n^2$；0 eV pole → $\omega_p = \sqrt{A}$ |
 | Drude | Amp、Br（依 Drd style 的單位）| $\omega_p$（eV）、$\Gamma$（eV）、$\rho$（μΩ·cm）、$\tau$（fs）|
+| 量子修正 Drude | Amp（eV²）、Br（eV）、Q、T（K）| $\omega_p$、$\Gamma$、$Q$、$k_Fl \approx 1/Q$、$\rho$（光學）、$\rho_{DC}$（推算）、$\tau$ |
 | Lorentz | Amp、En、Br（依 Lor style）| $E_0$、$\gamma$（eV）、$\Delta\varepsilon = a\,B_r/E_n$ |
 | Harmonic | Amp、En、Br | $E_0$、$\gamma$、$\Delta\varepsilon = a B_rE_n/(E_n^2 + B_r^2/4)$ |
 | Gaussian | Amp、En、Br | 中心、FWHM（eV）、$\varepsilon_2$ 峰值 |
@@ -144,4 +185,6 @@ $$
 - G.E. Jellison Jr. & F.A. Modine, *Appl. Phys. Lett.* 69, 371 (1996) — Tauc-Lorentz。
 - A.S. Ferlauto et al., *J. Appl. Phys.* 92, 2424 (2002) — Cody-Lorentz。
 - B. Tanguy, *Phys. Rev. Lett.* 75, 4090 (1995) — Tanguy 激子。
+- Kern et al., arXiv:2405.03704 (2024) — 無序 NbN 的量子修正 Drude（`drude_qc`）。
+- Baránek et al., arXiv:2408.00623 (2024) — 同一模型用在 PLD NbN 薄膜。
 - I. Vergara, Genosc-Parser, https://github.com/ivergara/genosc-parser — `.mat` 振盪器行的欄位順序。

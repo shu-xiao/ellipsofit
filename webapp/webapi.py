@@ -208,7 +208,7 @@ def _layer_has_drude(layer_cfg: dict) -> bool:
         return True
     if m == 'gen_osc':
         return any(
-            str(o.get('type', '')).lower() in ('drude', 'drude_rt') and o.get('active', True)
+            str(o.get('type', '')).lower() in ('drude', 'drude_rt', 'drude_qc') and o.get('active', True)
             for o in (mat.get('oscillators') or [])
         )
     return False
