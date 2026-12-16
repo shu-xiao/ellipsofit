@@ -84,6 +84,7 @@ class FitResult:
     aic: float = float('nan')                # AIC（E 與 T 各自的雜訊尺度，見 fit_aic）
     # ---- Global fit / 引擎資訊 ----
     global_results: Optional[list] = None    # [(MSE, {name: value}), ...] 由小到大
+    global_alternatives: list = field(default_factory=list)  # 參數明顯不同、MSE 相近的其他解（可能多解）
     engine: str = 'lmfit'
     stop_reason: str = ''
     depol_fit: Optional[np.ndarray] = None   # 模型 %Depol（(Nw, Nangle)）
@@ -1072,6 +1073,8 @@ class Fitter:
             'iterations': g.get('iterations', 5),
             'top_k': g.get('top_k', 3),
             'seed': g.get('seed', 42),
+            'de_generations': g.get('de_generations', 40),   # method=de：最多幾代
+            'de_popsize': g.get('de_popsize', 15),           # method=de：族群 = popsize × 參數數
         }
 
         # R&T weighting（Vol2 11-13：T 對總 MSE 的 RMS 貢獻；100% = 與 Ψ/Δ 同等）
@@ -1084,6 +1087,9 @@ class Fitter:
 
         # 熱迴圈快取：就地層更新器、固定 model options 與權重因子（避免每次殘差評估重複配置）
         self._layer_updater = _LayerUpdater(config, self.mapping, self._static_materials)
+        # TOLO 被動性（fit.tolo_passivity，預設開）：參數違反 Im ε ≥ 0 條件時，
+        # 目標函數多一個只在違反時非零的罰項，把解推回被動區；可行區內與 WVASE 完全相同
+        self._tolo_passivity = bool(fit_cfg.get('tolo_passivity', True))
         self._has_mo_params = bool(self._mo_names)
         self._mo_cfg = self.config.get('model_options', {}) or {}
         self._base_mo = model_option_values(self.config, None)
@@ -1238,8 +1244,39 @@ class Fitter:
         """target=both 殘差：直接 fit Ψ, Δ, T（最小化 MSE_E² + MSE_T²）"""
         r_E, r_T = self._residual_both_parts(params)
         nvarys = sum(1 for p in params.values() if p.vary)
-        return _combine_rt_residuals(r_E, r_T, nvarys,
-                                     n_E=self._n_E_points(r_E), split_m=True)
+        r = _combine_rt_residuals(r_E, r_T, nvarys,
+                                  n_E=self._n_E_points(r_E), split_m=True)
+        pen = self._tolo_penalty(self._n_E_points(r_E))
+        return r if pen is None else np.concatenate([r, pen])
+
+    # 罰項權重：每 eV 違反量相當於 MSE² 增加 TOLO_PENALTY_PER_EV²（0.01 eV → +1）
+    TOLO_PENALTY_PER_EV = 100.0
+
+    def _tolo_penalty(self, n_points: int):
+        """TOLO 被動性罰項（在 _forward 更新層之後呼叫）；模型沒有 TOLO 或關閉時回傳 None。
+
+        條件（見 oscillators.check_tolo_passivity）：Blo ≥ Bto 且 Bto·Elo² ≥ Blo·Eto²
+        （兩者合起來已隱含 Elo ≥ Eto）。違反量以 eV 計，乘 √N 讓尺度和 ‖r‖² ≈ N·MSE² 一致；
+        可行區內全為 0，所以不改變 WVASE 的解，也不影響回報的 MSE（另外計算）。
+        長度固定（每個 TOLO 兩項），最佳化過程中殘差長度不變。
+        """
+        if not self._tolo_passivity:
+            return None
+        from .dispersion import _style_factor
+        vals = []
+        for L in self._layer_updater._layers:
+            mat = getattr(L, 'material', None)
+            for osc in (getattr(mat, 'oscillators', None) or []):
+                if str(getattr(osc, 'type', '')).lower() != 'tolo':
+                    continue
+                _, eto, bto, k = _style_factor(osc.style, osc.amp, osc.en, osc.br)
+                elo, blo = osc.elo * k, osc.blo * k
+                vals.append(max(0.0, bto - blo))
+                vals.append(max(0.0, blo * eto ** 2 - bto * elo ** 2) / max(eto ** 2, 1e-12))
+        if not vals:
+            self._tolo_passivity = False      # 模型結構固定：沒有 TOLO 就不用再查
+            return None
+        return np.asarray(vals) * (self.TOLO_PENALTY_PER_EV * np.sqrt(max(n_points, 1)))
 
     def _n_E_points(self, r_E: np.ndarray) -> int:
         """橢偏有效資料點數 N_E（Ψ、Δ 各一點，排除 NaN；僅當 r_E 實際含 %Depol 時才加計）"""
@@ -1651,9 +1688,19 @@ class Fitter:
         if g['method'] == 'de':
             if verbose:
                 print('  Global: differential_evolution 全域搜索...')
-            de_budget = 300 if n_vary <= 3 else 100 * n_vary
+            # scipy DE 每一代評估 popsize × n_vary 次；舊預算 100·n_vary 只夠約 6–7 代。
+            # 預設給 40 代（tol 收斂時會提早停），之後還有主擬合的局部 LM 精調。
+            popsize = max(int(g.get('de_popsize', 15)), 5)
+            gens = max(int(g.get('de_generations', 40)), 1)
+            de_budget = max(popsize * max(n_vary, 1) * (gens + 1), 300)
+            if verbose:
+                print(f'    DE：族群 {popsize}×{n_vary}，最多 {gens} 代（{de_budget} 次評估）')
             de = lmfit.minimize(residual_fn, params_init, method='differential_evolution',
                                 max_nfev=de_budget, tol=0.01, seed=g['seed'], polish=False,
+                                popsize=popsize,
+                                # 預算變大後要能中途停止；多程序時 lambda 無法 pickle，只在單程序掛上
+                                iter_cb=(lambda *a, **k: True if abort_check() else None)
+                                if (abort_check is not None and self.de_workers == 1) else None,
                                 workers=self.de_workers,
                                 updating='deferred' if self.de_workers != 1 else 'immediate')
             mse = self._eval_global_mse(de.params, residual_fn, n_vary)
@@ -1697,12 +1744,52 @@ class Fitter:
             m_ref = self._eval_global_mse(p_ref, residual_fn, n_vary)
             if np.isfinite(m_ref) and m_ref < c_mse:
                 candidates[idx] = (m_ref, p_ref)
+        refined = {id(candidates[i][1]) for i in range(top_k)}
         candidates.sort(key=lambda t: t[0] if np.isfinite(t[0]) else np.inf)
         results = [(m, {n: p[n].value for n in names}) for m, p in candidates]
         best = candidates[0] if candidates and np.isfinite(candidates[0][0]) else None
+        # 多解檢查：只看精修過的候選（其他只跑幾步，MSE 不可靠）
+        refined_res = [results[i] for i, (_, p) in enumerate(candidates) if id(p) in refined]
+        self.global_alternatives = self._distinct_minima(refined_res, names, lo, hi)
         if verbose and results:
             print(f'    最佳起點 MSE = {results[0][0]:.4g}')
+            if self.global_alternatives:
+                print(f'    ⚠️  另有 {len(self.global_alternatives)} 個參數明顯不同、MSE 相近的解'
+                      '（可能多解/簡併）；誤差棒只描述最佳解附近')
         return (best[1] if best else params_init), results
+
+    # 多解判定門檻：MSE 在最佳值 × (1+GLOBAL_ALT_MSE_TOL) 以內，且某個參數相差超過可調範圍的 GLOBAL_ALT_SEP
+    GLOBAL_ALT_MSE_TOL = 0.10
+    GLOBAL_ALT_SEP = 0.05
+
+    @classmethod
+    def _distinct_minima(cls, results, names, lo, hi):
+        """從已排序 [(MSE, {name: value})] 挑出與最佳解參數明顯不同、MSE 相近的其他谷底。
+
+        距離用各參數的可調範圍正規化；範圍無限大時用 max(|值|, 1e-12) 當尺度。
+        回傳 [{'mse', 'params', 'differs': [參數名]}]，不含最佳解本身。
+        """
+        ok = [(m, p) for m, p in results if np.isfinite(m)]
+        if len(ok) < 2:
+            return []
+        best_m, best_p = ok[0]
+        scale = {}
+        for n, a, b in zip(names, lo, hi):
+            span = (b - a) if np.isfinite(a) and np.isfinite(b) and b > a else np.nan
+            scale[n] = span if np.isfinite(span) else max(abs(best_p[n]), 1e-12)
+        kept = [best_p]
+        out = []
+        for m, p in ok[1:]:
+            if m > best_m * (1.0 + cls.GLOBAL_ALT_MSE_TOL):
+                break
+            if any(max(abs(p[n] - q[n]) / scale[n] for n in names) <= cls.GLOBAL_ALT_SEP
+                   for q in kept):
+                continue          # 跟已收錄的某個解是同一個谷底
+            kept.append(p)
+            out.append({'mse': float(m), 'params': dict(p),
+                        'differs': [n for n in names
+                                    if abs(p[n] - best_p[n]) / scale[n] > cls.GLOBAL_ALT_SEP]})
+        return out
 
     def fit(self, verbose: bool = True, abort_check=None, compute_stats: bool = True) -> FitResult:
         """跑擬合並回傳結果
@@ -1747,6 +1834,7 @@ class Fitter:
         need_bounds = self.global_cfg is not None or self.method == 'differential_evolution'
         if need_bounds:
             params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
+        self.global_alternatives = []
         if self.global_cfg is not None:
             params_init, global_results = self._global_search(
                 residual_fn, params_init, abort_check, verbose)
@@ -1828,10 +1916,6 @@ class Fitter:
 
         fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
                         + check_material_warnings(final_layers, self.data.wavelength))
-        if getattr(final_calc, 'approx_delta', False):
-            fit_warnings.append(
-                "Intermediate incoherent film: Δ is approximated from the top coherent sub-stack only."
-            )
 
         return FitResult(
             success=bool(info['success']),
@@ -1863,6 +1947,7 @@ class Fitter:
             params_undetermined=undetermined,
             aic=self._aic_from_parts(final_calc, nvarys),
             global_results=global_results,
+            global_alternatives=list(self.global_alternatives),
             engine=self.engine,
             stop_reason=info['reason'],
             depol_fit=(100.0 * final_calc.depol) if final_calc.depol is not None else None,

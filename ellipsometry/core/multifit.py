@@ -41,6 +41,7 @@ class MultiFitResult:
     sample_names: list = field(default_factory=list)
     couplings: list = field(default_factory=list)
     global_results: Optional[list] = None
+    global_alternatives: list = field(default_factory=list)
     engine: str = 'lmfit'
     stop_reason: str = ''
     mse_start: float = float('nan')                # 起始參數的聯合 MSE（與 mse 同定義）
@@ -92,7 +93,9 @@ class MultiFitter(Fitter):
         self.global_cfg = None if (g is None or g is False) else {
             'method': g.get('method', 'grid'), 'guesses': g.get('guesses', 1),
             'default_guesses': g.get('default_guesses', 1), 'n_random': g.get('n_random', 50),
-            'iterations': g.get('iterations', 5), 'seed': g.get('seed', 42)}
+            'iterations': g.get('iterations', 5), 'seed': g.get('seed', 42),
+            'top_k': g.get('top_k', 3), 'de_generations': g.get('de_generations', 40),
+            'de_popsize': g.get('de_popsize', 15)}
 
         # 合併參數
         self.params = lmfit.Parameters()
@@ -147,19 +150,22 @@ class MultiFitter(Fitter):
         return sub
 
     def _residual_both(self, params):
-        rE, rT, nE = [], [], 0
+        rE, rT, nE, pen = [], [], 0, []
         for k, f in enumerate(self.fitters):
             e, t = f._residual_both_parts(self._sub_params(k, params))
             rE.append(e)
             nE += f._n_E_points(e)
             if t is not None and t.size > 0:
                 rT.append(t)
-        return _combine_rt_residuals(
+            pen.append(f._tolo_penalty(f._n_E_points(e)))   # 各樣品 TOLO 被動性罰項
+        r = _combine_rt_residuals(
             np.concatenate(rE),
             np.concatenate(rT) if rT else None,
             len(self._vary_names(params)),
             n_E=nE, split_m=True,
         )
+        pen = [p for p in pen if p is not None]
+        return np.concatenate([r] + pen) if pen else r
 
     def _stat_parts_raw(self, params):
         """統計誤差用：各樣品的 (u_E, a_E, u_T, a_T) 串接（聯合擬合的 dof 由 _combine_stat_parts 處理）"""
@@ -246,6 +252,7 @@ class MultiFitter(Fitter):
         mse_start = self._joint_mse(params_init, len(self._vary_names(params_init)))
         if self.global_cfg is not None or self.method == 'differential_evolution':
             params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
+        self.global_alternatives = []
         if self.global_cfg is not None:
             params_init, global_results = self._global_search(
                 residual_fn, params_init, abort_check, verbose)
@@ -350,7 +357,8 @@ class MultiFitter(Fitter):
             params_fom90=fom, params_stat90=stat, params_stat90_ar1=stat_ar1,
             params_undetermined=undetermined, correlation=corr, corr_names=names if corr is not None else None,
             samples=samples, sample_names=self.sample_names, couplings=self.couplings,
-            global_results=global_results, engine=self.engine, stop_reason=info['reason'])
+            global_results=global_results, global_alternatives=list(self.global_alternatives),
+            engine=self.engine, stop_reason=info['reason'])
 
     def uniqueness_fit(self, param: str, values, max_iter: int = 20,
                        base_params=None, verbose: bool = False,
