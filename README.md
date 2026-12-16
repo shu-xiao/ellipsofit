@@ -40,7 +40,7 @@ python materials/download_materials.py  # 下載內建材料（已存在會自�
 - **光學模型與擬合引擎**
   - 內建常用基板與材料庫（Si、SiO₂、Al₂O₃、MgO、TiO₂、Au、Al 等），支援上傳 `.mat` / `.csv`。
   - 色散模型：Cauchy、`GenOsc`（Lorentz、Gaussian、Harmonic、Drude、Drude $\rho,\tau$、Tauc-Lorentz、Cody-Lorentz、TOLO、CPM0、Tanguy）、UV/IR Pole（WVASE $A_n\text{ eV}^2$ 慣例）、Bruggeman / Maxwell-Garnett / Linear EMA 耦合表面粗糙層（一鍵插入 50% 粗糙層）。
-  - 引擎：WVASE Marquardt（預設）與 `lmfit`，提供 `±90% FOM`、`±90% 統計誤差（sandwich）`、相關矩陣、Global fit（Grid / Random）、Profile likelihood、逐點 `n, k`＋KK 檢查、厚度掃描、Hampel 異常點過濾與多樣品聯合擬合。
+  - 引擎：WVASE Marquardt（預設）與 `lmfit`，提供 `±90% FOM`、`±90% 統計誤差（sandwich）`、相關矩陣、Global fit（Grid / Random）、Profile likelihood、逐點 `n, k`＋n,k 物理一致性（KK）檢查、厚度掃描、Hampel 異常點過濾與多樣品聯合擬合。
 - **結果檢視與匯出**
   - 圖表分頁：`Ψ`、`Δ`、`T`、`ε₁, ε₂`、`n, k`、`殘差`、`⟨ε⟩ 量測`、`拖曳調振盪器`（支援 `nm / eV` 切換與 ENZ 標註）。
   - 頂部即時顯示擬合厚度、MSE、帶隙 $E_g$（半導體）與迭代次數。
