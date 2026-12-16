@@ -1,6 +1,6 @@
 """PR #3 (Peer Review Tier 3) 回歸測試：
 1. TOLO 被動性檢查與 UserWarning（不更動 WVASE 公式）
-2. 中間非相干層 Δ 近似標記 approx_delta=True 與 UserWarning
+2. 中間非相干層：Ψ、Δ 以 Stokes 疊加精確計算（不再近似、不再警告）
 3. 殘差自相關 residual_autocorrelation（白雜訊 vs 系統性趨勢）與 FitResult 欄位
 4. Tauc-Lorentz 非侵入式後置邊界診斷 check_tauc_lorentz_bounds（GenOsc 與 TaucLorentz）
 """
@@ -38,7 +38,7 @@ def test_tolo_passivity_warning_and_formula_preserved():
     np.testing.assert_allclose(eps_bad, expected)
 
 
-def test_intermediate_incoherent_layer_sets_approx_delta_and_warns():
+def test_intermediate_incoherent_layer_exact_stokes():
     wl = np.linspace(400.0, 700.0, 15)
     # 一般相干薄膜 + 非相干基板：approx_delta 應為 False
     layers_std = [
@@ -52,16 +52,48 @@ def test_intermediate_incoherent_layer_sets_approx_delta_and_warns():
     assert res_std.approx_delta is False
     assert not any("approx_delta" in str(w.message) for w in rec)
 
-    # 中間有非相干薄膜：應設 approx_delta=True 並發出 UserWarning
+    # 中間有非相干薄膜：Ψ、Δ、去偏振同一組 Stokes 強度和，不再近似也不再警告
     layers_mid_inc = [
         Layer("ambient", Constant(n=1.0, k=0.0), np.inf, coherent=False),
         Layer("top", Cauchy(A=1.46, B=0.003), 80.0, coherent=True),
         Layer("mid_inc", Constant(n=1.50, k=0.0), 50000.0, coherent=False),
         Layer("sub", Constant(n=3.8, k=0.02), np.inf, coherent=False),
     ]
-    with pytest.warns(UserWarning, match="approx_delta=True"):
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
         res_inc = calculate(layers_mid_inc, wl, [65.0])
-    assert res_inc.approx_delta is True
+    assert res_inc.approx_delta is False
+    assert not any("incoherent" in str(w.message).lower() for w in rec)
+    assert res_inc.depol is not None and np.all(res_inc.depol > 0)   # 多光束非相干 → 部分去偏振
+    np.testing.assert_allclose(np.tan(np.deg2rad(res_inc.psi)) ** 2,
+                               res_inc.S_pp / res_inc.S_ss, rtol=1e-10)
+
+
+def test_inc_stokes_matches_tmm_inc_and_backside_path():
+    """pp、ss 通道等於 tmm.inc_tmm 的 R；只有基板非相干時與向量化背面修正（n_back=inf）一致。"""
+    import tmm
+    from ellipsometry.core.tmm_calc import _inc_stokes_R
+    from ellipsometry.core.tmm_vec import stokes_to_ellips
+    th = np.deg2rad(65.0)
+    nl = [1.0, 1.46, 1.5 + 1e-5j, 2.0 + 0.05j, 3.8 + 0.02j, 1.0]
+    d = [np.inf, 80.0, 50000.0, 60.0, 500000.0, np.inf]
+    c = ['i', 'c', 'i', 'c', 'i', 'i']
+    for w in (450.0, 633.0, 880.0):
+        spp, sss, _ = _inc_stokes_R(nl, d, c, th, w)
+        assert abs(spp - tmm.inc_tmm('p', nl, d, c, th, w)['R']) < 1e-12
+        assert abs(sss - tmm.inc_tmm('s', nl, d, c, th, w)['R']) < 1e-12
+
+    wl = np.linspace(400.0, 900.0, 7)
+    layers = [Layer("amb", Constant(n=1.0, k=0.0), np.inf, coherent=False),
+              Layer("film", Constant(n=1.46, k=0.0), 100.0, coherent=True),
+              Layer("sub", Constant(n=1.52, k=0.0), 500000.0, coherent=False)]
+    rv = calculate(layers, wl, [65.0], backside={'n_reflections': np.inf, 'first_reflection': 1.0})
+    S = np.array([_inc_stokes_R([1.0, 1.46, 1.52, 1.0], [np.inf, 100.0, 500000.0, np.inf],
+                                ['i', 'c', 'i', 'i'], th, w) for w in wl])
+    p, dl, dp = stokes_to_ellips(S[:, 0].real, S[:, 1].real, S[:, 2])
+    np.testing.assert_allclose(np.rad2deg(p), rv.psi[:, 0], atol=1e-9)
+    np.testing.assert_allclose(np.rad2deg(dl), rv.delta[:, 0], atol=1e-9)
+    np.testing.assert_allclose(dp, rv.depol[:, 0], atol=1e-12)
 
 
 def test_residual_autocorrelation_and_fit_result_fields():

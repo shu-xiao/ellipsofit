@@ -334,6 +334,7 @@ def fit(cfg_json: str, progress=None) -> str:
         'bounds': {n: [f.params[n].min, f.params[n].max] for n in f._vary_names(f.params)},
         'correlation': corr, 'stat_correlation': r.stat_correlation, 'corr_names': r.corr_names,
         'global_results': [[m, p] for m, p in (r.global_results or [])][:10],
+        'global_alternatives': list(getattr(r, 'global_alternatives', None) or [])[:5],
         'wavelength': r.wavelength, 'angles': r.angles,
         'psi_meas': r.psi_meas, 'delta_meas': r.delta_meas,
         'psi_fit': r.psi_fit, 'delta_fit': r.delta_fit,
@@ -341,6 +342,9 @@ def fit(cfg_json: str, progress=None) -> str:
         'nk': _nk_of_layers(r.layers, r.wavelength),
         'resid_lag1': r.resid_lag1, 'resid_dw': r.resid_dw,
         'warnings': r.warnings,
+        # 檔案沒附 σ 時 MSE 是用設定裡假設的 σ 算的，數值只能相對比較
+        'sigma_assumed': None if d.sigma_psi is not None and d.sigma_delta is not None
+        else {'psi': float(f.sigma_psi), 'delta': float(f.sigma_delta)},
         'auto_thickness': [{'layer': i, 'start': t} for i, t, _ in auto]}))
 
 
@@ -536,7 +540,8 @@ def multi_fit(cfg_json: str, progress=None) -> str:
            'stat90': r.params_stat90 or {}, 'stat90_ar1': r.params_stat90_ar1 or {},
            'undetermined': list(r.params_undetermined or []),
            'vary': mf._vary_names(mf.params), 'correlation': r.correlation,
-           'corr_names': r.corr_names, 'global_results': [[m, p] for m, p in (r.global_results or [])][:10], 'shared': shared,
+           'corr_names': r.corr_names, 'global_results': [[m, p] for m, p in (r.global_results or [])][:10],
+           'global_alternatives': list(r.global_alternatives or [])[:5], 'shared': shared,
            'sample_names': r.sample_names, 'samples': [],
            'auto_thickness': [{'layer': i, 'start': t} for i, t, _ in auto]}
     for k, sr in enumerate(r.samples):

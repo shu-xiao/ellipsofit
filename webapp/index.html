@@ -1513,7 +1513,9 @@ function showResult() {
  const k = [];
  const {thk, eg} = primaryFilmKpis();
  if (thk != null) k.push(`<div>擬合厚度<b>${fmt(thk)} <small style="font-size:14px;font-weight:500">nm</small></b></div>`);
- k.push(`<div>MSE<b>${fmt(r.mse)}</b></div>`);
+ const sa = r.sigma_assumed;
+ const saTip = sa ? `資料檔沒有附 σ，MSE 是用假設的 σ（Ψ ${fmt(sa.psi)}°、Δ ${fmt(sa.delta)}°）算的；實際雜訊不同時 MSE 的絕對值沒有意義，只能用來比較模型` : '';
+ k.push(`<div${sa ? ` title="${esc(saTip)}"` : ''}>MSE${sa ? ' <small style="font-size:12px;font-weight:500">（假設 σ）</small>' : ''}<b>${fmt(r.mse)}</b></div>`);
  if (eg != null) k.push(`<div>帶隙 E<sub>g</sub><b>${(+eg).toFixed(3)} <small style="font-size:14px;font-weight:500">eV</small></b></div>`);
  if (r.kind === 'fit') {
   const lim = r.max_iter || num($('maxit').value, 50);
@@ -1561,6 +1563,9 @@ function showResult() {
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
   const g = r.global_results || [];
   $('gtab').innerHTML = g.length ? `<tr><th>#</th><th class="num">MSE</th><th>起點參數</th></tr>` + g.map((x,i)=>`<tr><td>${i+1}</td><td class="num">${fmt(x[0])}</td><td>${esc(Object.entries(x[1]).filter(([n])=>r.vary.includes(n)).map(([n,v])=>pname(n)+' = '+fmt(v)).join('，'))}</td></tr>`).join('') : '<tr><td class="note">沒有開 Global fit</td></tr>';
+  const alt = r.global_alternatives || [];
+  if (alt.length) $('gtab').insertAdjacentHTML('afterbegin', `<tr><td colspan="3" class="note" style="color:var(--bad)">⚠ 另有 ${alt.length} 個 MSE 相近（差 10% 以內）但參數明顯不同的解，可能多解或簡併；參數表的誤差棒只描述最佳解附近。` +
+   alt.map(a => `<br>MSE ${fmt(a.mse)}：${esc((a.differs || []).map(n => pname(n) + ' = ' + fmt(a.params[n])).join('，'))}`).join('') + '</td></tr>');
   $('copyRes').disabled = false;
  }
  $('copyCurve').disabled = false;
@@ -1767,11 +1772,12 @@ $('btnHp').onclick = async () => {
  setButtons();
 };
 let hpApplied = null;
-$('btnHpApply').onclick = async () => {
+$('btnHpApply').onclick = () => applyHampel({window: num($('hpW').value, 11), nsig: num($('hpS').value, 4)});
+// 排除 Hampel 尖刺；載入專案時也用同一組設定重新套用（專案檔只存原始資料與設定）
+async function applyHampel(hpOpts) {
  $('hpInfo').dataset.label = 'Hampel';
  if (jsData.R && !jsData._rawR) { jsData._rawR = jsData.R; jsData._rawT = jsData.T; }
- const hpOpts = {window: num($('hpW').value, 11), nsig: num($('hpS').value, 4)};
- const r = await advRun('hampel', {...hpOpts, apply: true}, $('hpInfo')); if (!r) return;
+ const r = await advRun('hampel', {...hpOpts, apply: true}, $('hpInfo')); if (!r) return null;
  hpApplied = hpOpts;
  if (jsData.T && r.T_bad) { const badT = new Set(r.T_bad_wavelengths.map(w => +(+w).toFixed(6))); const T0 = jsData._rawT || jsData.T;
   const idx = T0.wavelength.map((w, i) => badT.has(+(+w).toFixed(6)) ? -1 : i).filter(i => i >= 0);
@@ -1779,7 +1785,8 @@ $('btnHpApply').onclick = async () => {
  applyFilteredData(r.data); hpLast = null;
  $('hpInfo').textContent = `已排除 ${r.n_bad} 個 Ψ/Δ 波長` + (r.n_bad_T ? `、${r.n_bad_T} 個 T 點` : '') + '。擬合和圖都不再用這些點；按「復原原始資料」可以還原。';
  $('btnHpUndo').disabled = false; setButtons();
-};
+ return r;
+}
 $('btnHpUndo').onclick = async () => {
  $('hpInfo').dataset.label = 'Hampel';
  const r = await advRun('hampel_undo', {}, $('hpInfo')); if (!r) return;
@@ -2951,8 +2958,12 @@ function fitAdviceText(r, c) {
  if (r.n_iter >= lim && r.mse > 2.0) tips.push(`已達迭代上限（${r.n_iter}/${lim}），可到進階功能調高「套用後完整擬合」次數或按「開始擬合」續跑`);
  if (c && c.mse != null && r.mse > 0 && Math.abs(c.mse - r.mse) / Math.max(c.mse, 1e-6) < 0.02 && r.mse > 5.0) tips.push('完整擬合沒有太多改進，可試開啟「Global fit」或改用 Full 模式／檢查基板與厚度範圍');
  else if (r.mse > 10.0) tips.push('MSE 仍偏高，建議檢查基板材料、入射角或開啟 Global fit／改試 Full 模式');
- const mc = c && c.max_corr != null ? c.max_corr : 0;
- if (mc > 0.99) notes.push(`此模型參數相關性偏高（${Math.min(mc, 1).toFixed(3)}），部分參數誤差可能偏大；若想降低不確定度，可於手動建模固定厚度或精簡振盪器`);
+ // 相關係數取候選與這次擬合結果兩者的最大值（手動擬合沒有候選時以前會當成 0）
+ const offMax = (M) => { let m = 0; (M || []).forEach((row, i) => (row || []).forEach((v, j) => { if (i !== j && v != null && isFinite(v)) m = Math.max(m, Math.abs(v)); })); return m; };
+ const mc = Math.max(c && c.max_corr != null ? +c.max_corr : 0, offMax(r.correlation));
+ if (r.sigma_assumed) notes.push(`資料檔沒有附 σ，MSE 是用假設的 σ（Ψ ${fmt(r.sigma_assumed.psi)}°、Δ ${fmt(r.sigma_assumed.delta)}°）算的，只能用來比較模型`);
+ if ((r.global_alternatives || []).length) notes.push('Global fit 找到參數明顯不同、MSE 相近的其他解，結果可能不唯一');
+ if (mc > 0.95) notes.push(`此模型參數相關性偏高（${Math.min(mc, 1).toFixed(3)}），部分參數誤差可能偏大；若想降低不確定度，可於手動建模固定厚度或精簡振盪器`);
  if (!tips.length && !notes.length && r.mse <= 2.0) tips.push('擬合收斂良好，可直接檢視右側曲線或匯出光學常數 CSV');
  return (tips.length ? `<div class="note" style="margin:4px 0 0;color:var(--ink)">💡 建議：${esc(tips.join('；'))}。</div>` : '') +
   (notes.length ? `<div class="note" style="margin:4px 0 0;color:var(--mute)">📌 留意：${esc(notes.join('；'))}。</div>` : '');
@@ -3706,6 +3717,15 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  setChk('autoBack', st.autoBack);
  setVal('autoBackThk', st.autoBackThk);
  syncAutoMode(); showRange(); syncGlobHint(); syncSlowWarn(); renderLoadedFiles();
+ // 5b. 存檔時已排除 Hampel 尖刺 → 用同一組設定重新排除，否則重擬合會用回含尖刺的資料
+ const hpP = proj.hampel_applied;
+ if (hpP && jsData.R && Number.isFinite(+hpP.window) && Number.isFinite(+hpP.nsig)) {
+  const hpOpts = {window: +hpP.window, nsig: +hpP.nsig};
+  setVal('hpW', hpOpts.window); setVal('hpS', hpOpts.nsig);
+  const sec = $('hpInfo') && $('hpInfo').closest('details'); if (sec) sec.open = true;
+  const hr = await applyHampel(hpOpts);
+  if (!hr) $('hpInfo').insertAdjacentText('afterbegin', '專案存檔時有排除 Hampel 尖刺，但重新排除失敗；目前用的是原始資料。');
+ }
  // 6. 還原擬合結果快照（不需重跑 fit 即可立刻檢視圖表與參數）
  if (proj.tab) {
   const tb = [...document.querySelectorAll('.tabs button')].find(b => b.dataset.t === proj.tab);

@@ -26,13 +26,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-import warnings
-
 import numpy as np
 import tmm
 
 from .dispersion import DispersionModel
-from .tmm_vec import (ellips_vec, forward_cos,
+from .tmm_vec import (forward_cos,
                       incoherent_substrate_vec, coherent_full_vec, stokes_to_ellips)
 
 
@@ -81,7 +79,7 @@ class TMMResult:
     # 強度量（Mueller 相加用）：Σ|rp|²、Σ|rs|²、Σ rp·rs*，(Nw, Nangle)
     S_pp: Optional[np.ndarray] = None
     S_ss: Optional[np.ndarray] = None
-    approx_delta: bool = False         # 中間層為非相干時，Δ 僅由頂部相干子堆疊近似
+    approx_delta: bool = False         # 舊欄位（相容用）：中間非相干層現在以 Stokes 疊加精確計算，恆為 False
     S_ps: Optional[np.ndarray] = None
 
 
@@ -150,6 +148,55 @@ def _nk_cached(material, wl, nk_cache):
 # 主計算函式
 # =============================================================================
 
+def _seg_coeffs(pol, n_list, d_list, th_list, a, b, lam):
+    """非相干層 a 與 b 之間（中間全為相干層）的振幅係數 (r, t, r', t')：
+    r, t 為由 a 入射往 b；r', t' 為由 b 入射往 a。相鄰兩非相干層直接用 Fresnel 介面係數。"""
+    if b == a + 1:
+        return (tmm.interface_r(pol, n_list[a], n_list[b], th_list[a], th_list[b]),
+                tmm.interface_t(pol, n_list[a], n_list[b], th_list[a], th_list[b]),
+                tmm.interface_r(pol, n_list[b], n_list[a], th_list[b], th_list[a]),
+                tmm.interface_t(pol, n_list[b], n_list[a], th_list[b], th_list[a]))
+    ns = list(n_list[a:b + 1])
+    ds = [np.inf] + list(d_list[a + 1:b]) + [np.inf]
+    fw = tmm.coh_tmm(pol, ns, ds, th_list[a], lam)
+    bw = tmm.coh_tmm(pol, ns[::-1], ds[::-1], th_list[b], lam)
+    return fw['r'], fw['t'], bw['r'], bw['t']
+
+
+def _inc_stokes_R(n_list, d_list, c_list, th0, lam):
+    """含任意非相干層的堆疊反射 Stokes 強度量 (Σ|rp|², Σ|rs|², Σ rp·rs*)，tmm 振幅慣例。
+
+    每條光束的 p、s 振幅各自是沿途係數的乘積，所以 Σ_光束 a_p·a_s* 也逐元素相乘，
+    三個通道 (pp, ss, ps) 都滿足和非相干強度一樣的幾何級數：
+        R_X(a) = R_X + T_X·L·Rb_X·L·T'_X / (1 − R'_X·L·Rb_X·L)
+    其中 R_pp = |r_p|²、R_ps = r_p·r_s*（T、R' 同理），L = |exp(iδ_b)|²。
+    非相干層為各向同性，p、s 的相位 δ 相同，所以 ps 通道的 L 也是 |exp(iδ)|²（相位抵消），
+    這就是 p/s 相關性能穿過厚非相干層而保留下來的原因。由底往上遞迴到 ambient。
+    pp、ss 兩通道與 tmm.inc_tmm 的 R 相同（測試有對照）。
+    """
+    n_arr = np.asarray(n_list, dtype=complex)
+    th_list = tmm.list_snell(n_arr, th0)
+    inc = [i for i, c in enumerate(c_list) if c == 'i']
+    Rb = {'pp': 0.0, 'ss': 0.0, 'ps': 0.0 + 0.0j}          # 最底層半無限：沒有往回的光
+    for a, b in zip(inc[-2::-1], inc[:0:-1]):
+        rp, tp, rpr, tpr = _seg_coeffs('p', n_list, d_list, th_list, a, b, lam)
+        rs, ts, rsr, tsr = _seg_coeffs('s', n_list, d_list, th_list, a, b, lam)
+        if b == len(n_list) - 1 or not np.isfinite(d_list[b]):
+            L = 0.0
+        else:
+            delta_b = 2 * np.pi * n_arr[b] * np.cos(th_list[b]) * d_list[b] / lam
+            L = float(np.exp(-2.0 * np.imag(delta_b))) if np.imag(delta_b) < 350 else 0.0
+        ch = {'pp': (abs(rp) ** 2, abs(tp) ** 2, abs(rpr) ** 2, abs(tpr) ** 2),
+              'ss': (abs(rs) ** 2, abs(ts) ** 2, abs(rsr) ** 2, abs(tsr) ** 2),
+              'ps': (rp * np.conj(rs), tp * np.conj(ts), rpr * np.conj(rsr), tpr * np.conj(tsr))}
+        new = {}
+        for X, (R, Tf, Rr, Tr) in ch.items():
+            loop = Rr * L * Rb[X] * L
+            new[X] = R + Tf * L * Rb[X] * L * Tr / (1.0 - loop)
+        Rb = new
+    return float(np.real(Rb['pp'])), float(np.real(Rb['ss'])), complex(Rb['ps'])
+
+
 def calculate(layers: list[Layer],
               wavelength_nm: np.ndarray,
               aoi_deg_list: list[float],
@@ -186,7 +233,7 @@ def calculate(layers: list[Layer],
         - 基板半無限                       → 全相干
         - 基板有限 + coherent，膜層全相干   → 全相干（含 exit）
         - 基板有限 + incoherent，膜層全相干 → WVASE 背面修正（Vol4 eq. 9.3/9.4）
-        - 其他（中間有 incoherent 層）      → 舊版 tmm.inc_tmm 純量迴圈（Ψ, T）
+        - 其他（中間有 incoherent 層）      → 逐波長 Stokes 疊加（Ψ, Δ, 去偏振；T 用 tmm.inc_tmm）
 
     Returns
     -------
@@ -249,28 +296,22 @@ def calculate(layers: list[Layer],
 
     aoi_rad = [np.deg2rad(a) for a in aoi_deg_list]
 
-    psi = np.zeros((Nw, Nang))
-    delta = np.zeros((Nw, Nang))
     R_unp = np.zeros((Nw, Nang)) if compute_R else None
     T = np.zeros(Nw) if compute_transmission else None
 
-    # 頂部相干子堆疊（到第一個 incoherent 層為止，用來算 Δ，避免厚非相干層／基板引入假 Fabry-Perot 震盪）
-    first_inc = next(i for i, c in enumerate(c_R[1:], start=1) if c == 'i')
-    n_coh_top = n_arrays_R[:first_inc + 1]
-    d_coh_top = d_R[:first_inc] + [np.inf]
-
-    # ★ 向量化算頂部相干 Δ，inc_tmm 算非相干 Ψ 強度修正
+    # 反射：各光束彼此非相干、光束內 p/s 相干，以 Stokes 強度量 Σ|rp|²、Σ|rs|²、Σ rp·rs* 疊加
+    # （與基板背面修正同一套，WVASE Vol4 eq. 9.3/9.4）。Ψ、Δ、去偏振都來自同一組和。
+    S_pp = np.zeros((Nw, Nang))
+    S_ss = np.zeros((Nw, Nang))
+    S_ps = np.zeros((Nw, Nang), dtype=complex)
     for j, theta in enumerate(aoi_rad):
-        r_ell = ellips_vec(n_coh_top, d_coh_top, theta, wl)
-        delta[:, j] = np.rad2deg(r_ell['Delta'])
         for i, wlam in enumerate(wl):
             n_list = [arr[i] for arr in n_arrays_R]
-            rs = tmm.inc_tmm('s', n_list, d_R, c_R, theta, wlam)
-            rp = tmm.inc_tmm('p', n_list, d_R, c_R, theta, wlam)
-            Rs, Rp = rs['R'], rp['R']
-            psi[i, j] = np.rad2deg(np.arctan(np.sqrt(max(Rp / max(Rs, 1e-30), 0))))
-            if compute_R:
-                R_unp[i, j] = 0.5 * (Rs + Rp)
+            S_pp[i, j], S_ss[i, j], S_ps[i, j] = _inc_stokes_R(n_list, d_R, c_R, theta, wlam)
+    psi_r, delta_r, depol = stokes_to_ellips(S_pp, S_ss, S_ps)
+    psi, delta = np.rad2deg(psi_r), np.rad2deg(delta_r)
+    if compute_R:
+        R_unp = 0.5 * (S_pp + S_ss)
 
     # 穿透：入射角 T_aoi_deg、偏振 T_pol（無限厚基板對齊 _calculate_vectorized，預設以 1e6 nm 估算）
     if compute_transmission:
@@ -291,18 +332,11 @@ def calculate(layers: list[Layer],
                 Tp = tmm.inc_tmm('p', n_list, d_T, c_T, th_T, wlam)['T'] if pol != 's' else 0.0
                 T[i] = {'s': Ts, 'p': Tp, 'u': 0.5 * (Ts + Tp)}[pol]
 
-    warnings.warn(
-        "Intermediate incoherent film detected: Δ is approximated from the top coherent "
-        "sub-stack only (approx_delta=True); phase contributions below the incoherent layer "
-        "are neglected.",
-        UserWarning,
-        stacklevel=3,
-    )
     return TMMResult(
         wavelength=wl, angles=list(aoi_deg_list),
         psi=psi, delta=delta, T=T, R_unp=R_unp,
-        layers=layers,
-        approx_delta=True,
+        layers=layers, depol=depol, S_pp=S_pp, S_ss=S_ss, S_ps=S_ps,
+        approx_delta=False,
     )
 
 
