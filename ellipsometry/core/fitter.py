@@ -31,7 +31,7 @@ from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
                         gauss_newton_inverse, numerical_jacobian, wvase_statistics)
 from .dispersion import (
-    DispersionModel, create_dispersion, ema_ref_target,
+    DispersionModel, create_dispersion, ema_ref_target, MaterialRangeWarning, NonPassiveWarning,
     GenOsc, TaucLorentz, Cauchy, Drude, Constant, EMA,
 )
 
@@ -98,24 +98,55 @@ def residual_autocorrelation(r) -> tuple:
     """計算 1D 殘差序列的 (lag1_autocorr, durbin_watson)。
 
     白雜訊期望值：lag1 ≈ 0，DW ≈ 2；若存在模型結構性系統偏差，lag1 → +1 且 DW → 0。
+    序列先扣平均（lag1 與 DW 用同一個置中後的分母）；NaN 缺口（被遮掉的點）不刪掉接起來，
+    只用兩端都有值的相鄰點做 lag-1 乘積與差分，避免跨越缺口。
     """
-    arr = np.asarray(r, dtype=float)
-    arr = arr[np.isfinite(arr)]
-    if arr.size < 3:
+    arr = np.asarray(r, dtype=float).ravel()
+    fin = np.isfinite(arr)
+    if fin.sum() < 3:
         return float('nan'), float('nan')
-    centered = arr - float(np.mean(arr))
-    denom = float(np.dot(centered, centered))
-    if denom <= 0.0:
-        lag1 = float('nan')
-    else:
-        lag1 = float(np.dot(centered[:-1], centered[1:]) / denom)
-    ss = float(np.dot(arr, arr))
-    if ss <= 0.0:
-        dw = float('nan')
-    else:
-        diff = np.diff(arr)
-        dw = float(np.dot(diff, diff) / ss)
+    c = np.where(fin, arr - float(np.mean(arr[fin])), 0.0)
+    denom = float(np.dot(c[fin], c[fin]))
+    pair = fin[:-1] & fin[1:]
+    if denom <= 0.0 or not pair.any():
+        return float('nan'), float('nan')
+    lag1 = float(np.dot(c[:-1][pair], c[1:][pair]) / denom)
+    d = (c[1:] - c[:-1])[pair]
+    dw = float(np.dot(d, d) / denom)
     return lag1, dw
+
+
+def check_material_warnings(layers: list, wavelength_nm) -> list:
+    """在最終波長格點上重算每層材料一次，收集表格外推（MaterialRangeWarning）與非被動
+    （NonPassiveWarning）提示，回傳不重複的訊息列表（給網頁、桌面版的「診斷警告」）。
+
+    只看最終層堆疊，擬合過程中途試過的非被動參數不算。其他種類的 warning 照常發出。
+    """
+    import warnings as _w
+    wl = np.asarray(wavelength_nm, dtype=float)
+    msgs: list = []
+    with _w.catch_warnings(record=True) as log:
+        _w.simplefilter('always')
+        for L in layers or []:
+            mat = getattr(L, 'material', None)
+            if mat is None or wl.size == 0:
+                continue
+            for fn in ('n_complex', 'n_complex_e'):
+                f = getattr(mat, fn, None)
+                if f is None:
+                    continue
+                try:
+                    f(wl)
+                except Exception:
+                    pass
+    for rec in log:
+        if issubclass(rec.category, (MaterialRangeWarning, NonPassiveWarning)):
+            m = str(rec.message)
+            if m not in msgs:
+                msgs.append(m)
+        else:
+            _w.warn_explicit(rec.message, rec.category, rec.filename, rec.lineno)
+    return msgs
 
 
 def check_tauc_lorentz_bounds(layers: list) -> list:
@@ -175,6 +206,25 @@ def check_substrate_material(config: dict) -> list:
     return []
 
 
+ACTIVE_BOUND_REL = 1e-4   # 邊界判定容差（相對於上下限跨度）
+
+
+def active_bound_tol(v: float, lo: float, hi: float) -> dict:
+    """參數「停在邊界」的容差。
+
+    wvase 引擎的 fraction-to-boundary 規則每步只走到離界距離的 90%，收斂時常停在離界
+    約 1e-6–1e-5·span 處（例：γ = 9.999977，上限 10），舊的 1e-6·span 會漏標。改成 1e-4·span；
+    下限是 0 且跨度很大時（例如 amp 0–1e4）最多 1e-3，免得把小而合法的值當成碰界
+    （同 autofit._bound_tol）。沒有有限跨度時用 1e-6·max(1, |v|)。
+    """
+    v = float(v)
+    base = 1e-6 * max(1.0, abs(v))
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return {'lo': base, 'hi': base}
+    t = max(ACTIVE_BOUND_REL * abs(hi - lo), base)
+    return {'lo': min(t, 1e-3) if lo == 0.0 else t, 'hi': t}
+
+
 def check_active_bounds(params_fit: lmfit.Parameters) -> list:
     """檢查擬合參數是否停在上下限邊界（active bound），回傳診斷警告清單。"""
     diags = []
@@ -183,11 +233,10 @@ def check_active_bounds(params_fit: lmfit.Parameters) -> list:
             continue
         v = float(p.value)
         lo, hi = p.min, p.max
-        span = abs(hi - lo) if (np.isfinite(lo) and np.isfinite(hi)) else 0.0
-        tol = 1e-6 * max(1.0, abs(v), span)
-        if np.isfinite(lo) and abs(v - lo) <= tol:
+        tol = active_bound_tol(v, lo, hi)
+        if np.isfinite(lo) and abs(v - lo) <= tol['lo']:
             diags.append(f"Parameter '{name}' hit lower bound ({lo:g})")
-        elif np.isfinite(hi) and abs(v - hi) <= tol:
+        elif np.isfinite(hi) and abs(v - hi) <= tol['hi']:
             diags.append(f"Parameter '{name}' hit upper bound ({hi:g})")
     return diags
 
@@ -290,8 +339,9 @@ def build_lmfit_parameters(config: dict) -> tuple[lmfit.Parameters, dict]:
             tname = f'L{li}__thickness'
             t = float(layer['thickness'])
             bounds = layer.get('thickness_bounds', [None, None])
+            lo = 0.0 if bounds[0] is None else max(float(bounds[0]), 0.0)   # 厚度不可為負
             params.add(tname, value=t,
-                       min=bounds[0] if bounds[0] is not None else 0.0,
+                       min=lo,
                        max=bounds[1] if bounds[1] is not None else np.inf,
                        vary=True)
             mapping[tname] = (li, None)   # None = thickness
@@ -819,8 +869,7 @@ def ar1_rho_unbiased(r) -> float:
     修正因子 √((1+ρ)/(1−ρ)) 少約 4%，Monte Carlo 覆蓋率偏低。
     """
     arr = np.asarray(r, dtype=float)
-    arr = arr[np.isfinite(arr)]
-    n = arr.size
+    n = int(np.isfinite(arr).sum())
     rho = residual_autocorrelation(arr)[0]
     if not np.isfinite(rho) or n <= 4:
         return rho
@@ -880,7 +929,10 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     for g in np.unique(group):
         m = group == g
         n_g = int(m.sum())
-        # 多組資料依點數比例分攤自由度，避免重複扣除完整 nvarys（單組時退回 n_g - nvarys）
+        # 多組資料依點數比例分攤自由度（Σ dof_g = N − M），避免重複扣除完整 nvarys（單組時退回
+        # n_g − nvarys）。刻意和回報的 MSE 不同：WVASE 的 MSE 每組各扣完整 M（Vol2 11.22–11.24，
+        # 照使用者規則不改），但拿來估雜訊時 T 點數接近 M 會讓 v_T 暴增、誤差棒灌水。
+        # 只有一組時兩者相同；有 T 時 stat90 與「MSE 換算」的誤差會差一點，這是預期的。
         dof_g = max(n_g - nvarys * (n_g / n_tot), 1.0)
         v[m] = np.sum(u0[m] ** 2) / dof_g
     w = a ** 2
@@ -1282,13 +1334,16 @@ class Fitter:
     # ---------- 主擬合驅動 ----------
 
     def _depol_residual(self, depol_frac):
-        """(%Depol_model − %Depol_data)/σ；資料 NaN 的點殘差為 0"""
+        """(%Depol_model − %Depol_data)/σ；資料 NaN 的點殘差為 0（不計）
+
+        模型值 NaN 而資料有值時保留 NaN：當成 0 會讓壞掉的模型看起來完美符合這一點（和 Ψ、Δ 的處理一致）。
+        """
         d = self.data.depol
         sd = self.data.sigma_depol
         sd = np.where(np.isfinite(sd) & (sd > 0), sd, self.sigma_depol) if sd is not None \
             else self.sigma_depol
         r = (100.0 * depol_frac - d) / sd
-        return np.where(np.isfinite(r), r, 0.0)
+        return np.where(np.isfinite(d), r, 0.0)
 
     def _wvase_residual_parts(self, psi_fit, delta_fit, T_fit, depol_fit=None):
         """WVASE MSE 用的殘差（(c−m)/σ，Δ 用 wrap，不含使用者角度/波長權重）
@@ -1529,16 +1584,25 @@ class Fitter:
             x0 = np.array([params_init[n].value for n in names], dtype=float)
             fun = self._params_fun(params_init, names, residual_fn)
             c = self.convergence
+            # min_mse 停止條件要和對外回報的 MSE 同一個定義（審查 P2：sin_cos 目標內部 MSE 0.749
+            # vs 回報 0.919，設 0.9 會在回報 0.920 時就停）
+            rep_fn = None
+            if float(c.get('min_mse') or 0) > 0 and residual_fn == self._residual_both:
+                n_v = len(names)
+                rep_fn = self._params_fun(params_init, names,
+                                          lambda p: self._eval_global_mse(p, residual_fn, n_v))
             lm = wvase_lm(fun, x0, lo, hi, max_iter=max_iter,
                           min_mse=c['min_mse'], delta_mse=c['delta_mse'],
                           deriv_inc=c['derivative_increment'], abort_check=abort_check,
                           lam0=float(c.get('initial_lambda', WVASE_FIT_DEFAULTS['initial_lambda'])),
                           patience=int(c.get('delta_mse_count', WVASE_FIT_DEFAULTS['delta_mse_count'])),
-                          bound_mode=str(c.get('bound_mode', WVASE_FIT_DEFAULTS['bound_mode'])))
+                          bound_mode=str(c.get('bound_mode', WVASE_FIT_DEFAULTS['bound_mode'])),
+                          mse_report=rep_fn)
             out = self._to_params(params_init, names, lm.x)
             chisqr = float(np.sum(lm.r ** 2)) if lm.r is not None else float(np.sum(fun(lm.x) ** 2))
             return out, {'nfev': lm.nfev, 'n_iter': lm.n_iter, 'reason': lm.reason,
-                         'success': lm.reason not in ('aborted', 'no_improvement'),
+                         # no_improvement = 16 個 λ 都降不了 MSE，即已在局部最小，是正常收斂
+                         'success': lm.reason not in ('aborted', 'non_finite'),
                          'message': f'WVASE LM 停止：{lm.reason}', 'chisqr': chisqr,
                          'lmfit': None}
 
@@ -1743,20 +1807,27 @@ class Fitter:
                 a9 = f'（含自相關 ± {stat90_ar1[pname]:.4g}）' if stat90_ar1 else ''
                 print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}{a9}')
 
-        # 沿波長排序計算 Ψ 殘差自相關與 Durbin-Watson（各角度取平均）
+        # 沿波長排序計算殘差自相關與 Durbin-Watson：每個角度的 Ψ、Δ 各一條序列（除以 σ，
+        # Δ 用 wrap），被遮掉的點保留成 NaN 缺口，所有序列取平均
         wl_order = np.argsort(self.data.wavelength)
+        shp = self.data.psi.shape
+        u_psi = np.where(self._psi_ok, (final_calc.psi - self._psi_meas_safe)
+                         / np.broadcast_to(self._sigma_psi_eff, shp), np.nan)
+        u_del = np.where(self._del_ok, _delta_residual(final_calc.delta, self._del_meas_safe, True)
+                         / np.broadcast_to(self._sigma_del_eff, shp), np.nan)
         lag1_vals, dw_vals = [], []
-        for j in range(self.data.psi.shape[1]):
-            r_psi = (final_calc.psi[:, j] - self.data.psi[:, j])[wl_order]
-            l1, dw = residual_autocorrelation(r_psi)
-            if np.isfinite(l1):
-                lag1_vals.append(l1)
-            if np.isfinite(dw):
-                dw_vals.append(dw)
+        for u in (u_psi, u_del):
+            for j in range(shp[1]):
+                l1, dw = residual_autocorrelation(u[wl_order, j])
+                if np.isfinite(l1):
+                    lag1_vals.append(l1)
+                if np.isfinite(dw):
+                    dw_vals.append(dw)
         resid_lag1 = float(np.mean(lag1_vals)) if lag1_vals else float('nan')
         resid_dw = float(np.mean(dw_vals)) if dw_vals else float('nan')
 
-        fit_warnings = check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
+        fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
+                        + check_material_warnings(final_layers, self.data.wavelength))
         if getattr(final_calc, 'approx_delta', False):
             fit_warnings.append(
                 "Intermediate incoherent film: Δ is approximated from the top coherent sub-stack only."

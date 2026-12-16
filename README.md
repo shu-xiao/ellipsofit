@@ -21,6 +21,7 @@
 - **Windows 原生 Python**：雙擊 **`run_web.bat`**
 - **Windows + WSL**：雙擊 **`run_web_wsl.bat`**
 - **Linux / macOS / WSL 終端機**：`bash run_web.sh`（支援 `--port`、`--no-browser`、`--data-dir`）
+- 用系統瀏覽器開頁時，頁面全部關掉約 3 分鐘後本機伺服器會自己結束（`--idle-exit 秒數` 可調，`0` 關閉；`--no-browser` 時不會自動結束）。
 
 ```bash
 pip install -r requirements.txt

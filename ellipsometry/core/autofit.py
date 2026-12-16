@@ -9,7 +9,7 @@ Auto fit 模式 B：照 WVASE 的標準流程逐步建立一層未知膜的模�
        高能 Lorentz；先在 ε 空間把振盪器擬合到逐點結果，得到好的初值。
     4. 用全部資料擬合：先固定厚度只擬振盪器，再全部放開。
     5. 依殘差加振盪器：模型 ε2 與逐點 ε2 差最多的地方加一個 Gaussian，重擬；只有 MSE 降超過
-       10% 且參數相關性不超過 0.98 才保留（避免過擬合）。
+       10%、ΔAIC < −10 且參數相關性不超過 0.98 才保留（避免過擬合）。候選依 AIC 排序。
 
 kind='simple'（由簡入繁，給吸收膜，例如 NbTiN）：不用 Cauchy；用 e1 + Drude + 2 Lorentz 掃描定厚度
 （只用 Drude 定厚度在沒有 T 時會掉進假解），在該厚度先擬 e1 + Drude，再依逐點 ε2 殘差一次加一個
@@ -928,6 +928,29 @@ def _full_fit(cfg, idx, data, T, thk, e1, oscs, say, label):
     return r2, (thk2 if thk2 is not None else thk), e1, oscs
 
 
+EXTRA_OSC_MIN_GAIN = 0.10     # 加振盪器：MSE 要降超過 10%
+EXTRA_OSC_DAIC = -10.0        # 而且 ΔAIC < −10（與由簡入繁 staged_simple 的 daic_min 相同）
+EXTRA_OSC_MAX_CORR = 0.98
+
+
+def _extra_osc_kept(r_new, r_old, max_corr) -> bool:
+    """Full staged autofit／Drude + Lorentz 參考候選：多加的振盪器要不要保留。
+    MSE 降超過 10%、ΔAIC < −10、最大參數相關 < 0.98 三個條件都要成立（模組說明的規則）。"""
+    return (float(r_new.mse) < (1.0 - EXTRA_OSC_MIN_GAIN) * float(r_old.mse)
+            and _aic(r_new) - _aic(r_old) < EXTRA_OSC_DAIC
+            and max_corr < EXTRA_OSC_MAX_CORR)
+
+
+def _set_daic(cands) -> None:
+    a = [c['aic'] for c in cands if np.isfinite(c.get('aic', np.inf))]
+    if not a:
+        return
+    a0 = min(a)
+    for c in cands:
+        if np.isfinite(c.get('aic', np.inf)):
+            c['dAIC'] = c['aic'] - a0
+
+
 def _candidate(label, r, thk, e1, oscs):
     return {'label': label, 'mse': float(r.mse), 'n_param': int(r.n_param),
             'max_corr': _max_corr(r), 'thickness': float(thk), 'e1_offset': e1,
@@ -984,6 +1007,7 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
             _note_error('staged_drude_lorentz', ex)
             continue
         c = _candidate(f'{tag}（厚度起點 {r0.params[f"L{idx}__thickness"]:.0f} nm 附近）', r, thk, e1, oscs)
+        c['aic'] = _aic(r)
         cands.append(c)
         if best is None or r.mse < best[0].mse:
             best = (r, thk, e1, oscs)
@@ -1022,11 +1046,13 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
                 break
             c3 = _candidate(f'Drude + {n_lorentz + 1} Lorentz（參考：多一個振盪器）', r3, thk3, e13, o3)
             c3['extra'] = True
-            if not (r3.mse < 0.9 * r.mse and c3['max_corr'] < 0.98):
+            c3['aic'] = _aic(r3)
+            if not _extra_osc_kept(r3, r, c3['max_corr']):
                 c3['rejected'] = True
             cands.append(c3)
     # 預設結構的最好結果排第一；多振盪器的參考版若明顯更好也只排在後面，由使用者決定
-    cands.sort(key=lambda c: (c.get('extra', False), c.get('rejected', False), c['mse']))
+    cands.sort(key=lambda c: (c.get('extra', False), c.get('rejected', False), c.get('aic', np.inf)))
+    _set_daic(cands)
     return {'candidates': cands, 'pbp': pbp}
 
 
@@ -1336,6 +1362,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
         r, thk2, e1, oscs, removed = _prune_genosc(cfg, film_index, data, T, r, thk2, e1, oscs, say, name)
         pbp[br] = {'wavelength': wl[ok], 'n': n[ok], 'k': k[ok], 'thickness': thk}
         c0 = _candidate(f'{name}：{len(oscs)} 個振盪器', r, thk2, e1, oscs)
+        c0['aic'] = _aic(r)
         notes = []
         if removed:
             notes.append('已拿掉多餘的振盪器：' + '、'.join(removed) + '（拿掉後 AIC 較好或 MSE 幾乎不變）')
@@ -1363,14 +1390,17 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
                 break
             c3 = _candidate(f'{name}：{len(o3)} 個振盪器（加 Gaussian @ {E[ok][j]:.2f} eV）',
                             r3, thk3, e13, o3)
-            if r3.mse < 0.9 * r.mse and c3['max_corr'] < 0.98:
+            c3['aic'] = _aic(r3)
+            if _extra_osc_kept(r3, r, c3['max_corr']):
                 cands.append(c3)
                 r, thk2, e1, oscs = r3, thk3, e13, o3
             else:
                 c3['rejected'] = True
                 cands.append(c3)
                 break
-    cands.sort(key=lambda c: (c.get('rejected', False), c['mse']))
+    # 依 AIC 排序（介電、金屬兩條分支參數數不同，只比 MSE 會偏向參數多的）
+    cands.sort(key=lambda c: (c.get('rejected', False), c.get('aic', np.inf)))
+    _set_daic(cands)
     return {'candidates': cands, 'pbp': pbp}
 
 

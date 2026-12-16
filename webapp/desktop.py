@@ -238,6 +238,8 @@ window.EFLocalWorker = class {
     this.ready.then(() => { if (this.gen != null) return efPost('/api/stop', {gen: this.gen}); }).catch(() => {});
   }
 };
+// 心跳：頁面開著就每 20 秒報到一次；伺服器在沒有頁面報到一段時間後自己結束（沒有內建 Chromium、無主控台時才不會殘留）
+setInterval(() => { fetch('/api/ping?token=' + EF_TOKEN, {cache: 'no-store'}).catch(() => {}); }, 20000);
 window.EF_STORE = (() => {
   let r = {db: {fits: {}, presets: {}}, path: ''};
   try {
@@ -287,7 +289,34 @@ class App:
         self.lock = threading.Lock()
         self._db_lock = threading.Lock()
         self._jsmat, self._jsmat_lock = None, threading.Lock()
+        # 閒置偵測：最後一次收到頁面請求的時間、開著的事件串流數
+        self.t_start = time.monotonic()
+        self.last_seen = None
+        self.active_streams = 0
         data_dir.mkdir(parents=True, exist_ok=True)
+
+    def touch(self):
+        self.last_seen = time.monotonic()
+
+    def stream_opened(self):
+        with self.lock:
+            self.active_streams += 1
+        self.touch()
+
+    def stream_closed(self):
+        with self.lock:
+            self.active_streams = max(0, self.active_streams - 1)
+        self.touch()
+
+    def idle_expired(self, idle_s: float, startup_grace_s: float, now: float | None = None) -> bool:
+        """頁面都關了（沒有事件串流、超過 idle_s 秒沒收到請求）→ True；
+        從沒有頁面連上時，等 startup_grace_s 秒（瀏覽器可能開得慢）"""
+        now = time.monotonic() if now is None else now
+        if self.active_streams > 0:
+            return False
+        if self.last_seen is None:
+            return now - self.t_start > startup_grace_s
+        return now - self.last_seen > idle_s
 
     def jsmat(self) -> bytes:
         """JS 核心的材料表：用本機材料庫現算一次（含 data/ 下的 .mat）"""
@@ -368,7 +397,8 @@ def make_handler(app: App, port: int):
 
         def _ok_token(self, q=None):
             t = self.headers.get('X-EF-Token') or (q or {}).get('token')
-            if not t or not secrets.compare_digest(t, app.token):
+            # compare_digest 對含非 ASCII 的 str 會丟 TypeError：一律轉成 bytes 再比
+            if not t or not secrets.compare_digest(t.encode('utf-8', 'replace'), app.token.encode('ascii')):
                 self.send_error(403)
                 return False
             return True
@@ -414,6 +444,9 @@ def make_handler(app: App, port: int):
                 return self.send_error(404)
             if not self._ok_token(q):
                 return
+            app.touch()
+            if path == '/api/ping':
+                return self._json({'ok': True})
             if path == '/api/db':
                 return self._json({'db': app.read_db(), 'path': str(app.db_path)})
             if path == '/api/events':
@@ -430,6 +463,7 @@ def make_handler(app: App, port: int):
                 self.send_header('Connection', 'close')
                 self.end_headers()
                 self.close_connection = True
+                app.stream_opened()
                 try:
                     while True:
                         try:
@@ -446,11 +480,14 @@ def make_handler(app: App, port: int):
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     return
+                finally:
+                    app.stream_closed()
             self.send_error(404)
 
         def do_POST(self):
             if not (self._ok_host() and self._ok_origin() and self._ok_token()):
                 return
+            app.touch()
             path, _ = self._query()
             raw_len = self.headers.get('Content-Length')
             try:
@@ -523,6 +560,18 @@ def launch_bundled_browser(chrome: Path, url: str, data_dir: Path, srv: Threadin
         srv.shutdown()
 
 
+def watch_idle(app: App, srv: ThreadingHTTPServer, idle_s: float, startup_grace_s: float = 600.0,
+               poll_s: float = 5.0):
+    """用系統瀏覽器開頁時（沒有內建 Chromium）沒辦法知道視窗何時關掉；pythonw 又沒有主控台可以按 Ctrl+C。
+    所以頁面心跳停了一段時間就自己結束，不會每次啟動都多留一個伺服器在背景。"""
+    while True:
+        time.sleep(poll_s)
+        if app.idle_expired(idle_s, startup_grace_s):
+            print('沒有頁面連線，自動結束本機伺服器')
+            srv.shutdown()
+            return
+
+
 def open_browser(url: str):
     """Windows / macOS / Linux 用 webbrowser；WSL 交給 Windows 開預設瀏覽器"""
     try:
@@ -545,6 +594,8 @@ def main(argv=None):
     ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--no-browser', action='store_true')
     ap.add_argument('--data-dir', default=str(Path.home() / '.ellipsofit'))
+    ap.add_argument('--idle-exit', type=float, default=180.0,
+                    help='用系統瀏覽器開頁時，頁面全關後幾秒自動結束（0 = 不自動結束；--no-browser 時不啟用）')
     a = ap.parse_args(argv)
     data_dir = Path(a.data_dir)
     _ensure_stdio(data_dir / 'desktop.log')
@@ -571,6 +622,8 @@ def main(argv=None):
             ).start()
         else:
             threading.Timer(0.5, open_browser, args=(url,)).start()
+            if a.idle_exit > 0:
+                threading.Thread(target=watch_idle, args=(app, srv, a.idle_exit), daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

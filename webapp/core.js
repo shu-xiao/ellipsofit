@@ -208,7 +208,8 @@ function poleMerge(base, ov) {
   return Object.assign(out, ov || {});
 }
 
-// simulate() 期間收集 Tauc-Lorentz 超出 WVASE 區間的提醒（同 Python fitter.check_tauc_lorentz_bounds）
+// simulate() 期間收集 Tauc-Lorentz 超出 WVASE 區間、表格材料外推、非被動材料的提醒
+// （同 Python fitter.check_tauc_lorentz_bounds、check_material_warnings）
 let _tlNotes = null;
 function _tlNote(msg) { if (_tlNotes && !_tlNotes.includes(msg)) _tlNotes.push(msg); }
 function taucLorentz(E, A, E0, Cc, Eg) {
@@ -548,6 +549,8 @@ function epsilonOf(spec, wl) {
     }
     const T = library[spec === 'sapphire' ? 'Sapphire_o_Sellmeier' : spec];
     if (!T) throw new Unsupported('JS 材料庫沒有 ' + spec);
+    const lo = T.wl[0], hi = T.wl[T.wl.length - 1];
+    if (wl.some((w) => w < lo || w > hi)) _tlNote(rangeWarningMsg(spec, lo, hi));
     return wl.map((w) => { const nc = C(T.fn[0](w), T.fn[1](w)); return mul(nc, nc); });
   }
   const model = (spec.model || '').toLowerCase(), p = spec.params || {};
@@ -600,8 +603,18 @@ function epsilonOf(spec, wl) {
   }
   throw new Unsupported('JS 核心還不支援材料模型 ' + model);
 }
+// 同 Python dispersion.NON_PASSIVE_MSG / range_warning_msg（字串要一模一樣）
+const NON_PASSIVE_MSG = '有材料在部分波長 ε2 < 0（不符合被動吸收），計算時 ñ 取了共軛，等於把 ε2 當正值；'
+  + '請檢查振盪器參數（例如 TOLO 的 Elo、Blo、Eto、Bto）';
+function rangeWarningMsg(name, lo, hi) {
+  return `材料 ${name} 的 n,k 表格範圍是 ${lo.toFixed(0)}–${hi.toFixed(0)} nm，超出的波長用端點值代替，那段的結果不可靠`;
+}
 function nComplex(spec, wl) {
-  return epsilonOf(spec, wl).map((e) => { const n = csqrt(e); return n.im < 0 ? conj(n) : n; });
+  return epsilonOf(spec, wl).map((e) => {
+    const n = csqrt(e);
+    if (n.im < -1e-6) _tlNote(NON_PASSIVE_MSG);   // 非被動：仍取共軛（同 Python），但列進診斷警告
+    return n.im < 0 ? conj(n) : n;
+  });
 }
 // webapi.material_eps：ε = ñ²（ε2 < 0 時會被 ñ 的分支修正共軛，與 Python 相同）
 function materialEps(spec, E) {
@@ -1178,7 +1191,12 @@ function prepare(R, Tdat, job) {
   return {d, T, sigT};
 }
 function toLayers(cfg) {
-  return cfg.layers.map((L) => ({name: L.name, material: L.material, thickness: L.thickness === 'infinite' || L.thickness == null ? Infinity : +L.thickness, coherent: L.coherent !== false}));
+  return cfg.layers.map((L) => {
+    const thickness = L.thickness === 'infinite' || L.thickness == null ? Infinity : +L.thickness;
+    // 和 tmm_calc.Layer 一致：負厚度或非數字會算出看似合理的 Ψ/Δ，直接報錯
+    if (!(thickness >= 0)) throw new Error(`膜層 ${L.name || ''} 的厚度必須 ≥ 0 nm（收到 ${L.thickness}）`);
+    return {name: L.name, material: L.material, thickness, coherent: L.coherent !== false};
+  });
 }
 function _expandFitPath(mat, path) {
   if (!path.includes('[*]')) return [path];
