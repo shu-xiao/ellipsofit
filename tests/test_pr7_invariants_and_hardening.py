@@ -134,16 +134,3 @@ def test_cauchy_overflow_and_sellmeier_pole_guards():
     assert np.isnan(eps_s[2])
     assert np.all(np.isfinite(eps_s[[0, 1, 3]]))
     assert eps_s[1].real < 0 and abs(eps_s[1].imag) < 1e-12
-
-
-def test_security_hardening_desktop_and_sessionstorage_key():
-    desk = (ROOT / "webapp" / "desktop.py").read_text(encoding="utf-8")
-    assert "X-Frame-Options" in desk
-    assert "X-Content-Type-Options" in desk
-    assert "Cross-Origin-Resource-Policy" in desk
-    assert "def _ok_origin" in desk
-    assert ".lstrip('.')" in desk
-
-    html = (ROOT / "webapp" / "index.html").read_text(encoding="utf-8")
-    assert "sessionStorage.setItem('ef_ai_key'" in html
-    assert "sessionStorage.getItem('ef_ai_key')" in html

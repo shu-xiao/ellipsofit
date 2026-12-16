@@ -470,19 +470,6 @@ class DrudeLorentz(DispersionModel):
 # 8. Tauc-Lorentz — 非晶半導體
 # =============================================================================
 
-def _tauc_lorentz_eps2(E_eV: np.ndarray, A: float, E0: float, C: float, Eg: float) -> np.ndarray:
-    """Tauc-Lorentz ε2（見 oscillators.tauc_lorentz_eps）"""
-    return _osc.tauc_lorentz_eps(E_eV, A, E0, C, Eg).imag
-
-
-def _tauc_lorentz_eps1_analytic(E_eV: np.ndarray, A: float, E0: float, C: float, Eg: float) -> np.ndarray:
-    """Tauc-Lorentz ε1（Jellison & Modine 1996 + Erratum，不含 ε∞）
-
-    舊版實作的 term3/term4 有誤（與數值 KK 差到 ~10），已改用 oscillators.tauc_lorentz_eps。
-    """
-    return _osc.tauc_lorentz_eps(E_eV, A, E0, C, Eg).real
-
-
 @dataclass
 class TaucLorentz(DispersionModel):
     """Tauc-Lorentz：非晶半導體（a-Si, a-SiN）
