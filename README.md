@@ -1,20 +1,20 @@
-&lt;p align=&quot;center&quot;&gt;
-  &lt;b&gt;English&lt;/b&gt; | &lt;a href=&quot;README.zh-TW.md&quot;&gt;繁體中文&lt;/a&gt;
-&lt;/p&gt;
+<p align="center">
+  <b>English</b> | <a href="README.zh-TW.md">繁體中文</a>
+</p>
 
 # ellipsofit
 
-[](https://github.com/shu-xiao/ellipsofit/actions/workflows/test.yml)
-[](https://shu-xiao.github.io/ellipsofit/)
-[License: GPL v3](https://www.google.com/search?q=LICENSE)
+[![Tests](https://github.com/shu-xiao/ellipsofit/actions/workflows/test.yml/badge.svg)](https://github.com/shu-xiao/ellipsofit/actions/workflows/test.yml)
+[![Live Web App](https://img.shields.io/badge/Try%20Live-Browser%20App-0ea5e9)](https://shu-xiao.github.io/ellipsofit/)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 Spectroscopic ellipsometry (`Ψ, Δ, T`) optical modeling and fitting tool aligned with WVASE conventions — available as a **zero-install browser app (Pyodide + JS)**, **local desktop server**, **Python API**, and **CLI**.
 
-> **For AI assistants / coding agents**: Start with [docs/AI\_GUIDE.md](https://www.google.com/search?q=docs/AI_GUIDE.md) for architecture, API entry points, WVASE conventions, and common workflows.
+> **For AI assistants / coding agents**: Start with [docs/AI_GUIDE.md](docs/AI_GUIDE.md) for architecture, API entry points, WVASE conventions, and common workflows.
 
-&lt;!-- Uncomment after adding a screenshot or GIF at https://www.google.com/search?q=docs/assets/hero\_demo.png
-
---&gt;
+<!-- Uncomment after adding a screenshot or GIF at docs/assets/hero_demo.png
+![ellipsofit Web UI fitting Psi, Delta, and optical constants](docs/assets/hero_demo.png)
+-->
 
 ## Why ellipsofit?
 
@@ -147,6 +147,6 @@ If you use `ellipsofit` in your research, please cite it using [CITATION.cff](CI
 
 ## License & Disclaimer
 
-Licensed under [GNU GPL v3.0 or later](https://www.google.com/search?q=LICENSE). Third-party notices are listed in [THIRD\_PARTY\_NOTICES.txt](https://www.google.com/search?q=THIRD_PARTY_NOTICES.txt).
+Licensed under [GNU GPL v3.0 or later](LICENSE). Third-party notices are listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 *WVASE® and CompleteEASE® are registered trademarks of J.A. Woollam Co., Inc. This project is an independent open-source tool and is not affiliated with, endorsed by, or sponsored by J.A. Woollam Co., Inc.*
