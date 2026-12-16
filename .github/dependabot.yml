@@ -8,3 +8,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # requirements-win7.txt 鎖在 Win7 可攜版的 Embeddable Python 3.8.10；
+      # asteval 1.0.6 起要求 Python >= 3.10，升上去會讓打包時 pip 安裝失敗。
+      - dependency-name: "asteval"
+        versions: [">=1.0.6"]

@@ -1,7 +1,7 @@
 """物理／光學審查修正的回歸測試
 
 1. 藍寶石基板：Al2O3.csv 是非晶薄膜氧化鋁（Boidin 2016），不是藍寶石；當基板時要有警告
-2. Pointwise 重複波長（Al2O3_Palik.csv 有兩處接縫）不可讓材料整個載入失敗
+2. Pointwise 重複波長（refractiveindex.info 資料接縫）不可讓材料整個載入失敗
 3. pseudo_epsilon 的 WVASE Δ 慣例（Δ_tmm = 180° − Δ_WVASE，不只是差 180°）
 4. 逐點 n,k 反演（e1_only / e2_only 用）以前一個波長的解 warm start
 """
@@ -10,6 +10,7 @@ import sys
 import warnings
 
 import numpy as np
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -77,12 +78,16 @@ def test_pointwise_duplicate_wavelengths_average():
     assert abs(n[0] - 2.5) < 1e-12 and abs(k[0] - 0.1) < 1e-12
 
 
-def test_al2o3_palik_loads():
+@pytest.mark.parametrize('name', ['Al2O3', 'SiO2', 'MgO', 'MgO_Palik', 'TiO2', 'TiO2_Palik',
+                                  'Sapphire_o_Sellmeier', 'Sapphire_e_Sellmeier', 'Glass_BK7',
+                                  'Glass_SodaLime', 'Quartz_o'])
+def test_dielectric_material_files_are_dielectric(name):
+    """舊 Al2O3_Palik.csv 其實是金屬鋁（n≈0.67、k≈5.2 @500 nm）；守門：介電材料檔在可見光要透明"""
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        m = MaterialLibrary.get('Al2O3_Palik')
-    n, _ = m.n_k(np.array([3000.0, 3759.4]))
-    assert np.all(np.isfinite(n))
+        m = MaterialLibrary.get(name)
+    n, k = m.n_k(np.array([500.0, 633.0, 1000.0]))
+    assert np.all(n > 1.2) and np.all(k < 0.05)
 
 
 def test_pseudo_epsilon_conventions():

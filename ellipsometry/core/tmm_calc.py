@@ -163,7 +163,7 @@ def _seg_coeffs(pol, n_list, d_list, th_list, a, b, lam):
     return fw['r'], fw['t'], bw['r'], bw['t']
 
 
-def _inc_stokes_R(n_list, d_list, c_list, th0, lam):
+def _inc_stokes_R(n_list, d_list, c_list, th0, lam, n_back=np.inf, first_frac=1.0, sub_idx=None):
     """含任意非相干層的堆疊反射 Stokes 強度量 (Σ|rp|², Σ|rs|², Σ rp·rs*)，tmm 振幅慣例。
 
     每條光束的 p、s 振幅各自是沿途係數的乘積，所以 Σ_光束 a_p·a_s* 也逐元素相乘，
@@ -173,7 +173,23 @@ def _inc_stokes_R(n_list, d_list, c_list, th0, lam):
     非相干層為各向同性，p、s 的相位 δ 相同，所以 ps 通道的 L 也是 |exp(iδ)|²（相位抵消），
     這就是 p/s 相關性能穿過厚非相干層而保留下來的原因。由底往上遞迴到 ambient。
     pp、ss 兩通道與 tmm.inc_tmm 的 R 相同（測試有對照）。
+
+    背面修正（與 _calculate_vectorized 的 incoherent_substrate_vec 同一套語意）：
+    sub_idx 為有限厚非相干基板的索引時，基板內的來回光束只收 n_back 條（可為分數，
+    0 = WVASE 'E' 資料型別、inf = 全部），first_frac 乘在「沒進過基板背面」的光束上。
+    n_back 為 0 或 inf 時精確；介於中間時，被上方非相干層反射回基板的光束不另計次數（近似）。
     """
+    if sub_idx is None or (not np.isfinite(n_back) and first_frac == 1.0):
+        return _inc_stokes_core(n_list, d_list, c_list, th0, lam, None, np.inf)
+    full = _inc_stokes_core(n_list, d_list, c_list, th0, lam, sub_idx, n_back)
+    if first_frac == 1.0:
+        return full
+    front = _inc_stokes_core(n_list, d_list, c_list, th0, lam, sub_idx, 0.0)
+    return tuple(first_frac * f + (a - f) for a, f in zip(full, front))
+
+
+def _inc_stokes_core(n_list, d_list, c_list, th0, lam, sub_idx, n_back):
+    from .tmm_vec import _beam_weight_sum
     n_arr = np.asarray(n_list, dtype=complex)
     th_list = tmm.list_snell(n_arr, th0)
     inc = [i for i, c in enumerate(c_list) if c == 'i']
@@ -192,7 +208,14 @@ def _inc_stokes_R(n_list, d_list, c_list, th0, lam):
         new = {}
         for X, (R, Tf, Rr, Tr) in ch.items():
             loop = Rr * L * Rb[X] * L
-            new[X] = R + Tf * L * Rb[X] * L * Tr / (1.0 - loop)
+            c = Tf * L * Rb[X] * L * Tr
+            if b == sub_idx:
+                # 基板內來回的光束：只收 n_back 條
+                back = _beam_weight_sum(np.asarray(c), np.asarray(loop), n_back) if n_back > 0 else 0.0
+                new[X] = R + complex(np.asarray(back))
+            else:
+                den = 1.0 - loop
+                new[X] = R + (c / den if abs(den) > 1e-300 else 0.0)
         Rb = new
     return float(np.real(Rb['pp'])), float(np.real(Rb['ss'])), complex(Rb['ps'])
 
@@ -277,6 +300,11 @@ def calculate(layers: list[Layer],
                                      ne_table=ne_table, T_aoi_deg=T_aoi_deg, T_pol=T_pol)
 
     # ---------- 以下為舊版 fallback（中間有 incoherent 層）----------
+    if ne_table is not None:
+        # fallback 的相干段走 tmm.coh_tmm（各向同性），會把 n_e 靜默當成 n_o（實測差到 ΔΔ≈56°）。
+        # 在支援之前明確報錯，不要給錯的 Ψ/Δ。
+        raise ValueError('中間有非相干層時暫不支援單軸（Uniaxial）材料：請把該層改成相干，'
+                         '或改用各向同性材料')
 
     # 判斷基板是否為有限厚度（決定要不要加 air exit）
     substrate = layers[-1]
@@ -295,6 +323,9 @@ def calculate(layers: list[Layer],
         n_arrays_R = nk_table
 
     aoi_rad = [np.deg2rad(a) for a in aoi_deg_list]
+    # 有限厚非相干基板：背面修正（n_reflections／first_reflection）只作用在它身上，
+    # 與 _calculate_vectorized 一致；相干或無限厚基板沒有背面光束可截斷
+    sub_idx = len(d_R) - 2 if (substrate_finite and c_R[-2] == 'i') else None
 
     R_unp = np.zeros((Nw, Nang)) if compute_R else None
     T = np.zeros(Nw) if compute_transmission else None
@@ -307,7 +338,8 @@ def calculate(layers: list[Layer],
     for j, theta in enumerate(aoi_rad):
         for i, wlam in enumerate(wl):
             n_list = [arr[i] for arr in n_arrays_R]
-            S_pp[i, j], S_ss[i, j], S_ps[i, j] = _inc_stokes_R(n_list, d_R, c_R, theta, wlam)
+            S_pp[i, j], S_ss[i, j], S_ps[i, j] = _inc_stokes_R(n_list, d_R, c_R, theta, wlam,
+                                                               n_back, first_frac, sub_idx)
     psi_r, delta_r, depol = stokes_to_ellips(S_pp, S_ss, S_ps)
     psi, delta = np.rad2deg(psi_r), np.rad2deg(delta_r)
     if compute_R:

@@ -24,6 +24,7 @@ from typing import Any, Optional
 import numpy as np
 import yaml
 import lmfit
+from scipy.optimize import differential_evolution
 
 from .io import (EllipsometryData, TransmissionData, align_transmission,
                  read_reflection, read_transmission)
@@ -784,6 +785,32 @@ def _rt_dofs(n_E: int, n_T: int, nvarys: int, split_m: bool) -> tuple:
         dof_E = max(n_E - nvarys, 1)
         dof_T = max(n_T - nvarys, 1)
     return dof_E, dof_T, dof_tot
+
+
+class _DEObjective:
+    """DE 用的純量目標 Σr²（模組層級類別才能被多程序 pickle）"""
+
+    def __init__(self, fitter, base, names, residual_fn):
+        self.fitter, self.base, self.names, self.residual_fn = fitter, base, names, residual_fn
+
+    def __call__(self, x):
+        r = np.asarray(self.residual_fn(self.fitter._to_params(self.base, self.names, x)), dtype=float)
+        s = float(np.sum(r * r))
+        return s if np.isfinite(s) else 1e300
+
+
+def fix_param_at(param, value: float) -> None:
+    """把參數固定在 value（Uniqueness Fit／thickness_scan 用）
+
+    lmfit 的 Parameter.set(value=) 會把值靜默夾到 [min, max]，掃描點超出 bounds 時
+    所有超界點都變成同一個邊界值、MSE 曲線變平。固定參數不再受 bounds 約束，
+    所以先把 bounds 放寬到包含 value 再設值。
+    """
+    v = float(value)
+    lo = param.min if np.isfinite(param.min) and param.min <= v else -np.inf
+    hi = param.max if np.isfinite(param.max) and param.max >= v else np.inf
+    param.set(min=lo, max=hi)
+    param.set(value=v, vary=False)
 
 
 def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
@@ -1615,6 +1642,13 @@ class Fitter:
     def _local_fit(self, residual_fn, params_init, max_iter, abort_check, verbose):
         """單次局部擬合（依 self.engine）。回傳 (params, info dict)"""
         names = self._vary_names(params_init)
+        if not names:
+            # 全部參數固定（或 thickness_scan／profile_likelihood 把唯一的變數也固定了）：
+            # 沒有東西可擬合，直接回傳；least_squares／DE 對 0 維問題會崩潰
+            r = residual_fn(params_init)
+            return params_init.copy(), {'nfev': 1, 'n_iter': 0, 'reason': 'no_vary', 'success': True,
+                                        'message': '沒有可變參數，只計算一次',
+                                        'chisqr': float(np.sum(np.asarray(r) ** 2)), 'lmfit': None}
         if self.engine == 'wvase':
             lo = np.array([params_init[n].min for n in names], dtype=float)
             hi = np.array([params_init[n].max for n in names], dtype=float)
@@ -1659,8 +1693,9 @@ class Fitter:
                 print(f'  ⚠️  loss={self.loss} 只在 method=least_squares 時生效，自動切換')
             fit_kwargs['method'] = 'least_squares'
             fit_kwargs['loss'] = self.loss
-        if self.method == 'leastsq' and self.engine == 'lmfit':
+        if fit_kwargs['method'] == 'leastsq' and self.engine == 'lmfit':
             # 與 WVASE derivative increment 對應的 MINPACK 步長：√epsfcn = 相對步長
+            # （看實際送出的 method：robust loss 會把 leastsq 換成 least_squares，後者不收 epsfcn）
             if 'derivative_increment' in (self.config.get('fit', {}).get('convergence') or {}):
                 fit_kwargs['epsfcn'] = self.convergence['derivative_increment'] ** 2
         r = lmfit.minimize(residual_fn, params_init, **fit_kwargs)
@@ -1692,19 +1727,23 @@ class Fitter:
             # 預設給 40 代（tol 收斂時會提早停），之後還有主擬合的局部 LM 精調。
             popsize = max(int(g.get('de_popsize', 15)), 5)
             gens = max(int(g.get('de_generations', 40)), 1)
-            de_budget = max(popsize * max(n_vary, 1) * (gens + 1), 300)
             if verbose:
-                print(f'    DE：族群 {popsize}×{n_vary}，最多 {gens} 代（{de_budget} 次評估）')
-            de = lmfit.minimize(residual_fn, params_init, method='differential_evolution',
-                                max_nfev=de_budget, tol=0.01, seed=g['seed'], polish=False,
-                                popsize=popsize,
-                                # 預算變大後要能中途停止；多程序時 lambda 無法 pickle，只在單程序掛上
-                                iter_cb=(lambda *a, **k: True if abort_check() else None)
-                                if (abort_check is not None and self.de_workers == 1) else None,
-                                workers=self.de_workers,
-                                updating='deferred' if self.de_workers != 1 else 'immediate')
-            mse = self._eval_global_mse(de.params, residual_fn, n_vary)
-            return de.params, [(mse, {n: de.params[n].value for n in names})]
+                print(f'    DE：族群 {popsize}×{n_vary}，最多 {gens} 代')
+            # 直接呼叫 scipy：lmfit 的 DE 把「代數上限」與「評估數上限」綁在同一個 max_nfev，
+            # 評估數一到就丟 AbortFitException、回傳最後一個試驗向量而不是族群最佳（實測差到上千倍）；
+            # workers≠1 時這個例外還會直接往外拋。這裡用 maxiter=代數、callback 中止，結果恆為族群最佳。
+            de = differential_evolution(
+                _DEObjective(self, params_init, names, residual_fn),
+                [(params_init[n].min, params_init[n].max) for n in names],
+                maxiter=gens, popsize=popsize, tol=0.01, seed=g['seed'], polish=False,
+                x0=[params_init[n].value for n in names],
+                # callback 在主程序執行，多程序時也能中途停止
+                callback=(lambda *a, **k: bool(abort_check())) if abort_check is not None else None,
+                workers=self.de_workers,
+                updating='deferred' if self.de_workers != 1 else 'immediate')
+            p_best = self._to_params(params_init, names, de.x)
+            mse = self._eval_global_mse(p_best, residual_fn, n_vary)
+            return p_best, [(mse, {n: p_best[n].value for n in names})]
 
         lo = [params_init[n].min for n in names]
         hi = [params_init[n].max for n in names]
@@ -1835,7 +1874,7 @@ class Fitter:
         if need_bounds:
             params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
         self.global_alternatives = []
-        if self.global_cfg is not None:
+        if self.global_cfg is not None and n_vary > 0:
             params_init, global_results = self._global_search(
                 residual_fn, params_init, abort_check, verbose)
 
@@ -1982,7 +2021,7 @@ class Fitter:
         rows = []
         for v in values:
             p0 = base.copy()
-            p0[param].set(value=float(v), vary=False)
+            fix_param_at(p0[param], v)
             p_fit, info = self._local_fit(self._residual_both, p0, max_iter, None, False)
             names = self._vary_names(p_fit)
             _, res = self._forward(p_fit)

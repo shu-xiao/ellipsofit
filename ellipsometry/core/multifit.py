@@ -21,7 +21,7 @@ import lmfit
 import numpy as np
 
 from .fitter import (Fitter, FitResult, _combine_rt_residuals,
-                     _combine_stat_parts, statistical_errors)
+                     _combine_stat_parts, fix_param_at, statistical_errors)
 from .wvase_fit import WVASE_FIT_DEFAULTS, numerical_jacobian, wvase_statistics
 
 
@@ -375,7 +375,7 @@ class MultiFitter(Fitter):
         has_expr = any(q.expr for q in base.values())
         for v in values:
             p0 = base.copy()
-            p0[param].set(value=float(v), vary=False)
+            fix_param_at(p0[param], v)
             if has_expr:
                 p0.update_constraints()
             p_fit, _ = self._local_fit(self._residual_both, p0, max_iter, None, False)

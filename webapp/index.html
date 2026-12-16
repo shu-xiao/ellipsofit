@@ -1518,8 +1518,8 @@ function showResult() {
  k.push(`<div${sa ? ` title="${esc(saTip)}"` : ''}>MSE${sa ? ' <small style="font-size:12px;font-weight:500">（假設 σ）</small>' : ''}<b>${fmt(r.mse)}</b></div>`);
  if (eg != null) k.push(`<div>帶隙 E<sub>g</sub><b>${(+eg).toFixed(3)} <small style="font-size:14px;font-weight:500">eV</small></b></div>`);
  if (r.kind === 'fit') {
-  const lim = r.max_iter || num($('maxit').value, 50);
-  k.push(`<div>迭代次數<b>${r.n_iter} / ${lim}</b></div>`);
+  const lim = num(r.max_iter, 0) || num($('maxit').value, 50);
+  k.push(`<div>迭代次數<b>${num(r.n_iter, '?')} / ${lim}</b></div>`);   // 匯入的專案檔可被竄改：一律轉數字再進 innerHTML
   if (r.resid_dw != null && isFinite(r.resid_dw)) {
    const dw = +r.resid_dw, l1 = r.resid_lag1 != null && isFinite(r.resid_lag1) ? (+r.resid_lag1).toFixed(2) : '—';
    const dwWarn = dw < 1.2 ? ' style="color:var(--warn,#d97706)"' : '';
@@ -3051,7 +3051,7 @@ async function applyCandidate(ci, opt = {}) {
  }
  renderAutoCands();
  if (note) note.innerHTML = ok
-  ? `✓ ${verb} ${idTag}「${esc(c.label)}」，完整擬合完成並更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  ? `✓ ${verb} ${idTag}「${esc(c.label)}」，完整擬合完成並更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${num(lastRes.n_iter, '?')}/${num(lastRes.max_iter, 0) || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
   : `${verb} ${idTag}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
  return ok;
 }
