@@ -137,7 +137,41 @@ def _profile_scan(f, param, values, base_params, max_iter, progress):
 # 2. 逐點 n,k + Kramers–Kronig 物理一致性
 # ---------------------------------------------------------------------------
 
-KK_REL_TOL = 0.005   # 「一致」門檻：RMS[(ε₁,KK − ε₁)/|ε|]
+KK_REL_TOL = 0.005
+
+
+def _nnls(A, b, max_iter=None, tol=None):
+    """非負最小平方 min ||Ax − b||, x ≥ 0（Lawson–Hanson active set）
+
+    自己寫而不用 scipy.optimize.nnls：scipy 1.12–1.14 的版本（網頁 Pyodide 釘 1.14.1）
+    在這類病態矩陣上會丟「Maximum number of iterations reached」，各版結果也不一致。
+    """
+    A = np.asarray(A, dtype=float)
+    b = np.asarray(b, dtype=float)
+    m, n = A.shape
+    max_iter = max_iter or 3 * n
+    tol = tol if tol is not None else 10 * np.finfo(float).eps * np.linalg.norm(A, 1) * max(m, n)
+    x = np.zeros(n)
+    P = np.zeros(n, dtype=bool)
+    w = A.T @ (b - A @ x)
+    for _ in range(max_iter):
+        if P.all() or np.max(w[~P]) <= tol:
+            break
+        j = np.argmax(np.where(P, -np.inf, w))
+        P[j] = True
+        while True:
+            z = np.zeros(n)
+            z[P] = np.linalg.lstsq(A[:, P], b, rcond=None)[0]
+            if np.all(z[P] > 0):
+                x = z
+                break
+            neg = P & (z <= 0)
+            alpha = np.min(x[neg] / (x[neg] - z[neg]))
+            x = x + alpha * (z - x)
+            P &= x > tol
+            x[~P] = 0.0
+        w = A.T @ (b - A @ x)
+    return x   # 「一致」門檻：RMS[(ε₁,KK − ε₁)/|ε|]
 
 
 def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
@@ -158,8 +192,6 @@ def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
     注意：這只檢查 n,k 本身的物理一致性。對薄金屬膜，假設厚度錯了反解出的 n,k
     多半仍然一致，所以不能拿來確認厚度。
     """
-    from scipy.optimize import nnls
-
     wl = np.asarray(wavelength, dtype=float)
     n = np.asarray(n, dtype=float)
     k = np.asarray(k, dtype=float)
@@ -194,7 +226,7 @@ def kk_consistency(wavelength, n, k, uv_positions=None) -> dict:
     s = np.abs(B).max(axis=0)
     B = B / s
     A = np.column_stack([np.ones_like(E), -np.ones_like(E), B])   # 常數可正可負
-    c, _ = nnls(A, e1 - kk, maxiter=50 * A.shape[1])
+    c = _nnls(A, e1 - kk)
     fit = kk + A @ c
     w = c[2:] / s                                    # 各 pole 的實際權重（≥ 0）
     dev = fit - e1
