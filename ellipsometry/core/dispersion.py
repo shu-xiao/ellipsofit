@@ -275,8 +275,9 @@ class Cauchy(DispersionModel):
         wl_um = np.asarray(wavelength_nm, dtype=float) / 1000.0
         n = self.A + self.B / wl_um**2 + self.C / wl_um**4
         if self.k0 > 0:
-            lam_edge_um = self.lambda_edge_nm / 1000.0
-            k = self.k0 * np.exp(self.B_k * (1 / wl_um - 1 / lam_edge_um))
+            lam_edge_um = max(float(self.lambda_edge_nm) / 1000.0, 1e-6)
+            expo = np.clip(self.B_k * (1.0 / wl_um - 1.0 / lam_edge_um), -300.0, 300.0)
+            k = self.k0 * np.exp(expo)
         else:
             k = np.zeros_like(wl_um)
         nc = n + 1j * k
@@ -301,7 +302,9 @@ class Sellmeier(DispersionModel):
         for i in range(0, len(self.coefficients), 2):
             B = self.coefficients[i]
             C = self.coefficients[i + 1]
-            n_sq += B * wl_um**2 / (wl_um**2 - C**2)
+            denom = wl_um**2 - C**2
+            safe_denom = np.where(np.abs(denom) < 1e-12, np.where(denom < 0, -1e-12, 1e-12), denom)
+            n_sq += B * wl_um**2 / safe_denom
         n = np.sqrt(np.maximum(n_sq, 0))
         return (n + 0j)**2
 

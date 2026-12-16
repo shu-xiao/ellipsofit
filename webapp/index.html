@@ -1826,12 +1826,27 @@ const AI_DEFAULTS = {
 function getAiCfg() {
  const c = load('ef_ai_cfg');
  const prov = c && AI_DEFAULTS[c.provider] ? c.provider : 'gemini';
- return {provider: prov, key: String((c && c.key) || '').trim(), model: String((c && c.model) || '').trim()};
+ let key = '';
+ try { key = String(sessionStorage.getItem('ef_ai_key') || '').trim(); } catch(e) {}
+ // 移轉舊版存於 localStorage 的明文金鑰至 sessionStorage，避免跨頁永久殘留
+ if (!key && c && c.key) {
+  key = String(c.key).trim();
+  try {
+   if (key) sessionStorage.setItem('ef_ai_key', key);
+   localStorage.setItem('ef_ai_cfg', JSON.stringify({provider: prov, model: String(c.model || '').trim()}));
+  } catch(e) {}
+ }
+ return {provider: prov, key, model: String((c && c.model) || '').trim()};
 }
 function saveAiCfg(cfg) {
  try {
-  if (!cfg || !cfg.key) localStorage.removeItem('ef_ai_cfg');
-  else localStorage.setItem('ef_ai_cfg', JSON.stringify({provider: cfg.provider || 'gemini', key: cfg.key.trim(), model: (cfg.model || '').trim()}));
+  if (!cfg || !cfg.key) {
+   sessionStorage.removeItem('ef_ai_key');
+   localStorage.removeItem('ef_ai_cfg');
+  } else {
+   sessionStorage.setItem('ef_ai_key', cfg.key.trim());
+   localStorage.setItem('ef_ai_cfg', JSON.stringify({provider: cfg.provider || 'gemini', model: (cfg.model || '').trim()}));
+  }
  } catch(e) {}
 }
 function hasAiPhoto() { return Boolean(sample || getAiCfg().key); }

@@ -106,7 +106,7 @@ def backend_main(conn, upload_dir: str | None = None):
                     upload_seq += 1
                     sub = os.path.join(upload_dir, f'u{upload_seq}')
                     os.makedirs(sub, exist_ok=True)
-                    name = re.sub(r'[^\w.\-]', '_', str(args['name']))[:120] or 'file'
+                    name = re.sub(r'[^\w.\-]', '_', str(args['name'])).lstrip('.')[:120] or 'file'
                     path = os.path.join(sub, name)
                     with open(path, 'wb') as f:
                         f.write(base64.b64decode(args['b64']))
@@ -345,6 +345,7 @@ class App:
 
 def make_handler(app: App, port: int):
     hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+    origins = {f'http://127.0.0.1:{port}', f'http://localhost:{port}'}
 
     class H(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -354,6 +355,13 @@ def make_handler(app: App, port: int):
 
         def _ok_host(self):
             if self.headers.get('Host') not in hosts:
+                self.send_error(403)
+                return False
+            return True
+
+        def _ok_origin(self):
+            origin = self.headers.get('Origin')
+            if origin is not None and origin not in origins:
                 self.send_error(403)
                 return False
             return True
@@ -370,6 +378,9 @@ def make_handler(app: App, port: int):
             self.send_header('Content-Type', ctype)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
             self.end_headers()
             self.wfile.write(body)
 
@@ -438,7 +449,7 @@ def make_handler(app: App, port: int):
             self.send_error(404)
 
         def do_POST(self):
-            if not (self._ok_host() and self._ok_token()):
+            if not (self._ok_host() and self._ok_origin() and self._ok_token()):
                 return
             path, _ = self._query()
             raw_len = self.headers.get('Content-Length')

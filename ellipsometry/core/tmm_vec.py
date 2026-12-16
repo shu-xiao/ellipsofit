@@ -460,7 +460,9 @@ def incoherent_substrate_vec(n_ambient, films_n: list, films_d: list,
         kz_sub_p = (2.0 * np.pi) * (n_sub * c_sub_p) / wl_arr
         single_pass_p = np.exp(-2.0 * (kz_sub_p * d_sub).imag)
         A_p = single_pass_p * single_pass_p
-        A_ps = single_pass_p * single_pass_s
+        # 同一道背面反射光束內 p/s 偏振累積的雙折射相位延遲 2·Re(k_{z,p} - k_{z,s})·d_sub
+        dphi_ps = 2.0 * (kz_sub_p - kz_sub_s).real * d_sub
+        A_ps = (single_pass_p * single_pass_s) * np.exp(1j * dphi_ps)
     else:
         single_pass_p = single_pass_s
         A_p = A_s
