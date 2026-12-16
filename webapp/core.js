@@ -1421,6 +1421,8 @@ const PD = (() => {
   function propagate(J, err, corr, corrNames) {
     const names = Object.keys(J).filter((n) => J[n] !== 0);
     if (!names.length) return null;
+    // 有參數無法決定（誤差為 NaN）→ 換算的量也無法決定
+    if (names.some((n) => { const e = (err || {})[n]; return typeof e === 'number' && Number.isNaN(e); })) return NaN;
     const idx = {}; (corrNames || []).forEach((n, k) => { idx[n] = k; });
     let s = 0;
     for (const a of names) for (const b of names) {

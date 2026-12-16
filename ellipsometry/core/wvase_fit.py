@@ -359,6 +359,57 @@ def global_starts(x0, lo, hi, method: str = 'grid', guesses=None,
 # Fit|Stats
 # -----------------------------------------------------------------------------
 
+# 參數「無法決定」的門檻：J 每一欄先除以自己的長度（與參數單位無關）再做 SVD，
+# 奇異值 ≤ UNDETERMINED_RTOL·最大奇異值的方向視為沒有資訊；在這些方向上分量
+# 超過 NULL_LOADING_TOL 的參數，誤差是無限大（無法決定），回傳 NaN 而不是 0。
+UNDETERMINED_RTOL = 1e-6
+NULL_LOADING_TOL = 1e-3
+
+
+def gauss_newton_inverse(A: np.ndarray, n: Optional[int] = None) -> tuple:
+    """(AᵀA)⁻¹ 與「無法決定」的參數遮罩 (C, undetermined)。
+
+    A 的各欄先除以欄長度再做 SVD（避免參數單位影響門檻，也不顯式組 AᵀA 平方條件數）。
+    - 整欄為 0（參數完全不影響殘差，例如振幅為 0 的振盪器的位置、寬度）→ 無法決定；
+    - 縮放後奇異值 ≤ UNDETERMINED_RTOL·s_max 的方向上分量 > NULL_LOADING_TOL 的參數 → 無法決定；
+    - 其餘參數的 C 只用有資訊的方向（這些參數在無資訊方向上的分量可忽略，結果不受影響）。
+    無法決定的參數在 C 中整列、整行為 NaN。舊版把這些方向的 1/s² 設成 0，
+    使退化參數的 FOM／統計誤差顯示成 0，看起來像「非常準」。
+    """
+    A = np.asarray(A, dtype=float)
+    if n is None:
+        n = A.shape[1] if A.ndim == 2 else 0
+    C = np.full((n, n), np.nan)
+    und = np.ones(n, dtype=bool)
+    if n == 0:
+        return np.zeros((0, 0)), np.zeros(0, dtype=bool)
+    if A.ndim != 2 or A.shape[1] != n or A.size == 0 or not np.all(np.isfinite(A)):
+        return C, und
+    norms = np.sqrt(np.sum(A * A, axis=0))
+    idx = np.flatnonzero(norms > 0)
+    k = idx.size
+    if k == 0:
+        return C, und
+    As = A[:, idx] / norms[idx]
+    if As.shape[0] < k:                    # 點數比參數少：補 0 列，讓 vt 含完整的零空間
+        As = np.vstack([As, np.zeros((k - As.shape[0], k))])
+    try:
+        _, sv, vt = np.linalg.svd(As, full_matrices=False)
+    except np.linalg.LinAlgError:
+        return C, und
+    keep = sv > UNDETERMINED_RTOL * sv[0] if sv[0] > 0 else np.zeros(k, dtype=bool)
+    null = vt[~keep]
+    bad = (np.any(np.abs(null) > NULL_LOADING_TOL, axis=0) if null.size
+           else np.zeros(k, dtype=bool))
+    Ck = (vt[keep].T / sv[keep] ** 2) @ vt[keep]
+    Ck = Ck / np.outer(norms[idx], norms[idx])
+    C[np.ix_(idx, idx)] = Ck
+    und[idx] = bad
+    C[und, :] = np.nan
+    C[:, und] = np.nan
+    return C, und
+
+
 def wvase_statistics(fun: Optional[Callable], x, lo, hi, mse: float,
                      deriv_inc: float = WVASE_FIT_DEFAULTS['derivative_increment'],
                      J: Optional[np.ndarray] = None) -> dict:
@@ -368,6 +419,8 @@ def wvase_statistics(fun: Optional[Callable], x, lo, hi, mse: float,
     α_kl = Σ (∂r/∂a_k)(∂r/∂a_l)，C = α⁻¹
     FOM_i = 1.65·MSE·√C_ii（WVASE 顯示的 90% confidence limit）
     S_jk  = C_jk / √(C_jj·C_kk)
+    參數退化（J 的某些方向沒有資訊）時，相關的參數 fom90／stderr 為 NaN、
+    'undetermined' 為 True（無法決定），而不是 0；見 gauss_newton_inverse。
     """
     x = np.asarray(x, dtype=float)
     if J is None:
@@ -375,31 +428,11 @@ def wvase_statistics(fun: Optional[Callable], x, lo, hi, mse: float,
         J, _ = numerical_jacobian(fun, x, r0, np.asarray(lo, float), np.asarray(hi, float),
                                   deriv_inc)
     n = x.size
-    if n == 0 or J.size == 0 or not np.all(np.isfinite(J)):
-        nan_v = np.full(n, np.nan)
-        nan_m = np.full((n, n), np.nan)
-        return {'fom90': nan_v, 'stderr': nan_v.copy(), 'correlation': nan_m,
-                'covariance': nan_m.copy(), 'singular': True}
-    # 直接對 J 做 SVD 求 (J^T J)^-1 = V Σ^-2 V^T，避免顯式組裝 J^T J 平方條件數
-    try:
-        _, sv, vt = np.linalg.svd(J, full_matrices=False)
-    except np.linalg.LinAlgError:
-        nan_v = np.full(n, np.nan)
-        nan_m = np.full((n, n), np.nan)
-        return {'fom90': nan_v, 'stderr': nan_v.copy(), 'correlation': nan_m,
-                'covariance': nan_m.copy(), 'singular': True}
-    if sv.size == 0 or sv[0] <= 0.0:
-        C = np.zeros((n, n), dtype=float)
-        singular = True
-    else:
-        cutoff = 1e-12 * sv[0]
-        singular = (sv.size < n) or bool(sv[-1] <= cutoff)
-        safe_sv = np.where(sv > cutoff, sv, 1.0)
-        inv_s2 = np.where(sv > cutoff, 1.0 / (safe_sv * safe_sv), 0.0)
-        C = (vt.T * inv_s2) @ vt
-    diag = np.clip(np.diag(C), 0, None)
-    fom = 1.65 * mse * np.sqrt(diag)
-    d = np.sqrt(np.where(diag > 0, diag, np.nan))
-    corr = np.clip(C / np.outer(d, d), -1.0, 1.0)
-    return {'fom90': fom, 'stderr': mse * np.sqrt(diag), 'correlation': corr,
-            'covariance': C, 'singular': singular}
+    C, und = gauss_newton_inverse(J, n)
+    diag = np.diag(C)                      # 無法決定的參數為 NaN
+    with np.errstate(invalid='ignore'):
+        sd = np.sqrt(np.clip(diag, 0, None))
+        d = np.where(diag > 0, sd, np.nan)
+        corr = np.clip(C / np.outer(d, d), -1.0, 1.0)
+    return {'fom90': 1.65 * mse * sd, 'stderr': mse * sd, 'correlation': corr,
+            'covariance': C, 'singular': bool(np.any(und)), 'undetermined': und}

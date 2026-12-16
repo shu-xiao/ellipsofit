@@ -29,7 +29,7 @@ from .io import (EllipsometryData, TransmissionData, align_transmission,
                  read_reflection, read_transmission)
 from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
-                        numerical_jacobian, wvase_statistics)
+                        gauss_newton_inverse, numerical_jacobian, wvase_statistics)
 from .dispersion import (
     DispersionModel, create_dispersion, ema_ref_target,
     GenOsc, TaucLorentz, Cauchy, Drude, Constant, EMA,
@@ -80,6 +80,8 @@ class FitResult:
     correlation: Optional[np.ndarray] = None # 兩參數相關係數矩陣 S_jk
     corr_names: Optional[list] = None        # correlation 的參數順序
     stat_correlation: Optional[np.ndarray] = None  # sandwich 共變異數對應之相關矩陣
+    params_undetermined: list = field(default_factory=list)  # 資料無法決定的參數（誤差為 NaN，不是 0）
+    aic: float = float('nan')                # AIC（E 與 T 各自的雜訊尺度，見 fit_aic）
     # ---- Global fit / 引擎資訊 ----
     global_results: Optional[list] = None    # [(MSE, {name: value}), ...] 由小到大
     engine: str = 'lmfit'
@@ -778,7 +780,51 @@ def _combine_stat_parts(u_E, a_E, u_T, a_T, nvarys: int):
             np.concatenate([np.zeros(u_E.size, dtype=int), np.ones(u_T.size, dtype=int)]))
 
 
+def fit_aic(groups, n_param: int) -> float:
+    """AIC = Σ_g N_g·ln(RSS_g / N_g) + 2k，每組資料（橢偏 E、穿透 T）各有自己的雜訊尺度
+
+    groups：[(N_g, RSS_g), ...]，RSS_g = Σ [(c−m)/σ]²（與回報 MSE 同一殘差，不含使用者權重；
+    T 的 T_weight 只讓 ln RSS_T 多一個常數，比較同一份資料的模型時抵銷）。
+    每組的變異數尺度未知、各自以最大概似估計（σ_g² = RSS_g/N_g），所以多一個不改善擬合的參數
+    AIC 剛好 +2。只有一組時等於舊式 N·ln(RSS/N) + 2k（RSS = MSE²·(N−k)）。
+
+    舊式把 R+T 的 RSS 寫成 (MSE_E² + MSE_T²)·(N−k)，兩組各除以自己的 N−k：
+    T 只有一百多點時，每個參數的有效懲罰約 5–6（不是 2），自動剪枝會過度偏好少參數。
+    """
+    total = 0.0
+    n_all = 0
+    for n_g, rss_g in groups:
+        n_g = int(n_g)
+        if n_g <= 0:
+            continue
+        rss_g = float(rss_g)
+        if not np.isfinite(rss_g):
+            return float('inf')
+        total += n_g * np.log(max(rss_g, 1e-300) / n_g)
+        n_all += n_g
+    if n_all == 0:
+        return float('inf')
+    return float(total + 2 * int(n_param))
+
+
 AR1_RHO_MAX = 0.95   # 自相關修正時 ρ 的上限（ρ → 1 時修正因子發散）
+
+
+def ar1_rho_unbiased(r) -> float:
+    """沿波長殘差的 AR(1) ρ，扣掉樣本 lag-1 自相關的小樣本偏差
+
+    樣本 lag-1 自相關（先扣平均）對 AR(1) 序列偏低：E[ρ̂] ≈ ρ − (1 + 3ρ)/n
+    （Kendall 1954, Biometrika 41, 403；Marriott & Pope 1954, Biometrika 41, 390）。
+    反解得 ρ ≈ (n·ρ̂ + 1)/(n − 3)。沒修正時 ρ = 0.7、n = 171 的 ρ̂ 約 0.68，
+    修正因子 √((1+ρ)/(1−ρ)) 少約 4%，Monte Carlo 覆蓋率偏低。
+    """
+    arr = np.asarray(r, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    n = arr.size
+    rho = residual_autocorrelation(arr)[0]
+    if not np.isfinite(rho) or n <= 4:
+        return rho
+    return float((n * rho + 1.0) / (n - 3.0))
 
 
 def _ar1_apply(X: np.ndarray, rho: float) -> np.ndarray:
@@ -838,18 +884,22 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
         dof_g = max(n_g - nvarys * (n_g / n_tot), 1.0)
         v[m] = np.sum(u0[m] ** 2) / dof_g
     w = a ** 2
-    H = J.T @ (w[:, None] * J)
     B = J.T @ ((w * w * v)[:, None] * J)
-    try:
-        Hi = np.linalg.inv(H)
-    except np.linalg.LinAlgError:
-        Hi = np.linalg.pinv(H)
-    cov = Hi @ B @ Hi
-    sd = np.sqrt(np.clip(np.diag(cov), 0, None))
-    denom = np.outer(sd, sd)
+    # H⁻¹ = (JᵀWJ)⁻¹，與 FOM 同一個 SVD 求法；退化方向上的參數標成無法決定（NaN），不是 0
+    Hi, und = gauss_newton_inverse(a[:, None] * J, x.size)
+    Hi0 = np.where(np.isfinite(Hi), Hi, 0.0)
+    cov = Hi0 @ B @ Hi0
+    cov[und, :] = np.nan
+    cov[:, und] = np.nan
+    diag = np.diag(cov)
     with np.errstate(divide='ignore', invalid='ignore'):
+        sd = np.sqrt(np.clip(diag, 0, None))
+        denom = np.outer(sd, sd)
         stat_corr = np.where(denom > 0, cov / denom, np.eye(len(sd)))
-    out = {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov, 'correlation': stat_corr}
+    stat_corr[und, :] = np.nan
+    stat_corr[:, und] = np.nan
+    out = {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov, 'correlation': stat_corr,
+           'undetermined': und}
     if series is not None and order is not None and len(series) == u0.size == len(order):
         series = np.asarray(series)
         order = np.asarray(order, dtype=float)
@@ -859,13 +909,15 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
         for s in np.unique(series):
             idx = np.flatnonzero(series == s)
             idx = idx[np.argsort(order[idx], kind='stable')]
-            rho = residual_autocorrelation(u0[idx])[0]
+            rho = ar1_rho_unbiased(u0[idx])
             rho = float(np.clip(rho, 0.0, AR1_RHO_MAX)) if np.isfinite(rho) else 0.0
             rhos[int(s)] = rho
             X = X_all[idx]
             B_ar1 += X.T @ _ar1_apply(X, rho)
-        cov_ar1 = Hi @ B_ar1 @ Hi
-        out['stat90_ar1'] = 1.65 * np.sqrt(np.clip(np.diag(cov_ar1), 0, None))
+        cov_ar1 = Hi0 @ B_ar1 @ Hi0
+        sd_ar1 = np.sqrt(np.clip(np.diag(cov_ar1), 0, None))
+        sd_ar1[und] = np.nan
+        out['stat90_ar1'] = 1.65 * sd_ar1
         out['rho'] = rhos
     return out
 
@@ -1283,6 +1335,15 @@ class Fitter:
             mse2 += np.sum(r_T**2) / max(r_T.size - nvarys, 1)
         return float(np.sqrt(mse2))
 
+    def _aic_from_parts(self, calc, nvarys: int) -> float:
+        """擬合結果的 AIC（fit_aic）：橢偏一組、穿透 T 一組，用回報 MSE 的同一殘差"""
+        r_E, r_T = self._wvase_residual_parts(calc.psi, calc.delta, calc.T,
+                                              calc.depol if self.use_depol else None)
+        groups = [(r_E.size, float(np.sum(r_E ** 2)))]
+        if r_T is not None and r_T.size > 0:
+            groups.append((r_T.size, float(np.sum(r_T ** 2))))
+        return fit_aic(groups, nvarys)
+
     def _stat_parts_raw(self, params):
         """統計誤差用：(u_E, a_E, u_T, a_T)。u 只除以 σ（Δ 用 wrap），a 為最佳化器的振幅權重
         （角度／波長權重；T 另含 T_weight），尚未乘 √(dof_tot/dof) 係數。"""
@@ -1648,8 +1709,11 @@ class Fitter:
 
         # WVASE Fit|Stats：90% FOM、相關係數矩陣（單次 Jacobian 同時算 FOM 與 sandwich 統計誤差）
         fom90 = stderr = corr = stat90 = stat_corr = stat90_ar1 = None
+        undetermined = []
         if compute_stats and nvarys > 0 and self.target == 'both':
             stats, stat_err = self._combined_fit_stats(params_fit, names, mse_wvase)
+            und = np.asarray(stats['undetermined']) | np.asarray(stat_err['undetermined'])
+            undetermined = [n for n, u in zip(names, und) if u]
             fom90 = dict(zip(names, stats['fom90']))
             stderr = dict(zip(names, stats['stderr']))
             corr = stats['correlation']
@@ -1671,6 +1735,9 @@ class Fitter:
             print(f'  MSE (WVASE-comparable): {mse_start:.4e} → {mse_wvase:.4e}   MSE0: {mse0:.4e}')
             print(f'\n  最佳化參數（± 90% FOM［WVASE］／統計誤差 90%）：')
             for pname in names:
+                if pname in undetermined:
+                    print(f'    {pname:<40} = {params_fit[pname].value:.5g} 無法決定（和其他參數簡併或不影響資料）')
+                    continue
                 f9 = f'± {fom90[pname]:.4g}' if fom90 else ''
                 s9 = f' ／ ± {stat90[pname]:.4g}' if stat90 else ''
                 a9 = f'（含自相關 ± {stat90_ar1[pname]:.4g}）' if stat90_ar1 else ''
@@ -1722,6 +1789,8 @@ class Fitter:
             correlation=corr,
             corr_names=names if corr is not None else None,
             stat_correlation=stat_corr,
+            params_undetermined=undetermined,
+            aic=self._aic_from_parts(final_calc, nvarys),
             global_results=global_results,
             engine=self.engine,
             stop_reason=info['reason'],
