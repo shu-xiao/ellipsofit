@@ -68,16 +68,6 @@ def kk_eps1_uniform(eps2: np.ndarray, h: float) -> np.ndarray:
     return (2.0 / np.pi) * conv[3 * N + i]
 
 
-def kk_on_grid(eps2_fn, E_query, E_max: float = 60.0, h: float = 0.004):
-    """在 [0, E_max] 格點上算 ε2 → 數值 KK → 內插到 E_query；回傳複數 ε"""
-    N = int(np.ceil(E_max / h))
-    Eg = np.arange(N + 1) * h
-    e2 = eps2_fn(Eg)
-    e1 = kk_eps1_uniform(e2, h)
-    Eq = np.asarray(E_query, dtype=float)
-    return np.interp(Eq, Eg, e1) + 1j * eps2_fn(Eq)
-
-
 # -----------------------------------------------------------------------------
 # 解析型振盪器
 # -----------------------------------------------------------------------------
