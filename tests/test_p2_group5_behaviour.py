@@ -131,7 +131,7 @@ def _node():
 
 
 def _run_node(script):
-    p = subprocess.run([_node(), '-e', script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+    p = subprocess.run([_node(), '-e', script], cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True)
     return json.loads(p.stdout)
 
 
