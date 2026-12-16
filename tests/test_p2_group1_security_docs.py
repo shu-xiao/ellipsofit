@@ -124,7 +124,7 @@ def test_build_bundle_updates_lock_sha256_after_slimming(tmp_path):
                                              'numpy': {'file_name': 'numpy.whl', 'sha256': '1' * 64}}}))
     build_bundle.slim_scipy(whl)
     build_bundle.update_lock_sha256(lock, whl_name, whl)
-    pk = json.loads(lock.read_text())['packages']
+    pk = json.loads(lock.read_text(encoding='utf-8'))['packages']
     assert pk['scipy']['sha256'] == hashlib.sha256(whl.read_bytes()).hexdigest()
     assert pk['numpy']['sha256'] == '1' * 64
     with zipfile.ZipFile(whl) as z:
@@ -144,7 +144,7 @@ def test_win7_build_copies_license_before_zipping():
 def test_third_party_notices_lists_bundled_components():
     t = (ROOT / 'THIRD_PARTY_NOTICES.txt').read_text(encoding='utf-8')
     assert re.search(r'Pyodide[\s\S]{0,300}MPL-2\.0', t)
-    for pkg in [p.strip() for p in (ROOT / 'tests' / 'ci' / 'pyodide-pure.txt').read_text().splitlines()
+    for pkg in [p.strip() for p in (ROOT / 'tests' / 'ci' / 'pyodide-pure.txt').read_text(encoding='utf-8').splitlines()
                 if p.strip() and not p.startswith('#')]:
         name = re.split(r'[=<>\[ ]', pkg)[0]
         assert name.lower() in t.lower(), f'THIRD_PARTY_NOTICES 漏列網頁版打包的 {name}'
@@ -170,9 +170,9 @@ def test_ai_guide_webapi_functions_exist_with_documented_args():
 
 def test_version_numbers_agree():
     import ellipsometry
-    py = re.search(r'^version = "([^"]+)"', (ROOT / 'pyproject.toml').read_text(), re.M).group(1)
+    py = re.search(r'^version = "([^"]+)"', (ROOT / 'pyproject.toml').read_text(encoding='utf-8'), re.M).group(1)
     iss = re.search(r'#define MyAppVersion\s+"([^"]+)"', (ROOT / 'ellipsofit_win7.iss').read_text(encoding='utf-8')).group(1)
-    cff = re.search(r'^version: "([^"]+)"', (ROOT / 'CITATION.cff').read_text(), re.M).group(1)
+    cff = re.search(r'^version: "([^"]+)"', (ROOT / 'CITATION.cff').read_text(encoding='utf-8'), re.M).group(1)
     web = re.search(r"app_version: '([^']+)'", (WEB / 'index.html').read_text(encoding='utf-8')).group(1)
     assert py == iss == cff == web == ellipsometry.__version__
 
