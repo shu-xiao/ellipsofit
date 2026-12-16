@@ -37,6 +37,39 @@ def test_substrate_al2o3_warning():
     assert check_substrate_material(cfg) == []
 
 
+def test_substrate_warning_only_on_yaml_entry(tmp_path):
+    """基板警告只在 fit_from_config（YAML 入口）加入；Fitter.fit() 不加，
+    避免網頁範例（刻意用 Al2O3）每次都多一行警告把參數表擠出畫面（UX S2.12）"""
+    import yaml
+    from ellipsometry.core.fitter import Fitter, fit_from_config
+    from ellipsometry.core.generate import generate_data
+    from ellipsometry.core.io import write_wvase_data
+    cfg = {
+        'layers': [
+            {'name': 'air', 'material': 'air', 'thickness': 'infinite'},
+            {'name': 'film', 'material': {'model': 'cauchy', 'A': 1.6, 'B': 0.0, 'C': 0.0},
+             'thickness': 50.0, 'coherent': True, 'fit_thickness': True,
+             'thickness_bounds': [5.0, 200.0]},
+            {'name': 'sub', 'material': 'Al2O3', 'thickness': 5e5, 'coherent': False,
+             'fit_thickness': False},
+        ],
+        'model_options': {'backside_reflections': 0},
+        'fit': {'target': 'both', 'engine': 'wvase', 'max_iter': 20},
+    }
+    wl = np.linspace(400.0, 900.0, 21)
+    d, _ = generate_data(cfg, wl, [70.0], include_T=False, seed=1)
+    msg = 'amorphous thin-film alumina'
+    r_direct = Fitter(cfg, d).fit(verbose=False)
+    assert not any(msg in w for w in r_direct.warnings)
+    p_r = tmp_path / 'r.dat'
+    write_wvase_data(p_r, d)
+    cfg_y = dict(cfg, data={'reflection': {'file': str(p_r)}})
+    p_cfg = tmp_path / 'cfg.yaml'
+    p_cfg.write_text(yaml.safe_dump(cfg_y), encoding='utf-8')
+    r_yaml = fit_from_config(p_cfg, verbose=False)
+    assert any(msg in w for w in r_yaml.warnings)
+
+
 def test_pointwise_duplicate_wavelengths_average():
     p = Pointwise([400, 500, 500, 600], [1.0, 2.0, 3.0, 4.0], [0, 0, 0.2, 0], method='pchip')
     assert np.all(np.diff(p.wl) > 0)

@@ -1589,8 +1589,7 @@ class Fitter:
         resid_lag1 = float(np.mean(lag1_vals)) if lag1_vals else float('nan')
         resid_dw = float(np.mean(dw_vals)) if dw_vals else float('nan')
 
-        fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
-                        + check_substrate_material(self.config))
+        fit_warnings = check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
         if getattr(final_calc, 'approx_delta', False):
             fit_warnings.append(
                 "Intermediate incoherent film: Δ is approximated from the top coherent sub-stack only."
@@ -1709,7 +1708,16 @@ def fit_from_config(config_path: str | Path, verbose: bool = True) -> FitResult:
         T_data = read_transmission(T_cfg['file'])
 
     fitter = Fitter(cfg, data, T_data)
-    return fitter.fit(verbose=verbose)
+    result = fitter.fit(verbose=verbose)
+    # 基板材料檢查只在 YAML 入口做：網頁範例刻意用 Al2O3（示範資料由它產生），
+    # 放進 Fitter.fit() 會讓網頁每次跑範例都多一行警告、把參數表擠出畫面
+    sub_warn = check_substrate_material(cfg)
+    if sub_warn:
+        result.warnings = list(result.warnings or []) + sub_warn
+        if verbose:
+            for w in sub_warn:
+                print(f'⚠ {w}')
+    return result
 
 
 if __name__ == '__main__':
