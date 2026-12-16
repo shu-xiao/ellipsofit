@@ -556,7 +556,8 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
 <script src="plotly-basic.min.js"></script>
 <script src="core.js"></script>
 <script src="digitize.js"></script>
-<script>if (!window.Plotly) document.write('<script src="https://cdn.plot.ly/plotly-basic-2.35.2.min.js"><\/script>');</script>
+<!-- CDN 後備用 npm 套件 plotly.js-basic-dist-min@2.35.2 原檔（jsDelivr 原樣轉發 npm 檔案）；integrity 是該檔的 sha384，檔案被改過瀏覽器就不執行 -->
+<script>if (!window.Plotly) document.write('<script src="https://cdn.jsdelivr.net/npm/plotly.js-basic-dist-min@2.35.2/plotly-basic.min.js" integrity="sha384-wQ3lfCxuvLfhHGiSdHF5+e3NZ1zNwEMd8/nII+K7VKChF9llO/OwOcn/aVRkB7az" crossorigin="anonymous"><\/script>');</script>
 <script>
 {
 const $ = (id) => document.getElementById(id);
