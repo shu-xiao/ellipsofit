@@ -416,6 +416,11 @@ def propagate(J: dict, err: dict, corr: Optional[list], corr_names: Optional[lis
     names = [n for n, v in J.items() if v != 0]
     if not names:
         return None
+    # 有參數無法決定（誤差為 NaN）→ 換算的量也無法決定（與 core.js 相同）
+    for n in names:
+        e = (err or {}).get(n)
+        if e is not None and isinstance(e, (int, float)) and math.isnan(float(e)):
+            return float('nan')
     idx = {n: k for k, n in enumerate(corr_names or [])}
     s = 0.0
     for a in names:

@@ -4,7 +4,10 @@
 90% 誤差棒應該有約 90% 覆蓋：
 - params_stat90（依實際權重推算的統計誤差）：有無穿透 T、20 nm 與 10 nm 都要在 85–95%。
 - params_fom90（WVASE 定義）：沒有 T 時與 stat90 相同；有 T 且 T 權重 100% 時 WVASE 的定義本來就偏小，
-  只記錄數字（印出），並檢查沒有整個崩掉。
+  只記錄數字（印出），並檢查沒有整個崩掉。設了角度／波長權重時 FOM90 也偏小（WVASE 定義假設權重 = 1/σ²），
+  stat90 仍要在 85–95%。
+- 沿波長相關的雜訊（AR(1)，ρ = 0.7）：stat90 假設白雜訊而偏窄；params_stat90_ar1（ρ 扣小樣本偏差）要在 83–95%
+  （AR(1) 修正本身是近似：ρ 由擬合殘差估計，擬合吸收掉一部分相關，覆蓋率略低於 90%）。白雜訊時不能過寬。
 二項分佈 n=400、p=0.9 的標準差約 1.5%，85–95% 約是 ±3.3σ。
 """
 import os
@@ -27,26 +30,59 @@ N = 400
 LO, HI = 0.85, 0.95
 
 
-def _coverage(with_T, thk=20.0, T_weight=100.0, n=N):
+def _ar1_noise(rng, shape, sd, rho):
+    """沿第 0 軸（波長）的 AR(1) 雜訊，邊際標準差 sd"""
+    e = rng.normal(0, sd * np.sqrt(1 - rho * rho), shape)
+    x = np.empty(shape)
+    x[0] = rng.normal(0, sd, shape[1:])
+    for i in range(1, shape[0]):
+        x[i] = rho * x[i - 1] + e[i]
+    return x
+
+
+def _coverage(with_T, thk=20.0, T_weight=100.0, n=N, angle_weights=None, wl_weights=None,
+              rho=0.0, return_ar1=False):
     truth = {'L1__thickness': thk, 'L1__oscillators_0__amp': 60.0,
              'L1__oscillators_0__br': 0.8, 'L1__oscillators_1__amp': 8.0}
     noise = {k: v for k, v in NOISE.items() if with_T or k != 'noise_T'}
-    hit_s, hit_f = [], []
+    hit_s, hit_f, hit_a = [], [], []
     for s in range(n):
-        d, T = generate_data(metal_cfg(thk), WL, ANG, include_T=with_T, seed=1000 + s, **noise)
+        if rho:
+            # 沿波長相關的雜訊（ρ），σ 欄仍寫白雜訊的值
+            d, T = generate_data(metal_cfg(thk), WL, ANG, include_T=with_T, seed=1,
+                                 sigma_psi=NOISE['noise_psi'], sigma_delta=NOISE['noise_delta'],
+                                 sigma_T=NOISE['noise_T'])
+            rng = np.random.default_rng(5000 + s)
+            d.psi = d.psi + _ar1_noise(rng, d.psi.shape, NOISE['noise_psi'], rho)
+            d.delta = d.delta + _ar1_noise(rng, d.delta.shape, NOISE['noise_delta'], rho)
+            if with_T:
+                T.T = T.T + _ar1_noise(rng, (T.T.size, 1), NOISE['noise_T'], rho)[:, 0]
+        else:
+            d, T = generate_data(metal_cfg(thk), WL, ANG, include_T=with_T, seed=1000 + s, **noise)
         c = metal_cfg(thk)
         c['layers'][1]['thickness'] = thk * 1.05
-        c['fit']['weighting']['T_weight_percent'] = T_weight
+        w = c['fit']['weighting']
+        w['T_weight_percent'] = T_weight
+        if angle_weights:
+            w['angle_weights'] = angle_weights
+        if wl_weights:
+            w['wavelength_weights'] = wl_weights
         r = Fitter(c, d, T if with_T else None).fit(verbose=False)
         assert set(r.params_stat90) == set(truth)
+        assert not r.params_undetermined
         dev = np.array([abs(r.params[k] - truth[k]) for k in truth])
         hit_s.append(dev <= np.array([r.params_stat90[k] for k in truth]))
         hit_f.append(dev <= np.array([r.params_fom90[k] for k in truth]))
+        hit_a.append(dev <= np.array([r.params_stat90_ar1[k] for k in truth]))
     names = [k.split('__', 1)[1] for k in truth]
-    cs, cf = np.mean(hit_s, axis=0), np.mean(hit_f, axis=0)
-    print(f'\nT={with_T} thk={thk} T_weight={T_weight}%  n={n}')
-    print('  stat90 coverage', dict(zip(names, cs.round(3))))
-    print('  fom90  coverage', dict(zip(names, cf.round(3))))
+    cs, cf, ca = np.mean(hit_s, axis=0), np.mean(hit_f, axis=0), np.mean(hit_a, axis=0)
+    print(f'\nT={with_T} thk={thk} T_weight={T_weight}% angle_w={angle_weights} wl_w={wl_weights} '
+          f'rho={rho}  n={n}')
+    print('  stat90     coverage', dict(zip(names, cs.round(3))))
+    print('  fom90      coverage', dict(zip(names, cf.round(3))))
+    print('  stat90_ar1 coverage', dict(zip(names, ca.round(3))))
+    if return_ar1:
+        return names, cs, cf, ca
     return names, cs, cf
 
 
@@ -67,3 +103,35 @@ def test_coverage_with_T(thk):
 def test_coverage_with_low_T_weight():
     names, cs, cf = _coverage(with_T=True, T_weight=20.0)
     assert np.all((cs > LO) & (cs < HI)), dict(zip(names, cs))
+
+
+# ---- 加權：WVASE FOM90 假設權重 = 1/σ²，設了角度／波長權重就偏小；stat90 依實際權重推算 ----
+ANGLE_W = {65.0: 1.0, 70.0: 4.0, 75.0: 0.25}
+WL_W = [{'range': [300.0, 700.0], 'weight': 10.0}]
+
+
+@pytest.mark.parametrize('kind', ['angle', 'wavelength'])
+def test_coverage_with_weights(kind):
+    kw = {'angle_weights': ANGLE_W} if kind == 'angle' else {'wl_weights': WL_W}
+    names, cs, cf = _coverage(with_T=False, **kw)
+    assert np.all((cs > LO) & (cs < HI)), dict(zip(names, cs))
+    assert np.mean(cf) < np.mean(cs), dict(zip(names, cf))      # WVASE FOM 偏小（畫面標 ⚠）
+
+
+def test_coverage_with_T_and_angle_weights():
+    names, cs, cf = _coverage(with_T=True, angle_weights=ANGLE_W)
+    assert np.all((cs > LO) & (cs < HI)), dict(zip(names, cs))
+
+
+# ---- 沿波長相關的雜訊：stat90 假設白雜訊會偏窄；stat90_ar1 以 AR(1) 修正 ----
+@pytest.mark.parametrize('with_T', [False, True])
+def test_coverage_correlated_noise(with_T):
+    names, cs, cf, ca = _coverage(with_T=with_T, rho=0.7, return_ar1=True)
+    assert np.all(cs < 0.75), dict(zip(names, cs))               # 白雜訊假設的誤差棒明顯偏窄
+    assert np.all((ca > 0.83) & (ca < HI)), dict(zip(names, ca))
+
+
+def test_ar1_no_overcoverage_on_white_noise():
+    names, cs, cf, ca = _coverage(with_T=False, return_ar1=True)
+    assert np.all(ca < 0.96), dict(zip(names, ca))
+    assert np.all(ca >= cs - 1e-12)

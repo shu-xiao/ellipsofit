@@ -242,7 +242,11 @@ def _subsample(data, T, n=None, min_T_points=None):
 
 
 def _aic(r) -> float:
-    """以回報的 WVASE MSE（PR #20 已對齊 2N−M 與 R+T）計算單一 AIC"""
+    """擬合結果的 AIC：Fitter 已算好的 r.aic（橢偏、穿透 T 各自的雜訊尺度，見 fitter.fit_aic）；
+    沒有時（舊結果、MultiFitResult）退回以回報的 WVASE MSE 計算的單組 AIC"""
+    a = getattr(r, 'aic', None)
+    if a is not None and np.isfinite(a):
+        return float(a)
     n, k = max(int(r.n_data), 1), int(r.n_param)
     mse = float(r.mse)
     if not np.isfinite(mse):

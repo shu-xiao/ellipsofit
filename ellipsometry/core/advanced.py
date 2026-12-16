@@ -70,7 +70,8 @@ def profile_likelihood(config: dict, data: EllipsometryData, T: TransmissionData
     center = float(base_params.get(param, p.value))
     auto_grid = values is None
     if values is None:
-        half = 4.0 * abs(fom) if fom else max(0.05 * abs(center), 1e-3)
+        ok = fom is not None and np.isfinite(fom) and fom > 0       # 無法決定的參數 FOM 為 NaN
+        half = 4.0 * abs(fom) if ok else max(0.05 * abs(center), 1e-3)
         half = max(half, 1e-6 * max(abs(center), 1.0))
         lo = max(center - half, p.min) if np.isfinite(p.min) else center - half
         hi = min(center + half, p.max) if np.isfinite(p.max) else center + half

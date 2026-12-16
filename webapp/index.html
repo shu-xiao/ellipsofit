@@ -445,7 +445,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
  </div></div>
  <h3 style="margin:18px 0 8px;font-size:18px">擬合參數</h3>
  <div class="row" style="gap:6px;align-items:center;margin-bottom:6px"><span id="pmodeL">數值單位</span><span class="seg" id="pmodeSeg" role="radiogroup" aria-labelledby="pmodeL"><button type="button" class="sm" role="radio" data-pmode="wvase" title="參數名稱、單位、數值和 WVASE 畫面一樣（Pole 強度 A eV²、Amp/En/Br 依 style）">WVASE</button><button type="button" class="sm" role="radio" data-pmode="report" title="對外報告用：Drude → ωp、Γ、ρ、τ；Lorentz → E0、γ、Δε；Gaussian → 中心、FWHM；Pole → 位置、Δε₁(0)；誤差依相關矩陣傳遞">報告</button></span><span class="note" id="pmodeNote" style="margin:0"></span></div>
- <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num" title="90% FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同，可直接對照）。有穿透 T 時常偏小，因為 T 的權重係數也算進了 C">± 90% FOM</th><th class="num" title="90% 統計誤差 = 1.65·σ：σ 由只除以量測 σ 的殘差，依擬合實際用的權重推算（sandwich 共變異數）。沒有 T 時和 FOM 幾乎相同；有 T 時比 FOM 準">± 90% 統計誤差</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="5" class="note">尚未擬合</td></tr></tbody></table></div>
+ <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num" title="90% FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同，可直接對照）。設了角度／波長權重或有穿透 T 時常偏小（WVASE 的定義假設權重剛好等於 1/σ²），這時看統計誤差；標 ⚠ 的列 FOM 比統計誤差小超過 15%。顯示「無法決定」：這個參數和別的參數簡併，或完全不影響資料">± 90% FOM</th><th class="num" title="90% 統計誤差 = 1.65·σ：σ 由只除以量測 σ 的殘差，依擬合實際用的權重推算（sandwich 共變異數）。沒有權重也沒有 T 時和 FOM 相同；有權重或 T 時比 FOM 準。殘差沿波長有明顯自相關時，格內另列含自相關修正的值（AR(1)，非 WVASE 定義），這時以它為準">± 90% 統計誤差</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="5" class="note">尚未擬合</td></tr></tbody></table></div>
  <div class="row" style="margin-top:8px"><button class="sm" id="copyRes" disabled>複製結果（文字）</button><button class="sm" id="copyCurve" disabled>複製擬合曲線（CSV）</button></div>
  <div class="panel" id="e12Box" style="margin-top:10px;padding:10px 12px">
   <div style="font-weight:600;margin-bottom:6px">匯出薄膜 ε₁、ε₂</div>
@@ -1444,13 +1444,22 @@ function syncPMode() { document.querySelectorAll('[data-pmode]').forEach(b => { 
 document.querySelectorAll('[data-pmode]').forEach(b => b.onclick = () => { pMode = b.dataset.pmode; try { localStorage.setItem('ef_pmode', pMode); } catch(e) {} syncPMode(); if (lastRes && lastRes.kind === 'fit') showResult(); });
 syncPMode();
 function layerLabel(i) { const n = model.layers.length, L = model.layers[i]; return i === n-1 ? '基板' : (L && L.name) || 'L'+i; }
+// 資料無法決定的參數：誤差設成 NaN（JSON 送來是 null），換算到報告單位時也一起變 NaN → 顯示「無法決定」
+function errMaps(r) {
+ const und = r.undetermined || [], nanify = (m) => { const o = Object.assign({}, m || {}); und.forEach(n => { o[n] = NaN; }); return o; };
+ return {fom90: nanify(r.fom90), stat90: nanify(r.stat90)};
+}
+const isUnd = (v) => typeof v === 'number' && Number.isNaN(v);
+const errText = (v) => v === null || v === undefined ? '—' : isUnd(v) ? '無法決定' : '± ' + fmt(v);
+const errRaw = (v) => isUnd(v) ? '無法決定' : (v ?? '');
 function pRows(r, mode, includeFixed = true) {
  let layers = r.layers_cfg;
  if (!layers) { try { layers = buildConfig().job.model.layers; } catch(e) { layers = []; } }
- try { return EFCore.paramRows(layers, {params: r.params, vary: r.vary, correlation: r.correlation, corr_names: r.corr_names, start: r.start}, mode, {fom90: r.fom90 || {}, stat90: r.stat90 || {}}, {includeFixed}); }
+ try { return EFCore.paramRows(layers, {params: r.params, vary: r.vary, correlation: r.correlation, corr_names: r.corr_names, start: r.start}, mode, errMaps(r), {includeFixed}); }
  catch(e) {
   const vary = r.vary || [], varySet = new Set(vary);
-  const rows = vary.map(n => ({key: n, layer: null, label: null, unit: null, direct: true, fixed: false, value: r.params[n], start: (r.start || {})[n], err: {fom90: (r.fom90 || {})[n], stat90: (r.stat90 || {})[n]}}));
+  const em = errMaps(r);
+  const rows = vary.map(n => ({key: n, layer: null, label: null, unit: null, direct: true, fixed: false, value: r.params[n], start: (r.start || {})[n], err: {fom90: em.fom90[n], stat90: em.stat90[n]}}));
   if (includeFixed && r.params) {
    for (const n of Object.keys(r.params)) {
     if (varySet.has(n) || (n.startsWith('MO__') && +r.params[n] === 0)) continue;
@@ -1510,6 +1519,7 @@ function showResult() {
    const v = r.params[n], b = (r.bounds || {})[n] || [], tol = (lo, hi) => 1e-6 * Math.max(1, Math.abs(v), isFinite(hi - lo) ? Math.abs(hi - lo) : 0);
    if (b[0] != null && isFinite(b[0]) && Math.abs(v - b[0]) <= tol(b[0], b[1])) return '⚠ 停在下限';
    if (b[1] != null && isFinite(b[1]) && Math.abs(v - b[1]) <= tol(b[0], b[1])) return '⚠ 停在上限';
+   if ((r.undetermined || []).includes(n)) return '⚠ 無法決定';
    const big = (f) => f != null && Math.abs(f) > 10 * Math.max(Math.abs(v), 1e-9);
    if (big(r.fom90[n]) || big((r.stat90 || {})[n])) return '⚠ 幾乎無約束';
    return '';
@@ -1524,12 +1534,15 @@ function showResult() {
    const w = row.fixed ? '' : rowWarn(row), e = row.err.fom90, st = row.err.stat90;
    const cls = [rowGroupClass(row), row.fixed ? 'fixedRow' : '', w ? 'pwarn' : ''].filter(Boolean).join(' ');
    const badge = row.fixed ? '<span class="fixedTag">固定</span>' : '';
-   const fomCell = row.fixed ? '固定' : (e != null ? '± ' + fmt(e) : '—');
-   const statCell = row.fixed ? '—' : (st != null ? '± ' + fmt(st) : '—');
+   const fin = (x) => x != null && isFinite(x);
+   const fomLow = !row.fixed && fin(e) && fin(st) && st > 1.15 * e;   // 加權或有 T：WVASE FOM 偏小
+   const fomCell = row.fixed ? '固定' : errText(e) + (fomLow ? ' <span title="FOM 比統計誤差小：設了權重或有 T 時 WVASE 的 FOM 偏小，90% 誤差請看統計誤差">⚠</span>' : '');
    const ar1 = row.direct && !row.fixed ? (r.stat90_ar1 || {})[row.key] : null;
-   const statTitle = ar1 != null ? ` title="含殘差自相關修正（沿波長 AR(1)，非 WVASE 定義）：± ${fmt(ar1)}"` : '';
+   const ar1Big = fin(ar1) && fin(st) && ar1 > 1.2 * st;              // 殘差沿波長明顯自相關
+   const statCell = row.fixed ? '—' : errText(st) + (ar1Big ? `<br><span class="note" style="margin:0">含自相關 ± ${fmt(ar1)}</span>` : '');
+   const statTitle = fin(ar1) ? ` title="含殘差自相關修正（沿波長 AR(1)，非 WVASE 定義）：± ${fmt(ar1)}"` : '';
    const startCell = row.fixed ? '—' : fmt(row.start);
-   return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${badge}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束：這個參數和別的參數簡併，可考慮固定">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${fomCell}</td><td class="num"${statTitle}>${statCell}</td><td class="num">${startCell}</td></tr>`;
+   return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${badge}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束／無法決定：這個參數和別的參數簡併（或不影響資料），可考慮固定或拿掉">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${fomCell}</td><td class="num"${statTitle}>${statCell}</td><td class="num">${startCell}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="note">沒有參數</td></tr>';
   const cn = r.corr_names || [];
   $('corr').innerHTML = cn.length ? `<tr><th></th>${cn.map(n=>`<th>${esc(pname(n))}</th>`).join('')}</tr>` + r.correlation.map((row,i)=>`<tr><th>${esc(pname(cn[i]))}</th>${row.map((v,j)=>{const a=Math.abs(v||0); return `<td style="background:${i!==j&&a>0.9?'rgba(220,40,40,.25)':i!==j&&a>0.7?'rgba(240,160,0,.2)':'transparent'}">${v==null?'—':v.toFixed(3)}</td>`;}).join('')}</tr>`).join('') : '<tr><td class="note">無</td></tr>';
@@ -1543,7 +1556,7 @@ function showResult() {
 $('copyRes').onclick = async () => {
  const r = lastRes; if (!r) return;
  const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差\t±90% 統計誤差（含自相關，非 WVASE）`];
- pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : (row.err.fom90 ?? '')}\t${row.fixed ? '' : (row.err.stat90 ?? '')}\t${row.fixed || !row.direct ? '' : ((r.stat90_ar1 || {})[row.key] ?? '')}`));
+ pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : errRaw(row.err.fom90)}\t${row.fixed ? '' : errRaw(row.err.stat90)}\t${row.fixed || !row.direct ? '' : (isUnd(row.err.stat90) ? '無法決定' : ((r.stat90_ar1 || {})[row.key] ?? ''))}`));
  copyText(lines.join('\n'), '結果');
 };
 $('copyCurve').onclick = () => {
@@ -1799,7 +1812,7 @@ function reportCsv() {
  if (incParams && r.kind === 'fit') {
   L.push('', '# ellipsofit 擬合參數', `# MSE,${r.mse}`, `# 迭代,${r.n_iter ?? ''}/${r.max_iter ?? ''}`, `# 數值單位,${pMode === 'report' ? '報告' : 'WVASE'}`);
   L.push('參數,代號,值,±90% FOM,±90% 統計誤差,±90% 統計誤差（含自相關，非 WVASE）,Profile 90% 下限,Profile 90% 上限');
-  pRows(r, pMode).forEach(row => { const p = row.direct ? plRes[row.key] : null; L.push([rowName(row), row.key, row.value, row.err.fom90, row.err.stat90, row.direct ? (r.stat90_ar1 || {})[row.key] ?? '' : '', p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
+  pRows(r, pMode).forEach(row => { const p = row.direct ? plRes[row.key] : null; L.push([rowName(row), row.key, row.value, errRaw(row.err.fom90), errRaw(row.err.stat90), row.direct ? (isUnd(row.err.stat90) ? '無法決定' : (r.stat90_ar1 || {})[row.key] ?? '') : '', p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
  }
  const cn = r.corr_names || [];
  if (incCorr && cn.length) { L.push('', '相關矩陣', ['', ...cn.map(pname)].map(csvCell).join(',')); r.correlation.forEach((row, i) => L.push([pname(cn[i]), ...row].map(csvCell).join(','))); }
@@ -1815,7 +1828,7 @@ async function reportHtml() {
  const imgs = [];
  for (const [t, title] of [['psi', 'Ψ'], ['del', 'Δ'], ['res', '殘差'], ['T', 'T'], ['nk', 'n, k'], ['e12', 'ε₁, ε₂']]) { if (t === 'T' && !r.T_fit) continue; const src = await plotImage(t); if (src) imgs.push(`<h3>${title}</h3><img src="${src}" alt="${title}">`); }
  const layers = model.layers.map((L, i) => `<tr><td>${i === 0 ? '環境' : i === model.layers.length - 1 ? '基板' : '膜'}</td><td>${e(L.name || L.material || L.kind)}</td><td>${L.thk ? e(L.thk.v) + ' nm' : ''}</td></tr>`).join('');
- const params = pRows(r, pMode).map(row => { const p = row.direct ? plRes[row.key] : null; return `<tr><td>${e(rowName(row))}</td><td class="n">${e(fmt(row.value))}</td><td class="n">${row.err.fom90 != null ? '± ' + e(fmt(row.err.fom90)) : '—'}</td><td class="n">${row.err.stat90 != null ? '± ' + e(fmt(row.err.stat90)) : '—'}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
+ const params = pRows(r, pMode).map(row => { const p = row.direct ? plRes[row.key] : null; return `<tr><td>${e(rowName(row))}</td><td class="n">${e(fmt(row.value))}</td><td class="n">${e(errText(row.err.fom90))}</td><td class="n">${e(errText(row.err.stat90))}</td><td class="n">${p ? `[${p.ci90[0] == null ? '無界' : e(fmt(p.ci90[0]))}, ${p.ci90[1] == null ? '無界' : e(fmt(p.ci90[1]))}]` : '—'}</td></tr>`; }).join('');
  const cn = r.corr_names || [];
  const corr = cn.length ? `<table><tr><th></th>${cn.map(n => `<th>${e(pname(n))}</th>`).join('')}</tr>${r.correlation.map((row, i) => `<tr><th>${e(pname(cn[i]))}</th>${row.map((v, j) => `<td class="n"${i !== j && Math.abs(v || 0) > 0.9 ? ' style="background:#fcc"' : ''}>${v == null ? '—' : v.toFixed(3)}</td>`).join('')}</tr>`).join('')}</table>` : '<p>無</p>';
  return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>ellipsofit 擬合報告</title><style>body{font-family:system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#111}table{border-collapse:collapse;margin:8px 0;font-size:13px}td,th{border:1px solid #ccc;padding:3px 7px}.n{text-align:right;font-variant-numeric:tabular-nums}img{max-width:100%}h2{margin-top:28px}@media print{.hint{display:none}h2,h3{break-after:avoid}img{break-inside:avoid}}</style></head><body>
@@ -1824,7 +1837,7 @@ async function reportHtml() {
 <p>${r.mse_start != null ? '起始 MSE ' + e(fmt(r.mse_start)) + '　' : ''}MSE <b>${e(fmt(r.mse))}</b>　MSE0（M=0）${e(fmt(r.mse0))}　引擎 ${e(r.engine)}　${e(r.n_iter)} 次迭代　入射角 ${e(r.angles.join('°, '))}°</p>
 <h2>模型</h2><table><tr><th></th><th>名稱</th><th>厚度</th></tr>${layers}</table>
 <h2>擬合參數</h2><p>數值單位：${pMode === 'report' ? '報告（Drude → ωp、Γ、ρ、τ；Lorentz → E0、γ、Δε；Pole → 位置、Δε₁(0)；誤差由 ±90% 與相關矩陣換算）' : 'WVASE（和 WVASE 畫面相同的名稱、單位、數值）'}</p><table><tr><th>參數</th><th>值</th><th>±90% FOM</th><th>±90% 統計誤差</th><th>Profile 90% 區間</th></tr>${params}</table>
-<p style="font-size:12px;color:#555">FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同），有穿透 T 時常偏小。統計誤差 = 1.65·σ，σ 由只除以量測 σ 的殘差依擬合實際權重推算（sandwich 共變異數），有 T 時比 FOM 準。</p>
+<p style="font-size:12px;color:#555">FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同），設了角度／波長權重或有穿透 T 時常偏小。統計誤差 = 1.65·σ，σ 由只除以量測 σ 的殘差依擬合實際權重推算（sandwich 共變異數），有權重或 T 時比 FOM 準。「無法決定」：參數和別的參數簡併或不影響資料，誤差不是 0 而是無法估計。</p>
 <h2>相關係數矩陣</h2>${corr}<h2>圖</h2>${imgs.join('')}
 <h2>模型 JSON</h2><pre style="font-size:11px;white-space:pre-wrap">${e(JSON.stringify(model))}</pre></body></html>`;
 }
