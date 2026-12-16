@@ -374,28 +374,29 @@ def wvase_statistics(fun: Optional[Callable], x, lo, hi, mse: float,
         r0 = fun(x)
         J, _ = numerical_jacobian(fun, x, r0, np.asarray(lo, float), np.asarray(hi, float),
                                   deriv_inc)
-    alpha = J.T @ J
     n = x.size
-    if n == 0 or not np.all(np.isfinite(alpha)):
+    if n == 0 or J.size == 0 or not np.all(np.isfinite(J)):
         nan_v = np.full(n, np.nan)
         nan_m = np.full((n, n), np.nan)
         return {'fom90': nan_v, 'stderr': nan_v.copy(), 'correlation': nan_m,
                 'covariance': nan_m.copy(), 'singular': True}
+    # 直接對 J 做 SVD 求 (J^T J)^-1 = V Σ^-2 V^T，避免顯式組裝 J^T J 平方條件數
     try:
-        sv = np.linalg.svd(alpha, compute_uv=False)
-        ill_cond = (sv.size == 0 or sv[0] <= 0.0 or sv[-1] <= 1e-12 * sv[0])
+        _, sv, vt = np.linalg.svd(J, full_matrices=False)
     except np.linalg.LinAlgError:
-        ill_cond = True
-    if ill_cond:
-        C = np.linalg.pinv(alpha, rcond=1e-12)
+        nan_v = np.full(n, np.nan)
+        nan_m = np.full((n, n), np.nan)
+        return {'fom90': nan_v, 'stderr': nan_v.copy(), 'correlation': nan_m,
+                'covariance': nan_m.copy(), 'singular': True}
+    if sv.size == 0 or sv[0] <= 0.0:
+        C = np.zeros((n, n), dtype=float)
         singular = True
     else:
-        try:
-            C = np.linalg.inv(alpha)
-            singular = False
-        except np.linalg.LinAlgError:
-            C = np.linalg.pinv(alpha, rcond=1e-12)
-            singular = True
+        cutoff = 1e-12 * sv[0]
+        singular = (sv.size < n) or bool(sv[-1] <= cutoff)
+        safe_sv = np.where(sv > cutoff, sv, 1.0)
+        inv_s2 = np.where(sv > cutoff, 1.0 / (safe_sv * safe_sv), 0.0)
+        C = (vt.T * inv_s2) @ vt
     diag = np.clip(np.diag(C), 0, None)
     fom = 1.65 * mse * np.sqrt(diag)
     d = np.sqrt(np.where(diag > 0, diag, np.nan))

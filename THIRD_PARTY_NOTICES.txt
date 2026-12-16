@@ -1,6 +1,6 @@
 THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 
-ellipsofit is licensed under the GNU General Public License v3.0 (GPL-3.0).
+ellipsofit is licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
 The standalone offline distribution bundles or relies on the following
 third-party open-source software and public scientific data, each governed by
 its respective license:

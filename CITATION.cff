@@ -8,7 +8,7 @@ authors:
   - name: "shu-xiao"
 repository-code: "https://github.com/shu-xiao/ellipsofit"
 url: "https://shu-xiao.github.io/ellipsofit/"
-license: GPL-3.0
+license: GPL-3.0-or-later
 keywords:
   - ellipsometry
   - spectroscopic-ellipsometry

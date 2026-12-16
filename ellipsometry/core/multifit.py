@@ -186,6 +186,15 @@ class MultiFitter(Fitter):
             len(self._vary_names(params)),
         )
 
+    def _eval_global_mse(self, p_fit, residual_fn, n_vary: int) -> float:
+        """覆寫 Fitter._eval_global_mse：多樣品擬合使用 _joint_mse，避免呼叫單樣品 _forward。"""
+        if residual_fn == self._residual_both:
+            return self._joint_mse(p_fit, n_vary)
+        r = residual_fn(p_fit)
+        if not np.all(np.isfinite(r)):
+            return float('nan')
+        return float(np.sqrt(np.sum(r ** 2) / max(r.size - n_vary, 1)))
+
     def _joint_mse(self, params, nvarys):
         rE, rT = [], []
         for k, f in enumerate(self.fitters):

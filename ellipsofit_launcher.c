@@ -13,6 +13,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wchar.h>
 
 static void show_error(const wchar_t *msg) {
     MessageBoxW(NULL, msg, L"ellipsofit", MB_OK | MB_ICONERROR);
@@ -44,16 +45,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nSho
     *last_sep = L'\0';
 
     wchar_t pythonw[MAX_PATH];
-    if (wsprintfW(pythonw, L"%ls\\python\\pythonw.exe", exe_path) <= 0 ||
+    int n_py = _snwprintf(pythonw, MAX_PATH, L"%ls\\python\\pythonw.exe", exe_path);
+    pythonw[MAX_PATH - 1] = L'\0';
+    if (n_py < 0 || n_py >= MAX_PATH ||
         GetFileAttributesW(pythonw) == INVALID_FILE_ATTRIBUTES) {
-        show_error(L"找不到 python\\pythonw.exe，請確認獨立安裝包完整解壓。");
+        show_error(L"找不到 python\\pythonw.exe（或安裝路徑過長），請確認獨立安裝包完整解壓。");
         return 1;
     }
 
     wchar_t script[MAX_PATH];
-    if (wsprintfW(script, L"%ls\\webapp\\desktop.py", exe_path) <= 0 ||
+    int n_sc = _snwprintf(script, MAX_PATH, L"%ls\\webapp\\desktop.py", exe_path);
+    script[MAX_PATH - 1] = L'\0';
+    if (n_sc < 0 || n_sc >= MAX_PATH ||
         GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) {
-        show_error(L"找不到 webapp\\desktop.py，請確認安裝目錄完整。");
+        show_error(L"找不到 webapp\\desktop.py（或安裝路徑過長），請確認安裝目錄完整。");
         return 1;
     }
 

@@ -476,11 +476,16 @@ def _calculate_nonideal(layers, wavelength_nm, aoi_deg_list, compute_transmissio
     for shift, wb in b_axis:
         wl_k = _shifted_wl(wl, shift, nk_cache)
         nk_table = [_nk_cached(ly.material, wl_k, nk_cache) for ly in layers]
+        ne_table = [ly.material.n_complex_e(wl_k) if hasattr(ly.material, 'n_complex_e') else None
+                    for ly in layers]
+        if not any(ne is not None for ne in ne_table):
+            ne_table = None
         for (scale, wt), lys in zip(t_axis, scaled_layers):
             res = _calculate_vectorized(
                 lys, nk_table, wl_k, flat_aois,
                 compute_transmission=compute_transmission, compute_R=False,
                 n_back=n_back, first_frac=first_frac, nk_cache=nk_cache,
+                ne_table=ne_table,
             )
             w_tb = wt * wb
             if n_a == 1:

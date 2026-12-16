@@ -478,11 +478,17 @@ function resolveMaterialSpec(layers, index, seen) {
 function epsilonOf(spec, wl) {
   if (typeof spec === 'string') {
     if (spec === 'air') return wl.map(() => C(1, 0));
+    if (spec.toLowerCase() === 'sapphire_uniaxial' || spec.toLowerCase() === 'al2o3_uniaxial') {
+      throw new Unsupported('JS 核心不支援單軸材料 ' + spec + '，交由 Python 計算');
+    }
     const T = library[spec === 'sapphire' ? 'Sapphire_o_Sellmeier' : spec];
     if (!T) throw new Unsupported('JS 材料庫沒有 ' + spec);
     return wl.map((w) => { const nc = C(T.fn[0](w), T.fn[1](w)); return mul(nc, nc); });
   }
   const model = (spec.model || '').toLowerCase(), p = spec.params || {};
+  if (model === 'uniaxial' || model === 'polynomial_nk') {
+    throw new Unsupported('JS 核心不支援色散模型 ' + model + '，交由 Python 計算');
+  }
   if (model === 'cauchy') {
     const A = p.A ?? 1.5, B = p.B ?? 0.01, Cc = p.C ?? 0, k0 = p.k0 || 0, Bk = p.B_k || 0, le = (p.lambda_edge_nm ?? 400) / 1000;
     return wl.map((w) => { const u = w / 1000, n = A + B / u ** 2 + Cc / u ** 4, k = k0 > 0 ? k0 * Math.exp(Bk * (1 / u - 1 / le)) : 0; const nc = C(n, k); return mul(nc, nc); });
@@ -1093,10 +1099,23 @@ function prepare(R, Tdat, job) {
 function toLayers(cfg) {
   return cfg.layers.map((L) => ({name: L.name, material: L.material, thickness: L.thickness === 'infinite' || L.thickness == null ? Infinity : +L.thickness, coherent: L.coherent !== false}));
 }
+function _expandFitPath(mat, path) {
+  if (!path.includes('[*]')) return [path];
+  const [prefix, rest] = path.split('[*]', 2);
+  const src = (mat.params && Array.isArray(mat.params[prefix])) ? mat.params[prefix]
+    : (Array.isArray(mat[prefix]) ? mat[prefix] : null);
+  if (!src) return [path];
+  return src.map((_, idx) => `${prefix}[${idx}]${rest}`);
+}
 function varyNames(cfg) {
   const out = [];
   cfg.layers.forEach((L, i) => {
-    const m = L.material; if (m && typeof m === 'object') for (const f of m.fit || []) out.push(`L${i}__${f}`);
+    const m = L.material;
+    if (m && typeof m === 'object') {
+      for (const f of m.fit || []) {
+        for (const exp of _expandFitPath(m, f)) out.push(`L${i}__${exp}`);
+      }
+    }
     if (L.fit_thickness) out.push(`L${i}__thickness`);
   });
   for (const f of (cfg.model_options || {}).fit || []) out.push('MO__' + f);
@@ -1121,11 +1140,20 @@ function simulate(job, R, Tdat) {
     {nBack: back, firstFrac: mo.first_reflection ?? 1, wantT: T != null, thkuni: mo.thickness_nonuniformity});
   // WVASE MSE（fitter._compute_wvase_mse，不含 %Depol）
   const w = (cfg.fit || {}).weighting || {}, M = varyNames(cfg).length;
+  const safeSig = (v, fb) => (v != null && isFinite(v) && v > 0) ? v : fb;
+  const defSp = safeSig(w.sigma_psi, 1), defSd = safeSig(w.sigma_delta, 1);
   let s2 = 0, nE = 0;
   d.wavelength.forEach((_, i) => d.angles.forEach((_, j) => {
-    const sp = d.sigma_psi ? d.sigma_psi[i][j] : (w.sigma_psi ?? 1), sd = d.sigma_delta ? d.sigma_delta[i][j] : (w.sigma_delta ?? 1);
-    const dd = ((((res.delta[i][j] - d.delta[i][j] + 180) % 360) + 360) % 360) - 180;
-    s2 += ((res.psi[i][j] - d.psi[i][j]) / sp) ** 2 + (dd / sd) ** 2; nE += 2;
+    const pm = d.psi[i][j], dm = d.delta[i][j];
+    const sp = safeSig(d.sigma_psi ? d.sigma_psi[i][j] : null, defSp);
+    const sd = safeSig(d.sigma_delta ? d.sigma_delta[i][j] : null, defSd);
+    if (pm != null && isFinite(pm) && isFinite(res.psi[i][j])) {
+      s2 += ((res.psi[i][j] - pm) / sp) ** 2; nE += 1;
+    }
+    if (dm != null && isFinite(dm) && isFinite(res.delta[i][j])) {
+      const dd = ((((res.delta[i][j] - dm + 180) % 360) + 360) % 360) - 180;
+      s2 += (dd / sd) ** 2; nE += 1;
+    }
   }));
   let mse2 = s2 / Math.max(nE - M, 1);
   if (T && res.T) {
