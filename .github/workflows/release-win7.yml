@@ -37,7 +37,7 @@ jobs:
           Compress-Archive -Path dist\ellipsofit -DestinationPath dist\ellipsofit-win7-x64-portable.zip -Force
 
       - name: Upload portable artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ellipsofit-win7-x64-portable
           path: dist/ellipsofit-win7-x64-portable.zip
