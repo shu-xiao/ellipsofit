@@ -1239,7 +1239,7 @@ async function run(kind, opt = {}) {
    saveRecord(r);
   }
   $('runInfo').textContent = kind === 'fit'
-   ? `完成：${r.mse_start != null ? `MSE ${fmt(r.mse_start)} → ${fmt(r.mse)}，` : ''}${r.n_iter} 次迭代，${r.elapsed.toFixed(1)} 秒，停止原因 ${r.stop_reason || r.message}` + ((r.auto_thickness || []).length ? `。起始厚度自動估計：${r.auto_thickness.map(a => `${model.layers[a.layer].name || 'L' + a.layer} ${fmt(a.start)} nm`).join('、')}` : '')
+   ? `完成：${r.mse_start != null ? `MSE ${fmt(r.mse_start)} → ${fmt(r.mse)}，` : ''}${r.n_iter} 次迭代，${r.elapsed.toFixed(1)} 秒，停止原因 ${r.stop_reason || r.message}${num(r.polish_iter, 0) > 0 ? `（之後用準確導數精修 ${num(r.polish_iter, 0)} 步）` : ''}` + ((r.auto_thickness || []).length ? `。起始厚度自動估計：${r.auto_thickness.map(a => `${model.layers[a.layer].name || 'L' + a.layer} ${fmt(a.start)} nm`).join('、')}` : '')
    : `模型計算完成（${((performance.now()-t0)/1000).toFixed(2)} 秒${r.engine === 'js' ? '，JS 核心' : ''}）`;
   showResult();
  } catch(e) {
@@ -3127,8 +3127,9 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  const box = $('bgExtraNote');
  if (myGen !== autoGen || !box || !bestCand) return;
  const curMse = (lastRes && lastRes.kind === 'fit' && lastRes.mse != null) ? lastRes.mse : bestCand.mse;
- if (!(curMse > 2.0)) {
-  box.textContent = `已收斂（MSE ${fmt(curMse)} ≤ 2.0），略過背景進階變體測試。`;
+ // 門檻同 autofit.EXTRA_VARIANTS_MSE（擬合收斂後會用準確導數精修，MSE 比舊版低一些，由 2.0 降到 1.5）
+ if (!(curMse > 1.5)) {
+  box.textContent = `已收斂（MSE ${fmt(curMse)} ≤ 1.5），略過背景進階變體測試。`;
   return;
  }
  busy = true; setButtons();
