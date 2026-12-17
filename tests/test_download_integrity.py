@@ -48,7 +48,10 @@ def test_win7_pip_install_requires_hashes_for_every_package():
     for name in ('requirements-win7.txt', 'requirements-win7-pandas.txt'):
         assert name in PS1
         text = (ROOT / name).read_text(encoding='utf-8')
-        reqs = re.findall(r'^([A-Za-z0-9_.-]+)==(\S+)\s*\\\n\s+--hash=sha256:([0-9a-f]{64})\s*$', text, re.M)
+        # 每個套件至少一行 --hash；多個雜湊（pip 允許，每行結尾接 \）也接受，但最後一行不能再接 \
+        reqs = re.findall(r'^([A-Za-z0-9_.-]+)==(\S+)\s*\\\n'
+                          r'(?:[ \t]+--hash=sha256:[0-9a-f]{64}[ \t]*\\\n)*'
+                          r'[ \t]+--hash=sha256:([0-9a-f]{64})[ \t]*$', text, re.M)
         lines = [ln for ln in text.splitlines() if ln and not ln.lstrip().startswith(('#', '--hash'))]
         assert len(reqs) == len(lines) and reqs, name
     core = (ROOT / 'requirements-win7.txt').read_text(encoding='utf-8').lower()

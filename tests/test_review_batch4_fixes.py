@@ -112,7 +112,7 @@ const out = {
 };
 console.log(JSON.stringify(out));
 """
-    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True)
     res = json.loads(p.stdout)
     assert res['tempK'] == 'R'
     assert res['tempC'] == 'R'
@@ -141,7 +141,7 @@ const ex = dig.buildDarknessMap(rgba, W, H, {excludeRed: true});
 const keep = dig.buildDarknessMap(rgba, W, H, {excludeRed: false});
 console.log(JSON.stringify({ex: ex[10 * W + 10], keep: keep[10 * W + 10]}));
 """
-    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True)
     res = json.loads(p.stdout)
     assert res['ex'] == 0
     assert res['keep'] > 20

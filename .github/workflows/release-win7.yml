@@ -27,13 +27,20 @@ jobs:
           PYTHONNOUSERSITE: "1"
           PYTHONPATH: ""
         run: |
+          # 外部程式失敗時 pwsh 不會自己停，後面成功的指令還會蓋掉 $LASTEXITCODE，
+          # 結果殘缺的 ZIP 照樣上傳；每一步都檢查
           powershell -ExecutionPolicy Bypass -File .\build_win7_portable.ps1 -SkipZip
+          if ($LASTEXITCODE) { Write-Error "build_win7_portable.ps1 失敗（$LASTEXITCODE）"; exit $LASTEXITCODE }
           if ((Test-Path .\ellipsofit.rc) -and (Test-Path .\ellipsofit.ico)) {
             rc /nologo /fo ellipsofit.res ellipsofit.rc
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             cl /nologo /O2 /W4 /DUNICODE /D_UNICODE ellipsofit_launcher.c ellipsofit.res /Fe:dist\ellipsofit\ellipsofit.exe user32.lib /link /SUBSYSTEM:WINDOWS
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } elseif (Test-Path .\ellipsofit_launcher.c) {
             cl /nologo /O2 /W4 /DUNICODE /D_UNICODE ellipsofit_launcher.c /Fe:dist\ellipsofit\ellipsofit.exe user32.lib /link /SUBSYSTEM:WINDOWS
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+          if (-not (Test-Path dist\ellipsofit\ellipsofit.exe)) { Write-Error '缺少 ellipsofit.exe'; exit 1 }
           Compress-Archive -Path dist\ellipsofit -DestinationPath dist\ellipsofit-win7-x64-portable.zip -Force
 
       - name: Upload portable artifact

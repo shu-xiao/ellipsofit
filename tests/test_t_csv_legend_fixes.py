@@ -59,7 +59,7 @@ def test_wvase_pt_never_auto_divides_100(tmp_path):
             f"eval(fs.readFileSync({json.dumps(str(WEB / 'core.js'))}, 'utf8'));\n"
             f"console.log(JSON.stringify(self.EFCore.parseTransmission({json.dumps(p_pct.read_text(encoding='utf-8'))})));\n"
         )
-        js = json.loads(subprocess.check_output([shutil.which('node'), '-e', script], text=True))
+        js = json.loads(subprocess.check_output([shutil.which('node'), '-e', script], text=True, encoding='utf-8'))
         assert js['unit'] == 'fraction'
         np.testing.assert_allclose(js['T'], [32.5, 18.0], rtol=1e-9)
 

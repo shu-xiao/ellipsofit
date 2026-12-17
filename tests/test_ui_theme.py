@@ -63,5 +63,5 @@ def test_theme_toggle_tokens_and_js_syntax():
         for i, code in enumerate(scripts):
             p = Path(td) / f"s{i}.js"
             p.write_text(code, encoding="utf-8")
-            proc = subprocess.run([node, "--check", str(p)], capture_output=True, text=True)
+            proc = subprocess.run([node, "--check", str(p)], capture_output=True, text=True, encoding='utf-8')
             assert proc.returncode == 0, f"JS syntax error in inline script #{i}:\n{proc.stderr}"

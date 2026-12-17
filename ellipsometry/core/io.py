@@ -497,6 +497,18 @@ def _fast_load(path: Path, comment: str = '%', skip_blank: bool = True) -> pd.Da
             continue
         cleaned.append(s.replace(',', ' '))
 
+    # 資料前可以有好幾行文字（例如「Sample X」再一行「nm T」）：只留最接近資料的那行當 header。
+    # 舊版只認第一行，第二行文字被當成資料，float('nm') 報錯（JS 端則讀得進來，兩邊不一致）
+    def _is_numeric_line(s: str) -> bool:
+        try:
+            [float(t) for t in s.split()]
+            return True
+        except ValueError:
+            return False
+    first_num = next((i for i, s in enumerate(cleaned) if s and _is_numeric_line(s)), None)
+    if first_num is not None and first_num > 1:
+        cleaned = cleaned[first_num - 1:]
+
     has_header = False
     if cleaned:
         tokens = cleaned[0].split()
@@ -614,6 +626,15 @@ class _NumpyTable:
 # 內部：WVASE 長格式（多 AOI 區段）
 # =============================================================================
 
+def _wvase_to_tmm_delta(delta):
+    """WVASE 慣例 Δ（0–360°）→ 內部 tmm 慣例（[-180, 180]）：Δ_tmm = 180° − Δ_WVASE
+
+    所有反射讀檔（WVASE 原始檔、長／寬格式、Ψ/Δ 分開檔預設）都假設檔案是 WVASE 慣例，
+    和畫面顯示、匯出一致：讀進來再存出去，Δ 不變。
+    """
+    return (180.0 - np.asarray(delta, dtype=float) + 180.0) % 360.0 - 180.0
+
+
 def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     """讀 WVASE 長格式：每個 AOI 一個區段，以 '% AOI = xx' 標記"""
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -670,6 +691,7 @@ def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     angles = [aoi for aoi, _ in parsed]
     psi = np.column_stack([rows[:, 1] for _, rows in parsed])    # (Nw, Nangle)
     delta = np.column_stack([rows[:, 2] for _, rows in parsed])
+    delta = _wvase_to_tmm_delta(delta)
 
     # 誤差欄（若有）
     sigma_psi = sigma_delta = None
@@ -1067,6 +1089,7 @@ def _read_wvase_wide(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     wavelength = df[wavelength_col].to_numpy()
     psi = np.column_stack([df[cols['psi'][a]].to_numpy() for a in angles])
     delta = np.column_stack([df[cols['delta'][a]].to_numpy() for a in angles])
+    delta = _wvase_to_tmm_delta(delta)
 
     sigma_psi = sigma_delta = None
     if set(cols['sigma_psi'].keys()) == set(angles):

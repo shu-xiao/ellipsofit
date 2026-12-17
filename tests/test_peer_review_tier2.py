@@ -99,7 +99,7 @@ const spec = {{model: 'gen_osc', layer: {{e1_offset: 0}}, oscillators: [{{type: 
 const out = EFCore.epsilonOf(spec, wl);
 console.log(JSON.stringify(out));
 """
-    proc = subprocess.run([node, "-e", js_code], capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "-e", js_code], capture_output=True, text=True, encoding='utf-8', check=True)
     js_eps = json.loads(proc.stdout)
     js_re = np.array([c["re"] for c in js_eps])
     js_im = np.array([c["im"] for c in js_eps])
