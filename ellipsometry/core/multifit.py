@@ -47,6 +47,7 @@ class MultiFitResult:
     mse_start: float = float('nan')                # 起始參數的聯合 MSE（與 mse 同定義）
     params_stat90: Optional[dict] = None           # 統計誤差（90%），見 fitter.statistical_errors
     params_stat90_ar1: Optional[dict] = None       # 同上加 AR(1) 殘差自相關修正（非 WVASE 定義）
+    params_stat90_hc3: Optional[dict] = None       # 同上，HC3 逐點變異數（非 WVASE 定義）
     params_undetermined: list = field(default_factory=list)  # 資料無法決定的參數（誤差為 NaN）
 
 
@@ -277,7 +278,7 @@ class MultiFitter(Fitter):
         mse = self._joint_mse(params_fit, len(names))
         mse0 = self._joint_mse(params_fit, 0)
 
-        fom = corr = stat = stat_ar1 = None
+        fom = corr = stat = stat_ar1 = stat_hc3 = None
         undetermined = []
         if compute_stats and names:
             nv = len(names)
@@ -323,6 +324,8 @@ class MultiFitter(Fitter):
             stat = dict(zip(names, se['stat90']))
             if 'stat90_ar1' in se:
                 stat_ar1 = dict(zip(names, se['stat90_ar1']))
+            if 'stat90_hc3' in se:
+                stat_hc3 = dict(zip(names, se['stat90_hc3']))
             und = np.asarray(st['undetermined']) | np.asarray(se['undetermined'])
             undetermined = [n for n, u in zip(names, und) if u]
 
@@ -354,6 +357,8 @@ class MultiFitter(Fitter):
                                if n.startswith(_prefix(k))} or None,
                 params_stat90_ar1={n[len(_prefix(k)):]: v for n, v in (stat_ar1 or {}).items()
                                    if n.startswith(_prefix(k))} or None,
+                params_stat90_hc3={n[len(_prefix(k)):]: v for n, v in (stat_hc3 or {}).items()
+                                   if n.startswith(_prefix(k))} or None,
                 params_undetermined=[n[len(_prefix(k)):] for n in undetermined
                                      if n.startswith(_prefix(k))],
                 engine=self.engine, stop_reason=info['reason'],
@@ -374,6 +379,7 @@ class MultiFitter(Fitter):
             n_param=len(names), n_iter=info['n_iter'],
             params={n: p.value for n, p in params_fit.items()},
             params_fom90=fom, params_stat90=stat, params_stat90_ar1=stat_ar1,
+            params_stat90_hc3=stat_hc3,
             params_undetermined=undetermined, correlation=corr, corr_names=names if corr is not None else None,
             samples=samples, sample_names=self.sample_names, couplings=self.couplings,
             global_results=global_results, global_alternatives=list(self.global_alternatives),

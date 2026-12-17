@@ -142,6 +142,8 @@ def test_multisample_reports_stat90():
     assert set(r.params_stat90) == set(r.params_fom90)
     assert all(np.isfinite(v) and v > 0 for v in r.params_stat90.values())
     assert set(r.samples[1].params_stat90) == {'L1__thickness'}
+    assert set(r.params_stat90_hc3) == set(r.params_stat90)
+    assert set(r.samples[1].params_stat90_hc3) == {'L1__thickness'}
     # 有 T：厚度的統計誤差大於 WVASE FOM
     assert r.params_stat90['S0__L1__thickness'] > r.params_fom90['S0__L1__thickness']
 
@@ -172,3 +174,50 @@ def test_stat90_uses_actual_psi_delta_scatter():
     old = f.fit(verbose=False)
     ratio = [new.params_stat90[k] / old.params_stat90[k] for k in new.params_stat90]
     assert max(abs(r - 1) for r in ratio) > 0.05, ratio
+
+
+def test_statistical_errors_hc3_matches_formula():
+    """HC3（線性模型解析解）：B = Σ X_iᵀX_i e_i²/(1−h_i)²，X = aJ，e = a·u，h = 槓桿"""
+    rng = np.random.default_rng(7)
+    t = np.linspace(0, 1, 40)
+    J = np.c_[np.ones_like(t), t]
+    y = 1.0 + t + rng.normal(0, 1, t.size) * (0.02 + 0.2 * t)
+    a = np.where(t > 0.5, 3.0, 1.0)
+    x = np.linalg.lstsq(a[:, None] * J, a * y, rcond=None)[0]
+
+    def fun(xx):
+        return J @ xx - y
+    u = fun(x)
+    X = a[:, None] * J
+    Hi = np.linalg.inv(X.T @ X)
+    h = np.einsum('ij,jk,ik->i', X, Hi, X)
+    e = a * u / (1 - h)
+    cov = Hi @ (X.T @ ((e * e)[:, None] * X)) @ Hi
+    st = statistical_errors(fun, x, [-np.inf] * 2, [np.inf] * 2, a, np.zeros(t.size, int), 2)
+    np.testing.assert_allclose(st['stat90_hc3'], 1.65 * np.sqrt(np.diag(cov)), rtol=1e-5)
+
+
+def test_stat90_hc3_reported_and_close_to_stat90_for_white_noise():
+    """白雜訊、σ 正確：HC3 與 stat90 接近（MultiFitter 的回傳見 test_multisample_reports_stat90）"""
+    d, _ = generate_data(metal_cfg(20.0), WL, ANG, include_T=False, seed=5, **{
+        k: v for k, v in NOISE.items() if k != 'noise_T'})
+    r = Fitter(metal_cfg(20.0), d, None).fit(verbose=False)
+    assert set(r.params_stat90_hc3) == set(r.params_stat90)
+    ratio = [r.params_stat90_hc3[k] / r.params_stat90[k] for k in r.params_stat90]
+    assert max(abs(q - 1) for q in ratio) < 0.15, ratio
+
+
+def test_stat90_hc3_follows_noise_varying_with_wavelength():
+    """σ 欄寫定值，實際雜訊 UV 端 3 倍、IR 端 0.3 倍：stat90 假設同組雜訊相同而偏窄
+    （MC 覆蓋率約 0.73–0.80），HC3 依各點殘差推算而變寬（MC 約 0.89–0.92，見慢測試）"""
+    d, _ = generate_data(metal_cfg(20.0), WL, ANG, include_T=False, seed=1,
+                         sigma_psi=NOISE['noise_psi'], sigma_delta=NOISE['noise_delta'])
+    prof = np.interp(WL, [WL.min(), WL.max()], [3.0, 0.3])[:, None]
+    rng = np.random.default_rng(11)
+    d.psi = d.psi + rng.normal(0, 1, d.psi.shape) * NOISE['noise_psi'] * prof
+    d.delta = d.delta + rng.normal(0, 1, d.delta.shape) * NOISE['noise_delta'] * prof
+    c = metal_cfg(20.0)
+    c['layers'][1]['thickness'] = 21.0
+    r = Fitter(c, d, None).fit(verbose=False)
+    ratio = [r.params_stat90_hc3[k] / r.params_stat90[k] for k in r.params_stat90]
+    assert min(ratio) > 1.15, ratio
