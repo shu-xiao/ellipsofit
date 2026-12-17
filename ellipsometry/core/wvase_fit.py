@@ -87,7 +87,7 @@ def numerical_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
 
 def adaptive_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
                       lo: np.ndarray, hi: np.ndarray, h0: float = 1e-3,
-                      levels: int = 5, rtol: float = 1e-7) -> tuple:
+                      levels: int = 5, rtol: float = 1e-7, scale_floor: bool = True) -> tuple:
     """誤差估計用的準確 Jacobian：中央差分 + 逐欄動態步長（步長減半 + Richardson 外插）
 
     不是 WVASE 的作法。WVASE 的 FOM 直接用迭代那組 0.001 前向差分（Vol2 11-8、式 11.26），
@@ -114,6 +114,8 @@ def adaptive_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
         # h0·|x| 會小到被捨入誤差吃掉
         span0 = hi[k] - lo[k]
         s_k = 1e-3 * span0 if (np.isfinite(span0) and span0 > 0) else 1.0
+        if not scale_floor:            # 精修（polish）沿用原本步長，不改變擬合軌跡
+            s_k = abs(x[k]) if x[k] != 0 else 1.0
         h = h0 * max(abs(x[k]), s_k)
         if not np.isfinite(h) or h <= 0:
             continue
@@ -377,7 +379,7 @@ def wvase_lm(fun: Callable, x0, lo, hi,
             reason = 'min_mse'
             break
         if jac_mode == 'adaptive':
-            J, n_extra = adaptive_jacobian(fun, x, r, lo, hi, h0=deriv_inc)
+            J, n_extra = adaptive_jacobian(fun, x, r, lo, hi, h0=deriv_inc, scale_floor=False)
         else:
             J, n_extra = numerical_jacobian(fun, x, r, lo, hi, deriv_inc)
         nfev += n_extra
