@@ -105,7 +105,7 @@ console.log(JSON.stringify({
   rectFinite,
 }));
 """
-    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True)
     res = json.loads(p.stdout)
     assert res['csvRes']['formulaEq'].startswith('"\'=')
     assert res['csvRes']['formulaPlus'] == "'+1+1"

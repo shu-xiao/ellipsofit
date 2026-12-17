@@ -29,7 +29,7 @@ def test_classify_data_file_r_t_and_split():
         f"const cases = {json.dumps(cases)};\n"
         "console.log(JSON.stringify(cases.map(([n, t]) => self.EFCore.classifyDataFile(n, t))));\n"
     )
-    got = json.loads(subprocess.check_output([shutil.which('node'), '-e', script], text=True))
+    got = json.loads(subprocess.check_output([shutil.which('node'), '-e', script], text=True, encoding='utf-8'))
     assert got == [c[2] for c in cases]
 
 

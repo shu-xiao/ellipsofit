@@ -77,7 +77,7 @@ def test_wide_extra_data_columns_js(tmp_path):
     runner = tmp_path / 'run.js'
     runner.write_text(JS, encoding='utf-8')
     out = json.loads(subprocess.check_output(
-        [shutil.which('node'), str(runner), str(ROOT / 'webapp' / 'core.js'), str(inp)], text=True))
+        [shutil.which('node'), str(runner), str(ROOT / 'webapp' / 'core.js'), str(inp)], text=True, encoding='utf-8'))
     assert out['wl'] == [400, 500]
     assert [r[0] for r in out['psi']] == [20, 21]
     # 欄數不足時要明確報錯，不能靜默讀到 0 個波長

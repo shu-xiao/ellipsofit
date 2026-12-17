@@ -84,7 +84,7 @@ for (const pt of traced.points) {
 const rmse = Math.sqrt(sq / Math.max(1, cnt));
 console.log(JSON.stringify({maxCornerErr, nPts: traced.points.length, rmse}));
 """
-    out = subprocess.check_output([shutil.which('node'), '-e', script, str(WEB / 'digitize.js')], text=True)
+    out = subprocess.check_output([shutil.which('node'), '-e', script, str(WEB / 'digitize.js')], text=True, encoding='utf-8')
     res = json.loads(out)
     assert res['maxCornerErr'] < 5.0, res
     assert res['nPts'] >= 30, res

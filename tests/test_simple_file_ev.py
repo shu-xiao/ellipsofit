@@ -27,7 +27,7 @@ def _node_eval(js_expr: str, payload: dict):
         f"const inp = {json.dumps(payload)};\n"
         f"console.log(JSON.stringify(({js_expr})(self.EFCore, inp)));\n"
     )
-    out = subprocess.check_output([node, '-e', script], text=True)
+    out = subprocess.check_output([node, '-e', script], text=True, encoding='utf-8')
     return json.loads(out)
 
 
