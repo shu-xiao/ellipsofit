@@ -158,3 +158,62 @@ def test_coverage_tauc_lorentz_near_90deg_psi():
     for nm, a, b in zip(names, cs, cf):
         print(f'  {nm:>22}: stat90 {a:.3f}   FOM90(WVASE) {b:.3f}')
     assert np.all((cs > LO) & (cs < HI)), dict(zip(names, cs))
+
+
+# ---- σ 欄和實際雜訊不符：stat90 依「樣品 × {Ψ, Δ, %Depol, T}」各自估雜訊 ----
+# 舊版橢偏整組一個變異數：Ψ 實際 0.01、Δ 實際 0.3（σ 欄 0.05／0.1）時覆蓋率 0.85–0.95 亂跳；
+# 多樣品雜訊差 4 倍時 0.75（雜訊大的樣品）／1.00（乾淨的樣品）。分組後都回到約 90%。
+@pytest.mark.parametrize('with_T', [False, True])
+def test_coverage_psi_delta_noise_differs_from_sigma(with_T):
+    import warnings
+    truth = {'L1__thickness': 20.0, 'L1__oscillators_0__amp': 60.0,
+             'L1__oscillators_0__br': 0.8, 'L1__oscillators_1__amp': 8.0}
+    hit = []
+    for s in range(N):
+        d, T = generate_data(metal_cfg(20.0), WL, ANG, include_T=with_T, seed=1,
+                             sigma_psi=NOISE['noise_psi'], sigma_delta=NOISE['noise_delta'],
+                             sigma_T=NOISE['noise_T'])
+        rng = np.random.default_rng(9000 + s)
+        d.psi = d.psi + rng.normal(0, 0.01, d.psi.shape)
+        d.delta = d.delta + rng.normal(0, 0.3, d.delta.shape)
+        if with_T:
+            T.T = T.T + rng.normal(0, NOISE['noise_T'], T.T.shape)
+        c = metal_cfg(20.0)
+        c['layers'][1]['thickness'] = 21.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r = Fitter(c, d, T if with_T else None).fit(verbose=False)
+        dev = np.array([abs(r.params[k] - truth[k]) for k in truth])
+        hit.append(dev <= np.array([r.params_stat90[k] for k in truth]))
+    cs = np.mean(hit, axis=0)
+    names = [k.split('__', 1)[1] for k in truth]
+    print(f'\nΨ/Δ noise ≠ σ  T={with_T}  n={N}: ' + '  '.join(f'{a} {b:.3f}' for a, b in zip(names, cs)))
+    assert np.all((cs > LO) & (cs < HI)), dict(zip(names, cs))
+
+
+def test_coverage_multisample_different_noise():
+    import warnings
+    from ellipsometry.core.multifit import MultiFitter
+    from test_multisample import ANG as ANG_M, WL as WL_M, film_cfg
+    truth = {'S0__L1__thickness': 15.0, 'S1__L1__thickness': 45.0, 'S0__L1__oscillators_0__amp': 4.0}
+    noise = [(0.04, 0.10), (0.01, 0.025)]           # σ 欄兩個樣品都寫 0.02／0.05
+    hit = []
+    for s in range(N):
+        samples = []
+        for k, (d_true, d_start) in enumerate([(15.0, 20.0), (45.0, 40.0)]):
+            data, _ = generate_data(film_cfg(d_true, 4.0), WL_M, ANG_M, seed=1,
+                                    sigma_psi=0.02, sigma_delta=0.05)
+            rng = np.random.default_rng(20000 + 2 * s + k)
+            data.psi = data.psi + rng.normal(0, noise[k][0], data.psi.shape)
+            data.delta = data.delta + rng.normal(0, noise[k][1], data.delta.shape)
+            samples.append({'config': film_cfg(d_start, 3.5), 'data': data})
+        mf = MultiFitter(samples, couplings=[{'param': 'S1__L1__oscillators_0__amp',
+                                              'to': 'S0__L1__oscillators_0__amp'}])
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r = mf.fit(verbose=False)
+        dev = np.array([abs(r.params[k] - truth[k]) for k in truth])
+        hit.append(dev <= np.array([r.params_stat90[k] for k in truth]))
+    cs = np.mean(hit, axis=0)
+    print(f'\nmulti-sample noise ×4  n={N}: ' + '  '.join(f'{a} {b:.3f}' for a, b in zip(truth, cs)))
+    assert np.all((cs > LO) & (cs < HI)), dict(zip(truth, cs))

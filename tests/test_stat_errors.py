@@ -144,3 +144,31 @@ def test_multisample_reports_stat90():
     assert set(r.samples[1].params_stat90) == {'L1__thickness'}
     # 有 T：厚度的統計誤差大於 WVASE FOM
     assert r.params_stat90['S0__L1__thickness'] > r.params_fom90['S0__L1__thickness']
+
+
+def test_stat_variance_groups_layout():
+    """stat90 的雜訊分組：Ψ、Δ、T 各一組，順序與 _stat_parts_raw 的 u_E、u_T 相同"""
+    d, T = generate_data(metal_cfg(20.0), WL, ANG, include_T=True, seed=3,
+                         noise_psi=0.05, noise_delta=0.1, noise_T=0.002)
+    f = Fitter(metal_cfg(20.0), d, T)
+    u_E, _, u_T, _ = f._stat_parts_raw(f.params)
+    g = f._stat_var_groups(u_E.size, u_T.size)
+    n = d.psi.size
+    assert g.size == u_E.size + u_T.size
+    assert (g[:n] == 0).all() and (g[n:2 * n] == 1).all() and (g[2 * n:] == 3).all()
+
+
+def test_stat90_uses_actual_psi_delta_scatter():
+    """σ 欄寫 Ψ 0.05／Δ 0.1，實際 Ψ 雜訊小很多、Δ 大很多：分組估計讓 stat90 跟著實際散布，
+    合併成一組則兩邊互相平均。比較兩種分組的 stat90 有明顯差異（方向由 MC 驗證，見慢測試）"""
+    d, _ = generate_data(metal_cfg(20.0), WL, ANG, include_T=False, seed=1,
+                         sigma_psi=0.05, sigma_delta=0.1)
+    rng = np.random.default_rng(4)
+    d.psi = d.psi + rng.normal(0, 0.01, d.psi.shape)
+    d.delta = d.delta + rng.normal(0, 0.3, d.delta.shape)
+    new = Fitter(metal_cfg(20.0), d, None).fit(verbose=False)
+    f = Fitter(metal_cfg(20.0), d, None)
+    f._stat_var_groups = lambda a, b: None          # 舊行為：橢偏整組一個變異數
+    old = f.fit(verbose=False)
+    ratio = [new.params_stat90[k] / old.params_stat90[k] for k in new.params_stat90]
+    assert max(abs(r - 1) for r in ratio) > 0.05, ratio

@@ -120,3 +120,16 @@ def test_depolarization_data_used_in_fit():
     assert r.depol_fit is not None and r.depol_fit.shape == data.psi.shape
     off = Fitter({**cfg, 'fit': {**cfg['fit'], 'fit_depolarization': False}}, data)
     assert not off.use_depol
+
+
+def test_joint_stat_variance_groups_per_sample(two_samples):
+    """多樣品 stat90 的雜訊分組：樣品 k 的 Ψ/Δ 為 4k + {0, 1}"""
+    samples = [{'config': film_cfg(15, 4.0), 'data': two_samples[0]},
+               {'config': film_cfg(45, 4.0), 'data': two_samples[1]}]
+    mf = MultiFitter(samples)
+    u_E, _, u_T, _ = mf._stat_parts_raw(mf.params)
+    g = mf._joint_var_groups(u_E.size, 0)
+    assert u_T is None and g.size == u_E.size
+    n0, n1 = two_samples[0].psi.size, two_samples[1].psi.size
+    assert list(np.unique(g[:2 * n0])) == [0, 1] and list(np.unique(g[2 * n0:])) == [4, 5]
+    assert g.size == 2 * (n0 + n1)
