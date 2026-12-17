@@ -190,3 +190,16 @@ def test_auto_thickness_refines_best_grid_points():
     assert auto[0][1] == pytest.approx(40.0, abs=0.5)
     with pytest.raises(ValueError):
         thickness_scan(m, d, T, 1, 1.0, 2000.0, n=3, max_iter=1, refine_from='bogus')
+
+
+def test_grid_candidates_include_neighbours_of_best():
+    """格點排序被捨入擾動、真正谷底那一格掉到第 4 名時，仍會因為是最低格點的鄰點被細修"""
+    from ellipsometry.core.advanced import _grid_candidates
+    # 26 nm（index 6）最低；真值附近的 44.7 nm（index 7）只排第 4
+    mse = [71.4, 61.5, 59.3, 57.2, 50.5, 50.6, 50.0, 51.5, 583.9, 925.1]
+    assert int(np.argsort(mse)[3]) == 7
+    cand = _grid_candidates(mse, 3)
+    assert cand == [6, 4, 5, 7]               # 前 3 名 + 最低格點的鄰點（5 已在內、補 7）
+    assert _grid_candidates(mse, 0) == []
+    assert _grid_candidates([np.nan, 2.0, np.nan], 3) == [1]   # 非有限值不當候選
+    assert _grid_candidates([1.0, 2.0, 3.0], 3) == [0, 1, 2]   # 端點：只有一側鄰點

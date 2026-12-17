@@ -286,6 +286,27 @@ def pbp_with_kk(config: dict, data: EllipsometryData, layer: int, progress=None)
 # 3. 厚度掃描（MSE 地圖）
 # ---------------------------------------------------------------------------
 
+def _grid_candidates(mse, refine: int) -> list:
+    """厚度掃描 refine_from='grid' 的細修候選：MSE 最低的 refine 個格點 ∪ 最低格點的左右鄰點
+
+    對數格點間距大（例如 26、44.8 nm），真正的谷底常落在兩格點之間；格點迭代數少時
+    兩邊 MSE 很接近，誰進前幾名取決於 CPU／BLAS 的捨入（CI 的 Python 3.8 曾只挑 26 nm
+    一側、細修停在 28.8 nm，真值 40 nm）。把最低點兩側都放進來，排序怎麼抖都會試到。
+    """
+    mse = np.asarray(mse, dtype=float)
+    if refine <= 0:
+        return []
+    order = [int(i) for i in np.argsort(mse, kind='stable') if np.isfinite(mse[i])]
+    if not order:
+        return []
+    nb = [j for j in (order[0] - 1, order[0] + 1) if 0 <= j < mse.size and np.isfinite(mse[j])]
+    cand = []
+    for i in order[:refine] + nb:
+        if i not in cand:
+            cand.append(i)
+    return cand
+
+
 def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | None, layer: int,
                    lo: float, hi: float, n: int = 25, log: bool = False, max_iter: int = 20,
                    progress=None, refine: int = 3, refine_iter: int | None = None,
@@ -347,7 +368,7 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
             if (i == 0 or mse[i] <= mse[i - 1]) and (i == len(grid) - 1 or mse[i] <= mse[i + 1])]
     mins.sort(key=lambda i: mse[i])
     if refine_from == 'grid':
-        cand = [int(i) for i in np.argsort(mse, kind='stable')[:refine]]
+        cand = _grid_candidates(mse, refine)
     elif refine_from == 'minima':
         cand = mins[:refine]
     else:
@@ -371,11 +392,12 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
                     params={k: pf[k].value for k in pf})
 
     refined = {}
+    refine_errors = []
     for rank, i in enumerate(cand):
         try:
             refined[i] = _refine(i, rank)
-        except Exception:
-            pass
+        except Exception as e:      # 單一候選失敗不中斷掃描，但記下來（以前直接吞掉）
+            refine_errors.append({'thickness': float(grid[i]), 'error': f'{type(e).__name__}: {e}'})
     minima = []
     for i in mins:
         m = {'thickness': float(grid[i]), 'mse': float(mse[i]), 'params': params[i]}
@@ -416,7 +438,8 @@ def thickness_scan(config: dict, data: EllipsometryData, T: TransmissionData | N
             pass
     return {'thickness': grid.tolist(), 'mse': mse.tolist(), 'minima': minima,
             'best': best.get('refined_thickness', best['thickness']),
-            'best_mse': best.get('refined_mse', best['mse']), 'best_params': best['params']}
+            'best_mse': best.get('refined_mse', best['mse']), 'best_params': best['params'],
+            'refined_from': [float(grid[i]) for i in cand], 'refine_errors': refine_errors}
 
 
 # ---------------------------------------------------------------------------
