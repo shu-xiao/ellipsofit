@@ -205,6 +205,21 @@ class MultiFitter(Fitter):
             return None, None
         return series, order
 
+    def _joint_var_groups(self, n_E: int, n_T: int):
+        """stat90 的雜訊變異數分組：樣品 k 的 Ψ/Δ/%Depol/T 為 4k + {0,1,2,3}（順序同 u_E、u_T）"""
+        sizes = getattr(self, '_sub_stat_sizes', None)
+        if not sizes or len(sizes) != len(self.fitters):
+            return None
+        gE, gT = [], []
+        for k, (f, (nE_k, nT_k)) in enumerate(zip(self.fitters, sizes)):
+            g = f._stat_var_groups(nE_k, nT_k)
+            if g is None:
+                return None
+            gE.append(g[:nE_k] + 4 * k)
+            gT.append(g[nE_k:] + 4 * k)
+        out = np.concatenate(gE + gT)
+        return out if out.size == n_E + n_T else None
+
     def _wvase_stat_residual(self, params):
         rE, rT = [], []
         for k, f in enumerate(self.fitters):
@@ -299,6 +314,9 @@ class MultiFitter(Fitter):
             fom = dict(zip(names, st['fom90']))
             corr = st['correlation']
             series, order = self._joint_stat_series(u_E0.size, 0 if u_T0 is None else u_T0.size)
+            vg = self._joint_var_groups(u_E0.size, 0 if u_T0 is None else u_T0.size)
+            if vg is not None and vg.size == u0.size:
+                group = vg                     # 樣品 × {Ψ, Δ, %Depol, T} 各自估雜訊
             J_acc, _ = adaptive_jacobian(fun_u, x, u0, lo, hi, h0=deriv_inc)   # stat90 用準確 J
             se = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_acc,
                                     series=series, order=order)

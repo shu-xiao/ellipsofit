@@ -937,7 +937,10 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
 
     fun_u : x → 只除以 σ 的殘差 u（不乘任何權重）；若已提供 u0 與 J 則可為 None
     a     : 最佳化器在每一點用的振幅權重（目標函數 = Σ a_i² u_i²）
-    group : 每一點屬於哪一組（橢偏 / T）；各組雜訊變異數 v_g = Σ_g u² / (N_g − M)
+    group : 每一點屬於哪一組；各組雜訊變異數 v_g = Σ_g u² / dof_g 各自估計。
+            Fitter／MultiFitter 傳「樣品 × {Ψ, Δ, %Depol, T}」：使用者給的 σ_Ψ:σ_Δ 比例不對、
+            或多樣品品質不同時，每組用自己的實際散布，誤差棒不會一邊偏寬一邊偏窄。
+            分組對不上時退回 _combine_stat_parts 的「橢偏 / T」兩組。
 
     J = ∂u/∂x，W = diag(a²)，V = diag(v)：
         H = Jᵀ W J，B = Jᵀ W V W J，Cov = H⁻¹ B H⁻¹
@@ -1514,6 +1517,14 @@ class Fitter:
             key_T = wl[self._T_ok]
         return sid, key, sid_T, key_T
 
+    def _stat_var_groups(self, n_E: int, n_T: int):
+        """stat90 的雜訊變異數分組：0 = Ψ、1 = Δ、2 = %Depol、3 = T（順序同 u_E、u_T）；對不上回 None"""
+        lay = self._stat_series(n_E, n_T)
+        if lay is None:
+            return None
+        na = self.data.psi.shape[1]
+        return np.concatenate([np.asarray(lay[0]) // na, np.asarray(lay[2]) // na]).astype(int)
+
     def _combined_fit_stats(self, params_fit, names, mse_wvase: float) -> tuple:
         """單次計算無權重殘差 Jacobian J_u，同時產出 WVASE Fit|Stats 與 sandwich 統計誤差（省 50% TMM 呼叫）"""
         nv = len(names)
@@ -1550,6 +1561,9 @@ class Fitter:
         if lay is not None:
             series = np.concatenate([lay[0], lay[2]])
             order = np.concatenate([lay[1], lay[3]])
+        vg = self._stat_var_groups(int(u_E0.size), n_T)
+        if vg is not None and vg.size == u0.size:
+            group = vg
         # FOM90（WVASE）用上面的前向差分 J；stat90 另算準確 J（見 adaptive_jacobian）
         J_acc, _ = adaptive_jacobian(fun_u, x, u0, lo, hi, h0=deriv_inc)
         stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_acc,
@@ -1559,7 +1573,11 @@ class Fitter:
     def _statistical_errors(self, params_fit, names) -> dict:
         """統計誤差（見 statistical_errors）；u 用 _stat_parts_raw，權重與最佳化器一致"""
         nv = len(names)
-        _, a, group = _combine_stat_parts(*self._stat_parts_raw(params_fit), nv)
+        u_E0, a_E, u_T0, a_T = self._stat_parts_raw(params_fit)
+        _, a, group = _combine_stat_parts(u_E0, a_E, u_T0, a_T, nv)
+        vg = self._stat_var_groups(int(u_E0.size), 0 if u_T0 is None else int(u_T0.size))
+        if vg is not None and vg.size == group.size:
+            group = vg                      # 與 _combined_fit_stats 同一套分組
 
         def u_of(p):
             return _combine_stat_parts(*self._stat_parts_raw(p), nv)[0]
