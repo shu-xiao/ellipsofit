@@ -131,7 +131,7 @@ console.log('CORE_PR6_OK');
 """,
         encoding="utf-8",
     )
-    proc = subprocess.run(["node", str(runner)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", str(runner)], capture_output=True, text=True, encoding='utf-8', check=True)
     assert "CORE_PR6_OK" in proc.stdout
 
 

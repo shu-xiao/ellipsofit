@@ -1,14 +1,37 @@
-name: Nightly slow tests
+name: Slow tests
 
-# 每晚跑 PR CI 不跑的慢測試（pytest -m slow，例如 ±90% 誤差棒的 Monte Carlo 覆蓋率）。
-# 19:00 UTC = 台北 03:00。也可以在 Actions 頁面手動執行。
+# 跑一般 CI 不跑的慢測試（pytest -m slow，例如 ±90% 誤差棒的 Monte Carlo 覆蓋率，約 10 分鐘）。
+# 程式碼沒變就不跑：只在 PR、或 push 到 main（含 PR 合併）且動到下面這些路徑時觸發；
+# 只改文件、網頁樣式不會跑。也可以在 Actions 頁面手動執行（可選分支）。
+# 舊版是每晚排程，程式碼一樣也照跑，所以改掉。
 on:
-  schedule:
-    - cron: '0 19 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'ellipsometry/**'
+      - 'tests/**'
+      - 'materials/**'
+      - 'requirements.txt'
+      - 'pyproject.toml'
+      - '.github/workflows/nightly.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ellipsometry/**'
+      - 'tests/**'
+      - 'materials/**'
+      - 'requirements.txt'
+      - 'pyproject.toml'
+      - '.github/workflows/nightly.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# 同一個分支／PR 連續推送時，只跑最新那次
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   slow:

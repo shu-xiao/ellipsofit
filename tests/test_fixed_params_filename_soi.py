@@ -96,6 +96,6 @@ console.log('OK');
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "check_fixed.js"
         p.write_text(script, encoding="utf-8")
-        proc = subprocess.run([node, str(p)], capture_output=True, text=True)
+        proc = subprocess.run([node, str(p)], capture_output=True, text=True, encoding='utf-8')
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "OK"

@@ -149,5 +149,5 @@ console.log('LIGHT_OK');
     )
     if shutil.which("node") is None:
         pytest.skip("node not installed")
-    proc = subprocess.run(["node", str(runner)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", str(runner)], capture_output=True, text=True, encoding='utf-8', check=True)
     assert "LIGHT_OK" in proc.stdout

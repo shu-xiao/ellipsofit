@@ -65,7 +65,7 @@ def test_global_search_ignores_nan_first_start(monkeypatch):
     f = Fitter(cfg, data)
     call_idx = {'n': 0}
 
-    def fake_local(res_fn, p0, max_iter, abort_check, verbose):
+    def fake_local(res_fn, p0, max_iter, abort_check, verbose, polish=None):
         out = p0.copy()
         out['L1__thickness'].value = 20.0 + 15.0 * call_idx['n']
         return out, {}
@@ -112,7 +112,7 @@ const out = {
 };
 console.log(JSON.stringify(out));
 """
-    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True)
     res = json.loads(p.stdout)
     assert res['tempK'] == 'R'
     assert res['tempC'] == 'R'
@@ -141,7 +141,7 @@ const ex = dig.buildDarknessMap(rgba, W, H, {excludeRed: true});
 const keep = dig.buildDarknessMap(rgba, W, H, {excludeRed: false});
 console.log(JSON.stringify({ex: ex[10 * W + 10], keep: keep[10 * W + 10]}));
 """
-    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True)
     res = json.loads(p.stdout)
     assert res['ex'] == 0
     assert res['keep'] > 20

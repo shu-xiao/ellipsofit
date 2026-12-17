@@ -35,11 +35,20 @@
 - Boidin et al. 2016, Thin Solid Films 615, 11
 - 文件覆蓋：250-2500 nm
 - 實際下載：424 點，300–18003 nm
+- 已截斷為 300–2500 nm（來源有效範圍 250–2500 nm）：原檔 2500 nm 以外是外插（k 全為 0、
+  10.6 µm 附近 n 掉到 0.58，違反 KK），不是量測值，已刪除。若重新執行 download_materials.py
+  需再截斷一次。
 
-### Palik：Querry
-- Querry 1985 (Palik Handbook ch.)
-- 文件覆蓋：200 nm-200 um
-- 實際下載：550 點，210–12500 nm
+### Palik：Querry-o
+- Querry 1985, Optical constants (CRDEC-CR-85034)，單晶藍寶石 o 光（refractiveindex.info `Al2O3/nk/Querry-o.yml`）
+- 文件覆蓋：210 nm-55 um
+- 實際下載：612 點，210–55556 nm
+- ⚠️ 可見光 k≈0.02（實際藍寶石 k≈0，等於 1 mm 基板完全不透光），n 比 Malitson 低約 0.015；
+  只適合紅外。可見光／近紅外的藍寶石基板請用 `sapphire`（= `Sapphire_o_Sellmeier`，Malitson）。
+- 資料修正：原檔有 11 列 k < 0（210–280 nm 共 8 列、27.8–29.4 µm 共 3 列；非物理，
+  為來源表內的負值），已一律夾成 k = 0，n 不變。
+- 舊版 `Al2O3_Palik.csv` 經查是**金屬鋁**的 Querry 資料（@500 nm n=0.668、k=5.168），
+  當年 `Al2O3/nk/Querry.yml` 路徑取回錯檔，已以本筆取代。
 
 ## TiO2
 
@@ -65,10 +74,12 @@
 - 文件覆蓋：188-1937 nm
 - 實際下載：49 點，188–1937 nm
 
-### Palik：Hagemann
-- Hagemann et al. 1975 (Palik Handbook ch.)
+### Hagemann：Hagemann（`Au_Hagemann.csv`，舊名 `Au_Palik.csv`）
+- Hagemann, Gudat & Kunz 1975, J. Opt. Soc. Am. 65, 742
 - 文件覆蓋：1.24nm-249um
 - 實際下載：149 點，0–248000 nm
+- ⚠️ 不是 Palik 手冊的金表。可見光點很稀疏（620→827→1240 nm），@633 nm n=0.48，
+  J&C 0.18、Olmon 0.17、McPeak 0.14，約高 3 倍；可見光請用 `Au`（McPeak）或 `Au_JC`。
 
 ## Al
 

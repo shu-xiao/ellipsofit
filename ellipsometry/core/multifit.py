@@ -21,8 +21,8 @@ import lmfit
 import numpy as np
 
 from .fitter import (Fitter, FitResult, _combine_rt_residuals,
-                     _combine_stat_parts, statistical_errors)
-from .wvase_fit import WVASE_FIT_DEFAULTS, numerical_jacobian, wvase_statistics
+                     _combine_stat_parts, fix_param_at, statistical_errors)
+from .wvase_fit import WVASE_FIT_DEFAULTS, adaptive_jacobian, numerical_jacobian, wvase_statistics
 
 
 @dataclass
@@ -47,6 +47,7 @@ class MultiFitResult:
     mse_start: float = float('nan')                # 起始參數的聯合 MSE（與 mse 同定義）
     params_stat90: Optional[dict] = None           # 統計誤差（90%），見 fitter.statistical_errors
     params_stat90_ar1: Optional[dict] = None       # 同上加 AR(1) 殘差自相關修正（非 WVASE 定義）
+    params_stat90_hc3: Optional[dict] = None       # 同上，HC3 逐點變異數（非 WVASE 定義）
     params_undetermined: list = field(default_factory=list)  # 資料無法決定的參數（誤差為 NaN）
 
 
@@ -205,6 +206,21 @@ class MultiFitter(Fitter):
             return None, None
         return series, order
 
+    def _joint_var_groups(self, n_E: int, n_T: int):
+        """stat90 的雜訊變異數分組：樣品 k 的 Ψ/Δ/%Depol/T 為 4k + {0,1,2,3}（順序同 u_E、u_T）"""
+        sizes = getattr(self, '_sub_stat_sizes', None)
+        if not sizes or len(sizes) != len(self.fitters):
+            return None
+        gE, gT = [], []
+        for k, (f, (nE_k, nT_k)) in enumerate(zip(self.fitters, sizes)):
+            g = f._stat_var_groups(nE_k, nT_k)
+            if g is None:
+                return None
+            gE.append(g[:nE_k] + 4 * k)
+            gT.append(g[nE_k:] + 4 * k)
+        out = np.concatenate(gE + gT)
+        return out if out.size == n_E + n_T else None
+
     def _wvase_stat_residual(self, params):
         rE, rT = [], []
         for k, f in enumerate(self.fitters):
@@ -250,19 +266,27 @@ class MultiFitter(Fitter):
         params_init = self.params
         global_results = None
         mse_start = self._joint_mse(params_init, len(self._vary_names(params_init)))
+        user_bounds = {n: (p.min, p.max) for n, p in params_init.items()}
         if self.global_cfg is not None or self.method == 'differential_evolution':
             params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
         self.global_alternatives = []
         if self.global_cfg is not None:
             params_init, global_results = self._global_search(
                 residual_fn, params_init, abort_check, verbose)
+            # 自動補的 bounds 只供全域搜索用；最後的局部 LM 還原使用者原本的 bounds
+            if self.method != 'differential_evolution':
+                params_init = params_init.copy()
+                for n, (lo0, hi0) in user_bounds.items():
+                    if n in params_init:
+                        params_init[n].min, params_init[n].max = lo0, hi0
+                        params_init[n].value = min(max(params_init[n].value, lo0), hi0)
         params_fit, info = self._local_fit(residual_fn, params_init, self.max_iter,
                                            abort_check, verbose)
         names = self._vary_names(params_fit)
         mse = self._joint_mse(params_fit, len(names))
         mse0 = self._joint_mse(params_fit, 0)
 
-        fom = corr = stat = stat_ar1 = None
+        fom = corr = stat = stat_ar1 = stat_hc3 = None
         undetermined = []
         if compute_stats and names:
             nv = len(names)
@@ -299,11 +323,17 @@ class MultiFitter(Fitter):
             fom = dict(zip(names, st['fom90']))
             corr = st['correlation']
             series, order = self._joint_stat_series(u_E0.size, 0 if u_T0 is None else u_T0.size)
-            se = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u,
+            vg = self._joint_var_groups(u_E0.size, 0 if u_T0 is None else u_T0.size)
+            if vg is not None and vg.size == u0.size:
+                group = vg                     # 樣品 × {Ψ, Δ, %Depol, T} 各自估雜訊
+            J_acc, _ = adaptive_jacobian(fun_u, x, u0, lo, hi, h0=deriv_inc)   # stat90 用準確 J
+            se = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_acc,
                                     series=series, order=order)
             stat = dict(zip(names, se['stat90']))
             if 'stat90_ar1' in se:
                 stat_ar1 = dict(zip(names, se['stat90_ar1']))
+            if 'stat90_hc3' in se:
+                stat_hc3 = dict(zip(names, se['stat90_hc3']))
             und = np.asarray(st['undetermined']) | np.asarray(se['undetermined'])
             undetermined = [n for n, u in zip(names, und) if u]
 
@@ -335,6 +365,8 @@ class MultiFitter(Fitter):
                                if n.startswith(_prefix(k))} or None,
                 params_stat90_ar1={n[len(_prefix(k)):]: v for n, v in (stat_ar1 or {}).items()
                                    if n.startswith(_prefix(k))} or None,
+                params_stat90_hc3={n[len(_prefix(k)):]: v for n, v in (stat_hc3 or {}).items()
+                                   if n.startswith(_prefix(k))} or None,
                 params_undetermined=[n[len(_prefix(k)):] for n in undetermined
                                      if n.startswith(_prefix(k))],
                 engine=self.engine, stop_reason=info['reason'],
@@ -355,6 +387,7 @@ class MultiFitter(Fitter):
             n_param=len(names), n_iter=info['n_iter'],
             params={n: p.value for n, p in params_fit.items()},
             params_fom90=fom, params_stat90=stat, params_stat90_ar1=stat_ar1,
+            params_stat90_hc3=stat_hc3,
             params_undetermined=undetermined, correlation=corr, corr_names=names if corr is not None else None,
             samples=samples, sample_names=self.sample_names, couplings=self.couplings,
             global_results=global_results, global_alternatives=list(self.global_alternatives),
@@ -375,7 +408,7 @@ class MultiFitter(Fitter):
         has_expr = any(q.expr for q in base.values())
         for v in values:
             p0 = base.copy()
-            p0[param].set(value=float(v), vary=False)
+            fix_param_at(p0[param], v)
             if has_expr:
                 p0.update_constraints()
             p_fit, _ = self._local_fit(self._residual_both, p0, max_iter, None, False)

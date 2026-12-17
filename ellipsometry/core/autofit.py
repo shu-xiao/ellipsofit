@@ -336,8 +336,10 @@ def _max_corr(r):
     if c is None or len(c) < 2:
         return 0.0
     c = np.abs(np.array(c, dtype=float))
+    # 無法決定的參數在相關矩陣中是 NaN 列：視為完全簡併（1.0），不能被 nanmax 略過
+    c[np.isnan(c)] = 1.0
     np.fill_diagonal(c, 0.0)
-    return float(np.nanmax(c))
+    return float(np.max(c))
 
 
 def _read_back(r, idx, e1, oscs):
@@ -1025,7 +1027,9 @@ def staged_drude_lorentz(cfg, data, T, film_index=1, n_lorentz=2, progress=None,
         e1b, ob = fit_to_eps(E[ok], eps, e1, oscs)
         try:
             rb, thkb, e1b, ob = _full_fit(cfg, idx, data, T, thk, e1b, ob, say, f'{tag}（逐點校正）')
-            cands.append(_candidate(f'{tag}（逐點 ε 校正後）', rb, thkb, e1b, ob))
+            cb = _candidate(f'{tag}（逐點 ε 校正後）', rb, thkb, e1b, ob)
+            cb['aic'] = _aic(rb)          # 沒有 aic 會被當成 inf 排到最後、也算不出 dAIC
+            cands.append(cb)
             if rb.mse < r.mse:
                 r, thk, e1, oscs = rb, thkb, e1b, ob
         except Exception as ex:
@@ -1507,6 +1511,10 @@ def _max_corr_quick(r, idx) -> float:
     if c is None or names is None or len(c) < 2:
         return _max_corr(r)
     c = np.abs(np.array(c, dtype=float))
+    # 這裡刻意略過 NaN（和 _max_corr 不同）：Quick 的無法決定參數幾乎都是振幅掉到 0 的振盪器，
+    # 已由「停在邊界」燈號與「去掉振幅為 0 的振盪器」變體處理。若把 NaN 當 1.0，那個起點會被
+    # 判成完全簡併而落選，去掉死振盪器的變體就不會出現；NaN 是否出現又取決於 SVD 門檻，
+    # 不同 CPU／BLAS 結果不同（CI 3.11/3.12 曾因此失敗）。
     np.fill_diagonal(c, 0.0)
     pair = {f'L{idx}__e1_offset', f'L{idx}__poles__uv__magnitude'}
     for i, a in enumerate(names):
@@ -1741,8 +1749,12 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         starts = sorted(set(np.round(np.geomspace(g / 2, g * 2, 5), 2).tolist()) | {round(g, 2)})
         thk_bounds = (max(0.1, g / 10), g * 10)
     else:
-        # 沒填厚度：金屬起點只試 100 nm 以內（再厚就擬不出厚度），其他類別 200 nm 以內
-        starts = np.round(np.geomspace(1.0, METAL_THK_LIMIT if material == 'metal' else 200.0, 8), 1).tolist()
+        # 沒填厚度：金屬起點只試 100 nm 以內（再厚就擬不出厚度）；
+        # 其他類別涵蓋到厚度上限 1000 nm（原本只到 200 nm，600 nm 的膜會停在 ~198 nm）
+        if material == 'metal':
+            starts = np.round(np.geomspace(1.0, METAL_THK_LIMIT, 8), 1).tolist()
+        else:
+            starts = np.round(np.geomspace(1.0, 1000.0, 12), 1).tolist()
         thk_bounds = (0.1, 1000.0)   # 沒填厚度：上限 1 µm
 
     # ---- 超薄 + 材料庫：固定 ε，只擬厚度 ----
@@ -2028,6 +2040,12 @@ def _wavelength_residual_profile(cfg: dict, data: EllipsometryData, T: Optional[
     return data.wavelength, rms
 
 
+# 背景進階變體（表面粗糙層等）的觸發門檻：基準 MSE 超過才試。原本 2.0；wvase 引擎改成收斂後
+# 用準確導數精修（見 wvase_fit.WVASE_FIT_DEFAULTS['polish']）後，同樣欠擬合的 MSE 會再低一些
+# （含 6 nm 粗糙層的無雜訊金屬膜：平面模型 2.x → 1.72），門檻跟著降到 1.5。網頁 index.html 同一個值。
+EXTRA_VARIANTS_MSE = 1.5
+
+
 @_reports_errors(raise_if_empty=False)   # 背景變體是選用的，全部失敗也只回報、不中斷
 def quick_extra_variants(cfg: dict, data: EllipsometryData,
                          T: Optional[TransmissionData] = None,
@@ -2040,9 +2058,9 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                          max_iter: Optional[int] = None) -> dict:
     """Quick Auto fit 第二階段（背景條件變體）：僅在基本／已套用解仍欠擬合時觸發。
 
-    不改變第一階段速度（好擬的資料 MSE ≤ 2.0 直接略過，零額外耗時）。
+    不改變第一階段速度（好擬的資料 MSE ≤ EXTRA_VARIANTS_MSE（1.5）直接略過，零額外耗時）。
     條件觸發順序（one-at-a-time，不做排列組合）：
-      1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA）：thk ≥ 5 nm 且 MSE > 2.0
+      1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA）：thk ≥ 5 nm 且 MSE > EXTRA_VARIANTS_MSE（1.5）
       2. 欠擬合補 1 個關鍵振盪器（MSE > 3.0）：
          - metal：在最大殘差能量處補 +1 Lorentz
          - semiconductor：補 +1 Drude（尚未含 Drude 時，救 TCO／高摻雜）
@@ -2065,9 +2083,9 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
     base_mse = float(base_cand.get('mse') or 0.0)
     base_aic = float(base_cand.get('aic') or 0.0)
     base_thk = float(base_cand.get('thickness') or 0.0)
-    if base_mse <= 2.0:
+    if base_mse <= EXTRA_VARIANTS_MSE:
         return {'candidates': [], 'tested': [], 'skipped': True,
-                'reason': f'MSE 已夠好（{base_mse:.2f} ≤ 2.0）', 'elapsed': 0.0}
+                'reason': f'MSE 已夠好（{base_mse:.2f} ≤ {EXTRA_VARIANTS_MSE}）', 'elapsed': 0.0}
 
     idx = int(film_index)
     name = _CLASS_NAME.get(material, material)
@@ -2159,10 +2177,10 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
         )
         return c
 
-    # ---- 1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA，thk ≥ 5 nm 且 MSE > 2.0）----
+    # ---- 1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA，thk ≥ 5 nm 且 MSE > EXTRA_VARIANTS_MSE）----
     prev_mat = base_cfg['layers'][idx - 1].get('material') if idx > 0 else None
     has_rough_above = isinstance(prev_mat, dict) and str(prev_mat.get('model', '')).lower() == 'ema'
-    if base_thk >= 5.0 and base_mse > 2.0 and not has_rough_above:
+    if base_thk >= 5.0 and base_mse > EXTRA_VARIANTS_MSE and not has_rough_above:
         tested.append('表面粗糙層')
         say(f'{name}（背景）：試加 50% Bruggeman 表面粗糙層')
         try:

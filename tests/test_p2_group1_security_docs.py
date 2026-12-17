@@ -20,7 +20,7 @@ needs_node = pytest.mark.skipif(shutil.which('node') is None, reason='需要 nod
 
 
 def _node(script: str) -> str:
-    r = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(['node', '-e', script], capture_output=True, text=True, encoding='utf-8', timeout=60)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
 

@@ -145,7 +145,7 @@ for (let i = 0; i < e1.length; i++) {
 }
 console.log(JSON.stringify({dtMiss, dtHit, maxDiff}));
 """
-    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+    p = subprocess.run([node, '-e', script], cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=True)
     res = json.loads(p.stdout)
     assert res['maxDiff'] == 0.0
     assert res['dtHit'] < res['dtMiss'] * 0.5

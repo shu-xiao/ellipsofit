@@ -8,3 +8,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # requirements-win7*.txt 鎖在 Win7 可攜版的 Embeddable Python 3.8.10（--require-hashes，
+    # 每個 wheel 手動核對 win_amd64 / cp38 雜湊）。Dependabot 會升到不支援 3.8 的版本
+    # （例如 numpy 2.x、pandas 2.3），還會把所有平台的雜湊一起寫進去，所以不讓它碰這兩個檔；
+    # 一般的 requirements.txt / pyproject.toml 照常更新。路徑相對於上面的 directory。
+    exclude-paths:
+      - "requirements-win7.txt"
+      - "requirements-win7-pandas.txt"
+    ignore:
+      # 備援：asteval 1.0.6 起要求 Python >= 3.10。目前只有 requirements-win7.txt 釘它
+      # （已由 exclude-paths 排除），保留這條以防 exclude-paths 沒生效時又開出升級 PR。
+      - dependency-name: "asteval"
+        versions: [">=1.0.6"]

@@ -445,7 +445,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
  </div></div>
  <h3 style="margin:18px 0 8px;font-size:18px">擬合參數</h3>
  <div class="row" style="gap:6px;align-items:center;margin-bottom:6px"><span id="pmodeL">數值單位</span><span class="seg" id="pmodeSeg" role="radiogroup" aria-labelledby="pmodeL"><button type="button" class="sm" role="radio" data-pmode="wvase" title="參數名稱、單位、數值和 WVASE 畫面一樣（Pole 強度 A eV²、Amp/En/Br 依 style）">WVASE</button><button type="button" class="sm" role="radio" data-pmode="report" title="對外報告用：Drude → ωp、Γ、ρ、τ；Lorentz → E0、γ、Δε；Gaussian → 中心、FWHM；Pole → 位置、Δε₁(0)；誤差依相關矩陣傳遞">報告</button></span><span class="note" id="pmodeNote" style="margin:0"></span></div>
- <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num" title="90% FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同，可直接對照）。設了角度／波長權重或有穿透 T 時常偏小（WVASE 的定義假設權重剛好等於 1/σ²），這時看統計誤差；標 ⚠ 的列 FOM 比統計誤差小超過 15%。顯示「無法決定」：這個參數和別的參數簡併，或完全不影響資料">± 90% FOM</th><th class="num" title="90% 統計誤差 = 1.65·σ：σ 由只除以量測 σ 的殘差，依擬合實際用的權重推算（sandwich 共變異數）。沒有權重也沒有 T 時和 FOM 相同；有權重或 T 時比 FOM 準。殘差沿波長有明顯自相關時，格內另列含自相關修正的值（AR(1)，非 WVASE 定義），這時以它為準">± 90% 統計誤差</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="5" class="note">尚未擬合</td></tr></tbody></table></div>
+ <div class="scroll"><table id="ptab"><thead><tr><th>參數</th><th class="num">值</th><th class="num" title="90% FOM = 1.65·MSE·√C_ii（和 WVASE 的定義相同，可直接對照）。設了角度／波長權重或有穿透 T 時常偏小（WVASE 的定義假設權重剛好等於 1/σ²），這時看統計誤差；標 ⚠ 的列 FOM 比統計誤差小超過 15%。顯示「無法決定」：這個參數和別的參數簡併，或完全不影響資料">± 90% FOM</th><th class="num" title="90% 統計誤差 = 1.65·σ：σ 由只除以量測 σ 的殘差，依擬合實際用的權重推算（sandwich 共變異數）。沒有權重也沒有 T 時和 FOM 相同；有權重或 T 時比 FOM 準。殘差沿波長有明顯自相關時，格內另列含自相關修正的值（AR(1)，非 WVASE 定義），這時以它為準。同一組（Ψ 或 Δ 或 T）內雜訊明顯不均（例如 UV 端較大）時，另列逐點雜訊的值（HC3，非 WVASE 定義），這時以它為準">± 90% 統計誤差</th><th class="num">起始值</th></tr></thead><tbody><tr><td colspan="5" class="note">尚未擬合</td></tr></tbody></table></div>
  <div class="row" style="margin-top:8px"><button class="sm" id="copyRes" disabled>複製結果（文字）</button><button class="sm" id="copyCurve" disabled>複製擬合曲線（CSV）</button></div>
  <div class="panel" id="e12Box" style="margin-top:10px;padding:10px 12px">
   <div style="font-weight:600;margin-bottom:6px">匯出薄膜 ε₁、ε₂</div>
@@ -1239,7 +1239,7 @@ async function run(kind, opt = {}) {
    saveRecord(r);
   }
   $('runInfo').textContent = kind === 'fit'
-   ? `完成：${r.mse_start != null ? `MSE ${fmt(r.mse_start)} → ${fmt(r.mse)}，` : ''}${r.n_iter} 次迭代，${r.elapsed.toFixed(1)} 秒，停止原因 ${r.stop_reason || r.message}` + ((r.auto_thickness || []).length ? `。起始厚度自動估計：${r.auto_thickness.map(a => `${model.layers[a.layer].name || 'L' + a.layer} ${fmt(a.start)} nm`).join('、')}` : '')
+   ? `完成：${r.mse_start != null ? `MSE ${fmt(r.mse_start)} → ${fmt(r.mse)}，` : ''}${r.n_iter} 次迭代，${r.elapsed.toFixed(1)} 秒，停止原因 ${r.stop_reason || r.message}${num(r.polish_iter, 0) > 0 ? `（之後用準確導數精修 ${num(r.polish_iter, 0)} 步）` : ''}` + ((r.auto_thickness || []).length ? `。起始厚度自動估計：${r.auto_thickness.map(a => `${model.layers[a.layer].name || 'L' + a.layer} ${fmt(a.start)} nm`).join('、')}` : '')
    : `模型計算完成（${((performance.now()-t0)/1000).toFixed(2)} 秒${r.engine === 'js' ? '，JS 核心' : ''}）`;
   showResult();
  } catch(e) {
@@ -1518,8 +1518,8 @@ function showResult() {
  k.push(`<div${sa ? ` title="${esc(saTip)}"` : ''}>MSE${sa ? ' <small style="font-size:12px;font-weight:500">（假設 σ）</small>' : ''}<b>${fmt(r.mse)}</b></div>`);
  if (eg != null) k.push(`<div>帶隙 E<sub>g</sub><b>${(+eg).toFixed(3)} <small style="font-size:14px;font-weight:500">eV</small></b></div>`);
  if (r.kind === 'fit') {
-  const lim = r.max_iter || num($('maxit').value, 50);
-  k.push(`<div>迭代次數<b>${r.n_iter} / ${lim}</b></div>`);
+  const lim = num(r.max_iter, 0) || num($('maxit').value, 50);
+  k.push(`<div>迭代次數<b>${num(r.n_iter, '?')} / ${lim}</b></div>`);   // 匯入的專案檔可被竄改：一律轉數字再進 innerHTML
   if (r.resid_dw != null && isFinite(r.resid_dw)) {
    const dw = +r.resid_dw, l1 = r.resid_lag1 != null && isFinite(r.resid_lag1) ? (+r.resid_lag1).toFixed(2) : '—';
    const dwWarn = dw < 1.2 ? ' style="color:var(--warn,#d97706)"' : '';
@@ -1554,8 +1554,13 @@ function showResult() {
    const fomCell = row.fixed ? '固定' : errText(e) + (fomLow ? ' <span title="FOM 比統計誤差小：設了權重或有 T 時 WVASE 的 FOM 偏小，90% 誤差請看統計誤差">⚠</span>' : '');
    const ar1 = row.direct && !row.fixed ? (r.stat90_ar1 || {})[row.key] : null;
    const ar1Big = fin(ar1) && fin(st) && ar1 > 1.2 * st;              // 殘差沿波長明顯自相關
-   const statCell = row.fixed ? '—' : errText(st) + (ar1Big ? `<br><span class="note" style="margin:0">含自相關 ± ${fmt(ar1)}</span>` : '');
-   const statTitle = fin(ar1) ? ` title="含殘差自相關修正（沿波長 AR(1)，非 WVASE 定義）：± ${fmt(ar1)}"` : '';
+   const hc3 = row.direct && !row.fixed ? (r.stat90_hc3 || {})[row.key] : null;
+   const hc3Diff = fin(hc3) && fin(st) && (hc3 > 1.2 * st || hc3 < st / 1.2);   // 同組內雜訊明顯不均（例如 UV 端較大）
+   const statCell = row.fixed ? '—' : errText(st) + (ar1Big ? `<br><span class="note" style="margin:0">含自相關 ± ${fmt(ar1)}</span>` : '')
+    + (hc3Diff ? `<br><span class="note" style="margin:0">逐點雜訊 ± ${fmt(hc3)}</span>` : '');
+   const tips = [fin(ar1) ? `含殘差自相關修正（沿波長 AR(1)，非 WVASE 定義）：± ${fmt(ar1)}` : '',
+                 fin(hc3) ? `逐點雜訊（HC3，各點用自己的殘差估變異數，非 WVASE 定義）：± ${fmt(hc3)}` : ''].filter(Boolean);
+   const statTitle = tips.length ? ` title="${tips.join('&#10;')}"` : '';
    const startCell = row.fixed ? '—' : fmt(row.start);
    return `<tr${cls ? ` class="${cls}"` : ''}><td>${esc(rowName(row))}${badge}${w ? `<br><span class="note" style="color:var(--bad);margin:0" title="停在上下限：放寬上下限或改模型；幾乎無約束／無法決定：這個參數和別的參數簡併（或不影響資料），可考慮固定或拿掉">${w}</span>` : ''}</td><td class="num">${fmt(row.value)}</td><td class="num">${fomCell}</td><td class="num"${statTitle}>${statCell}</td><td class="num">${startCell}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="note">沒有參數</td></tr>';
@@ -1573,8 +1578,8 @@ function showResult() {
 }
 $('copyRes').onclick = async () => {
  const r = lastRes; if (!r) return;
- const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差\t±90% 統計誤差（含自相關，非 WVASE）`];
- pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : errRaw(row.err.fom90)}\t${row.fixed ? '' : errRaw(row.err.stat90)}\t${row.fixed || !row.direct ? '' : (isUnd(row.err.stat90) ? '無法決定' : ((r.stat90_ar1 || {})[row.key] ?? ''))}`));
+ const lines = [`ellipsofit 擬合結果`, `${r.mse_start != null ? '起始 MSE = ' + fmt(r.mse_start) + '   ' : ''}MSE = ${fmt(r.mse)}   MSE0（M=0）= ${fmt(r.mse0)}   引擎 ${r.engine}，${r.n_iter} 次迭代`, `數值單位：${pMode === 'report' ? '報告' : 'WVASE'}`, ``, `參數\t值\t±90% FOM\t±90% 統計誤差\t±90% 統計誤差（含自相關，非 WVASE）\t±90% 統計誤差（逐點雜訊 HC3，非 WVASE）`];
+ pRows(r, pMode, true).forEach(row => lines.push(`${rowName(row)}${row.fixed ? ' (固定)' : ''}\t${row.value ?? ''}\t${row.fixed ? '固定' : errRaw(row.err.fom90)}\t${row.fixed ? '' : errRaw(row.err.stat90)}\t${row.fixed || !row.direct ? '' : (isUnd(row.err.stat90) ? '無法決定' : ((r.stat90_ar1 || {})[row.key] ?? ''))}\t${row.fixed || !row.direct ? '' : (isUnd(row.err.stat90) ? '無法決定' : ((r.stat90_hc3 || {})[row.key] ?? ''))}`));
  copyText(lines.join('\n'), '結果');
 };
 $('copyCurve').onclick = () => {
@@ -1715,11 +1720,12 @@ $('btnPl').onclick = async () => {
  $('plInfo').innerHTML = `<b>${esc(pname(p))}</b>：最佳 ${fmt(r.best)}，Profile 90% 區間 ` +
   `[${lo == null ? '掃描範圍內無下界' : fmt(lo)}, ${hi == null ? '掃描範圍內無上界' : fmt(hi)}]` +
   (w != null ? `；參數表 ±90% = ± ${fmt(w)}` : '') + `（${r.elapsed.toFixed(1)} 秒）` +
+  (r.reweighted && (v => Math.max(...v) > 1.2 * Math.min(...v))(Object.values(r.noise_scale)) ? `。<br>σ 欄與實際雜訊比例不符，已依殘差重新標定各組 σ（實際 ÷ σ：${Object.entries(r.noise_scale).map(([k, v]) => `${k} ${fmt(v)}`).join('、')}）後重擬再算 Profile，所以中心值 ${fmt(r.center)} 可能和參數表 ${fmt(r.fit_center)} 稍有不同` : '') +
   (r.bounded ? '' : '。<span class="err">至少一側沒有約束：這個參數可能和其他參數簡併，試著加範圍或固定相關的參數。</span>');
  $('plPlot').hidden = false;
- plotReact('plPlot', [{x: r.values, y: r.chi2, mode: 'lines+markers', name: 'χ²', line: {color: CF[0]}},
+ plotReact('plPlot', [{x: r.values, y: r.profile || r.chi2, mode: 'lines+markers', name: 'Δ(−2 ln L)', line: {color: CF[0]}},
   {x: [r.values[0], r.values[r.values.length - 1]], y: [r.threshold, r.threshold], mode: 'lines', name: '90% 門檻', line: {color: CD[0], dash: 'dash'}}],
-  miniLayout(pname(p), 'χ²', {showlegend: false}), {responsive: true, displaylogo: false, displayModeBar: false});
+  miniLayout(pname(p), 'Δ(−2 ln L)（Ψ、Δ、T 各自估雜訊）', {showlegend: false}), {responsive: true, displaylogo: false, displayModeBar: false});
 };
 $('btnPbp').onclick = async () => {
  $('pbpInfo').dataset.label = '逐點 n,k';
@@ -1831,8 +1837,8 @@ function reportCsv() {
  });
  if (incParams && r.kind === 'fit') {
   L.push('', '# ellipsofit 擬合參數', `# MSE,${r.mse}`, `# 迭代,${r.n_iter ?? ''}/${r.max_iter ?? ''}`, `# 數值單位,${pMode === 'report' ? '報告' : 'WVASE'}`);
-  L.push('參數,代號,值,±90% FOM,±90% 統計誤差,±90% 統計誤差（含自相關，非 WVASE）,Profile 90% 下限,Profile 90% 上限');
-  pRows(r, pMode).forEach(row => { const p = row.direct ? plRes[row.key] : null; L.push([rowName(row), row.key, row.value, errRaw(row.err.fom90), errRaw(row.err.stat90), row.direct ? (isUnd(row.err.stat90) ? '無法決定' : (r.stat90_ar1 || {})[row.key] ?? '') : '', p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
+  L.push('參數,代號,值,±90% FOM,±90% 統計誤差,±90% 統計誤差（含自相關，非 WVASE）,±90% 統計誤差（逐點雜訊 HC3，非 WVASE）,Profile 90% 下限,Profile 90% 上限');
+  pRows(r, pMode).forEach(row => { const p = row.direct ? plRes[row.key] : null; L.push([rowName(row), row.key, row.value, errRaw(row.err.fom90), errRaw(row.err.stat90), row.direct ? (isUnd(row.err.stat90) ? '無法決定' : (r.stat90_ar1 || {})[row.key] ?? '') : '', row.direct ? (isUnd(row.err.stat90) ? '無法決定' : (r.stat90_hc3 || {})[row.key] ?? '') : '', p ? p.ci90[0] : '', p ? p.ci90[1] : ''].map(csvCell).join(',')); });
  }
  const cn = r.corr_names || [];
  if (incCorr && cn.length) { L.push('', '相關矩陣', ['', ...cn.map(pname)].map(csvCell).join(',')); r.correlation.forEach((row, i) => L.push([pname(cn[i]), ...row].map(csvCell).join(','))); }
@@ -3051,7 +3057,7 @@ async function applyCandidate(ci, opt = {}) {
  }
  renderAutoCands();
  if (note) note.innerHTML = ok
-  ? `✓ ${verb} ${idTag}「${esc(c.label)}」，完整擬合完成並更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${lastRes.n_iter}/${lastRes.max_iter || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
+  ? `✓ ${verb} ${idTag}「${esc(c.label)}」，完整擬合完成並更新右側曲線與參數表（MSE ${c.mse != null ? `${fmt(c.mse)} → ` : ''}${fmt(lastRes.mse)}，迭代 ${num(lastRes.n_iter, '?')}/${num(lastRes.max_iter, 0) || getAutoIter().apply}）。` + fitAdviceText(lastRes, c) + `<div class="row" style="margin-top:6px"><button class="sm" data-apply="man">到手動建模檢視</button><button class="sm" data-apply="undo">復原到套用前</button></div>`
   : `${verb} ${idTag}「${esc(c.label)}」（右邊是候選的結果），但完整擬合沒有完成：${esc($('runInfo').textContent)}<div class="row" style="margin-top:6px"><button class="sm" data-apply="undo">復原到套用前</button></div>`;
  return ok;
 }
@@ -3127,8 +3133,9 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  const box = $('bgExtraNote');
  if (myGen !== autoGen || !box || !bestCand) return;
  const curMse = (lastRes && lastRes.kind === 'fit' && lastRes.mse != null) ? lastRes.mse : bestCand.mse;
- if (!(curMse > 2.0)) {
-  box.textContent = `已收斂（MSE ${fmt(curMse)} ≤ 2.0），略過背景進階變體測試。`;
+ // 門檻同 autofit.EXTRA_VARIANTS_MSE（擬合收斂後會用準確導數精修，MSE 比舊版低一些，由 2.0 降到 1.5）
+ if (!(curMse > 1.5)) {
+  box.textContent = `已收斂（MSE ${fmt(curMse)} ≤ 1.5），略過背景進階變體測試。`;
   return;
  }
  busy = true; setButtons();

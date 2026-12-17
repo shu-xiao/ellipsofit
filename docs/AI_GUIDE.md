@@ -54,7 +54,7 @@ python -m ellipsometry.core.fitter config.yaml
 
 ## 2. 關鍵物理與資料慣例（修改程式或解讀數值必看）
 
-1. **Δ 慣例**：WVASE 匯出檔為 $\Delta_{\text{WVASE}} = 180^\circ - \Delta_{\text{tmm}}$。`io.py` 讀檔時會自動轉為內部 `tmm` 慣例（`[-180, 180]`），顯示與匯出時再轉回 WVASE 慣例。
+1. **Δ 慣例**：WVASE 匯出檔為 $\Delta_{\text{WVASE}} = 180^\circ - \Delta_{\text{tmm}}$。`io.py` 讀檔時會自動轉為內部 `tmm` 慣例（`[-180, 180]`），顯示與匯出時再轉回 WVASE 慣例。所有反射檔（WVASE 原始檔、長／寬格式、Ψ/Δ 分開檔預設）都當成 WVASE 慣例讀；只有 Ψ/Δ 分開檔可以用 `wvase_delta=False` 指定檔案已是內部慣例。
 2. **Pole 強度**：統一採用 WVASE 定義 $A_n\ (\text{eV}^2)$，$\varepsilon_1 = A / (E_n^2 - E^2)$；IR pole 固定在 `0 eV`（$-A / E^2$）。
 3. **波長與能量換算**：全專案統一使用 `ellipsometry.core.units.HC_eVnm = 1239.841984`（`webapp/core.js` 的 `EFCore.HC` 同值）。
 4. **穿透率 `T`**：

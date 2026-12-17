@@ -61,7 +61,7 @@ for (const t of [-5, 'abc', 0, 10, 'infinite']) {
 }
 console.log(JSON.stringify(res));
 """
-    r = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=30)
+    r = subprocess.run(['node', '-e', script], capture_output=True, text=True, encoding='utf-8', timeout=30)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == ['err', 'err', 'ok', 'ok', 'ok']
 

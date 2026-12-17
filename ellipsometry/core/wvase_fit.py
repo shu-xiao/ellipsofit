@@ -28,6 +28,13 @@ WVASE_FIT_DEFAULTS = {
     'initial_lambda': 1.0,      # Marquardt λ 起始值（推論；舊版 1e-3，第一步幾乎是純 Gauss-Newton）
     'delta_mse_count': 3,       # Change in MSE 需連續成立的次數（推論）
     'bound_mode': 'fraction',   # 'fraction'：碰界只走 90%；'clip'：舊版夾回邊界
+    # 以下不是 WVASE：Marquardt 照 WVASE 停下後，改用準確 Jacobian（adaptive_jacobian）再精修。
+    # 資料有 Ψ 接近 0°／90° 的點時，0.001 前向差分的步伐方向不準，擬合在平坦谷底提早停住，
+    # 參數偏 1σ 以上（TL 薄膜 MC：Eg 偏差 +1.2σ、90% 覆蓋率 55%；精修後回到約 90%）。
+    # 只接受讓 MSE 下降的步，平滑模型上通常一步就停、結果不變。設 False 回到純 WVASE 行為。
+    'polish': True,
+    'polish_max_iter': 30,
+    'polish_delta_mse': 1e-7,
 }
 
 
@@ -42,6 +49,7 @@ class LMResult:
     history: list = field(default_factory=list)   # 每次接受步後的 MSE
     jac: Optional[np.ndarray] = None
     r: Optional[np.ndarray] = None
+    polish_iter: int = 0                            # 收斂後用準確 J 精修接受的步數（見 wvase_lm）
 
 
 def _mse(r: np.ndarray, m: int) -> float:
@@ -74,6 +82,90 @@ def numerical_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
         xk[k] += h
         J[:, k] = (fun(xk) - r0) / h
         nfev += 1
+    return J, nfev
+
+
+def adaptive_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
+                      lo: np.ndarray, hi: np.ndarray, h0: float = 1e-3,
+                      levels: int = 5, rtol: float = 1e-7, scale_floor: bool = True) -> tuple:
+    """誤差估計用的準確 Jacobian：中央差分 + 逐欄動態步長（步長減半 + Richardson 外插）
+
+    不是 WVASE 的作法。WVASE 的 FOM 直接用迭代那組 0.001 前向差分（Vol2 11-8、式 11.26），
+    numerical_jacobian 照做；但資料裡有 Ψ 接近 0°／90° 的點時 Δ 對參數的曲率極大，
+    前向差分的截斷誤差 O(h) 經過高度相關參數的 (JᵀJ)⁻¹ 放大，σ 可以偏差好幾倍
+    （實測 TL 薄膜 σ 比值 0.13–1.56，蒙地卡羅 90% 覆蓋率只有 72%）。
+
+    每一欄從 h = h0·max(|x|, s) 開始（s = 典型尺度，見程式註解），每層步長減半：
+        D_j = 中央差分（太靠近邊界時改用二階單邊公式，仍是 O(h²)）
+        R_j = (4·D_j − D_{j−1}) / 3     （Richardson，O(h⁴)）
+    相鄰兩層 R 的差當誤差估計，取誤差最小的那層；誤差 < rtol·|R| 就提早停。
+    函數平滑時兩、三層就停；遇到曲率大的欄會自動用更小的步長。
+    步長太小時捨入誤差會讓估計變大，所以不是一直取最小步長，而是取誤差估計最小的。
+
+    回傳 (J, nfev)。
+    """
+    x = np.asarray(x, dtype=float)
+    lo = np.asarray(lo, dtype=float)
+    hi = np.asarray(hi, dtype=float)
+    J = np.zeros((r0.size, x.size))
+    nfev = 0
+    for k in range(x.size):
+        # 典型尺度下限 s：有限邊界取 1e-3·(hi − lo)，否則 1.0；x 接近 0（例如 Cauchy B = 1e-8）時
+        # h0·|x| 會小到被捨入誤差吃掉
+        span0 = hi[k] - lo[k]
+        s_k = 1e-3 * span0 if (np.isfinite(span0) and span0 > 0) else 1.0
+        if not scale_floor:            # 精修（polish）沿用原本步長，不改變擬合軌跡
+            s_k = abs(x[k]) if x[k] != 0 else 1.0
+        h = h0 * max(abs(x[k]), s_k)
+        if not np.isfinite(h) or h <= 0:
+            continue
+        span = hi[k] - lo[k]
+        if np.isfinite(span) and span > 0:
+            h = min(h, 0.25 * span)
+
+        def ev(step):
+            xk = x.copy()
+            xk[k] += step
+            return fun(xk)
+
+        def diff(step):
+            nonlocal nfev
+            up_ok = x[k] + step <= hi[k]
+            dn_ok = x[k] - step >= lo[k]
+            if up_ok and dn_ok:
+                nfev += 2
+                return (ev(step) - ev(-step)) / (2 * step)
+            if up_ok and x[k] + 2 * step <= hi[k]:          # 貼著下界：往上的二階單邊
+                nfev += 2
+                return (-3 * r0 + 4 * ev(step) - ev(2 * step)) / (2 * step)
+            if dn_ok and x[k] - 2 * step >= lo[k]:          # 貼著上界：往下的二階單邊
+                nfev += 2
+                return (3 * r0 - 4 * ev(-step) + ev(-2 * step)) / (2 * step)
+            return None
+
+        D_prev = diff(h)
+        if D_prev is None:
+            continue
+        best, best_err, R_prev = D_prev, np.inf, None
+        for _ in range(levels):
+            h *= 0.5
+            D = diff(h)
+            if D is None:
+                break
+            R = (4 * D - D_prev) / 3
+            if R_prev is not None:
+                scale = max(np.linalg.norm(R), 1e-300)
+                err = np.linalg.norm(R - R_prev) / scale
+                if err < best_err:
+                    best, best_err = R, err
+                elif err > 2 * best_err:     # 捨入誤差開始主導，再縮步長只會更糟
+                    break
+                if err < rtol:
+                    break
+            elif best_err == np.inf:
+                best = R
+            D_prev, R_prev = D, R
+        J[:, k] = best
     return J, nfev
 
 
@@ -189,7 +281,11 @@ def wvase_lm(fun: Callable, x0, lo, hi,
              patience: int = WVASE_FIT_DEFAULTS['delta_mse_count'],
              bound_mode: str = WVASE_FIT_DEFAULTS['bound_mode'],
              boundary_fraction: float = 0.9,
-             mse_report: Optional[Callable] = None) -> LMResult:
+             mse_report: Optional[Callable] = None,
+             jac_mode: str = 'wvase',
+             polish: bool = False,
+             polish_max_iter: int = WVASE_FIT_DEFAULTS['polish_max_iter'],
+             polish_delta_mse: float = WVASE_FIT_DEFAULTS['polish_delta_mse']) -> LMResult:
     """Marquardt-Levenberg（WVASE Normal Fit 的停止邏輯）
 
     fun : x → 殘差向量（已除以 σ、已加權）
@@ -212,7 +308,32 @@ def wvase_lm(fun: Callable, x0, lo, hi,
     mse_report : x → 對外回報的 MSE（例如 WVASE 2N−M 定義）。給了時 min_mse 停止條件用它判斷，
         不用內部殘差的 √(Σr²/(r.size−M))（sin_cos 目標 r.size = 3N、有 T 時分母不同，兩者會差很多）。
         步驟接受與否仍看內部目標函數。
+    jac_mode : 'wvase'（deriv_inc 前向差分，WVASE 作法）或 'adaptive'（adaptive_jacobian，較貴但準）。
+    polish : 上面的迭代停下後（delta_mse／max_iter／no_improvement），從停下的點改用 'adaptive'
+        再跑最多 polish_max_iter 次（λ 從 1e-3 起、相對改善 < polish_delta_mse 就停）。
+        只接受讓 MSE 下降的步。回傳的 reason 是原本的停止原因，polish_iter 記精修走了幾步。
     """
+    if polish:
+        res = wvase_lm(fun, x0, lo, hi, max_iter=max_iter, min_mse=min_mse, delta_mse=delta_mse,
+                       deriv_inc=deriv_inc, abort_check=abort_check, lam0=lam0, patience=patience,
+                       bound_mode=bound_mode, boundary_fraction=boundary_fraction,
+                       mse_report=mse_report, jac_mode=jac_mode, polish=False)
+        if res.reason not in ('delta_mse', 'max_iter', 'no_improvement') or polish_max_iter <= 0:
+            return res
+        pol = wvase_lm(fun, res.x, lo, hi, max_iter=polish_max_iter, min_mse=min_mse,
+                       delta_mse=polish_delta_mse, deriv_inc=deriv_inc, abort_check=abort_check,
+                       lam0=1e-3, patience=1, bound_mode='fraction',
+                       boundary_fraction=boundary_fraction, mse_report=mse_report,
+                       jac_mode='adaptive', polish=False)
+        res.nfev += pol.nfev
+        if pol.reason in ('aborted', 'non_finite') or not (pol.mse < res.mse):
+            if pol.reason == 'aborted':
+                res.reason = 'aborted'
+            return res
+        res.polish_iter = len(pol.history) - 1
+        res.x, res.mse, res.r, res.jac = pol.x, pol.mse, pol.r, pol.jac
+        res.history = res.history + pol.history[1:]
+        return res
     if bound_mode == 'clip':
         return _wvase_lm_clip(fun, x0, lo, hi, max_iter=max_iter, min_mse=min_mse,
                               delta_mse=delta_mse, deriv_inc=deriv_inc, abort_check=abort_check,
@@ -257,7 +378,10 @@ def wvase_lm(fun: Callable, x0, lo, hi,
         if _below_min(x, mse):
             reason = 'min_mse'
             break
-        J, n_extra = numerical_jacobian(fun, x, r, lo, hi, deriv_inc)
+        if jac_mode == 'adaptive':
+            J, n_extra = adaptive_jacobian(fun, x, r, lo, hi, h0=deriv_inc, scale_floor=False)
+        else:
+            J, n_extra = numerical_jacobian(fun, x, r, lo, hi, deriv_inc)
         nfev += n_extra
         if not np.all(np.isfinite(J)):
             reason = 'non_finite'

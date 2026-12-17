@@ -24,12 +24,14 @@ from typing import Any, Optional
 import numpy as np
 import yaml
 import lmfit
+from scipy.optimize import differential_evolution
 
 from .io import (EllipsometryData, TransmissionData, align_transmission,
                  read_reflection, read_transmission)
 from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
-                        gauss_newton_inverse, numerical_jacobian, wvase_statistics)
+                        gauss_newton_inverse, numerical_jacobian, wvase_statistics,
+                        adaptive_jacobian)
 from .dispersion import (
     DispersionModel, create_dispersion, ema_ref_target, MaterialRangeWarning, NonPassiveWarning,
     GenOsc, TaucLorentz, Cauchy, Drude, Constant, EMA,
@@ -77,6 +79,7 @@ class FitResult:
     params_fom90: Optional[dict] = None      # 90% confidence FOM = 1.65·MSE·√C_ii（WVASE 定義）
     params_stat90: Optional[dict] = None     # 統計誤差（90%）= 1.65·σ，σ 由只除以 σ 的殘差與擬合權重推算
     params_stat90_ar1: Optional[dict] = None # 同上，再加沿波長 AR(1) 殘差自相關修正（非 WVASE 定義，另列參考）
+    params_stat90_hc3: Optional[dict] = None # 同上，HC3：每點用自己的殘差估變異數，不假設同組雜訊相同（非 WVASE 定義）
     correlation: Optional[np.ndarray] = None # 兩參數相關係數矩陣 S_jk
     corr_names: Optional[list] = None        # correlation 的參數順序
     stat_correlation: Optional[np.ndarray] = None  # sandwich 共變異數對應之相關矩陣
@@ -87,6 +90,7 @@ class FitResult:
     global_alternatives: list = field(default_factory=list)  # 參數明顯不同、MSE 相近的其他解（可能多解）
     engine: str = 'lmfit'
     stop_reason: str = ''
+    polish_iter: int = 0          # wvase 引擎停下後用準確 Jacobian 精修接受的步數（非 WVASE，見 wvase_lm）
     depol_fit: Optional[np.ndarray] = None   # 模型 %Depol（(Nw, Nangle)）
     depol_meas: Optional[np.ndarray] = None
     # ---- 殘差自相關與物理邊界診斷 ----
@@ -786,6 +790,32 @@ def _rt_dofs(n_E: int, n_T: int, nvarys: int, split_m: bool) -> tuple:
     return dof_E, dof_T, dof_tot
 
 
+class _DEObjective:
+    """DE 用的純量目標 Σr²（模組層級類別才能被多程序 pickle）"""
+
+    def __init__(self, fitter, base, names, residual_fn):
+        self.fitter, self.base, self.names, self.residual_fn = fitter, base, names, residual_fn
+
+    def __call__(self, x):
+        r = np.asarray(self.residual_fn(self.fitter._to_params(self.base, self.names, x)), dtype=float)
+        s = float(np.sum(r * r))
+        return s if np.isfinite(s) else 1e300
+
+
+def fix_param_at(param, value: float) -> None:
+    """把參數固定在 value（Uniqueness Fit／thickness_scan 用）
+
+    lmfit 的 Parameter.set(value=) 會把值靜默夾到 [min, max]，掃描點超出 bounds 時
+    所有超界點都變成同一個邊界值、MSE 曲線變平。固定參數不再受 bounds 約束，
+    所以先把 bounds 放寬到包含 value 再設值。
+    """
+    v = float(value)
+    lo = param.min if np.isfinite(param.min) and param.min <= v else -np.inf
+    hi = param.max if np.isfinite(param.max) and param.max >= v else np.inf
+    param.set(min=lo, max=hi)
+    param.set(value=v, vary=False)
+
+
 def _combine_rt_residuals(r_E: np.ndarray, r_T: Optional[np.ndarray],
                           nvarys: int, n_E: Optional[int] = None,
                           split_m: bool = False) -> np.ndarray:
@@ -906,9 +936,14 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     （夾在 [0, AR1_RHO_MAX]），B = Σ_s (WJ)_sᵀ V_s (WJ)_s。ρ = 0 時與 stat90 完全相同；
     ρ 大時約放大 √((1+ρ)/(1−ρ)) 倍。這不是 WVASE 的定義，只另外列出供參考。
 
+    另回傳 'stat90_hc3'：HC3 逐點變異數版（不假設同組雜訊相同，見下方程式註解）。
+
     fun_u : x → 只除以 σ 的殘差 u（不乘任何權重）；若已提供 u0 與 J 則可為 None
     a     : 最佳化器在每一點用的振幅權重（目標函數 = Σ a_i² u_i²）
-    group : 每一點屬於哪一組（橢偏 / T）；各組雜訊變異數 v_g = Σ_g u² / (N_g − M)
+    group : 每一點屬於哪一組；各組雜訊變異數 v_g = Σ_g u² / dof_g 各自估計。
+            Fitter／MultiFitter 傳「樣品 × {Ψ, Δ, %Depol, T}」：使用者給的 σ_Ψ:σ_Δ 比例不對、
+            或多樣品品質不同時，每組用自己的實際散布，誤差棒不會一邊偏寬一邊偏窄。
+            分組對不上時退回 _combine_stat_parts 的「橢偏 / T」兩組。
 
     J = ∂u/∂x，W = diag(a²)，V = diag(v)：
         H = Jᵀ W J，B = Jᵀ W V W J，Cov = H⁻¹ B H⁻¹
@@ -921,26 +956,29 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     if u0 is None:
         u0 = np.asarray(fun_u(x), dtype=float)
     if J is None:
-        J, _ = numerical_jacobian(fun_u, x, u0, np.asarray(lo, float), np.asarray(hi, float),
-                                  deriv_inc)
+        # 準確 Jacobian（中央差分 + 動態步長）；FOM90 才用 WVASE 的 deriv_inc 前向差分
+        J, _ = adaptive_jacobian(fun_u, x, u0, np.asarray(lo, float), np.asarray(hi, float),
+                                 h0=deriv_inc)
     a = np.asarray(a, dtype=float)
     group = np.asarray(group)
-    v = np.empty_like(u0)
-    n_tot = max(int(u0.size), 1)
-    for g in np.unique(group):
-        m = group == g
-        n_g = int(m.sum())
-        # 多組資料依點數比例分攤自由度（Σ dof_g = N − M），避免重複扣除完整 nvarys（單組時退回
-        # n_g − nvarys）。刻意和回報的 MSE 不同：WVASE 的 MSE 每組各扣完整 M（Vol2 11.22–11.24，
-        # 照使用者規則不改），但拿來估雜訊時 T 點數接近 M 會讓 v_T 暴增、誤差棒灌水。
-        # 只有一組時兩者相同；有 T 時 stat90 與「MSE 換算」的誤差會差一點，這是預期的。
-        dof_g = max(n_g - nvarys * (n_g / n_tot), 1.0)
-        v[m] = np.sum(u0[m] ** 2) / dof_g
     w = a ** 2
-    B = J.T @ ((w * w * v)[:, None] * J)
     # H⁻¹ = (JᵀWJ)⁻¹，與 FOM 同一個 SVD 求法；退化方向上的參數標成無法決定（NaN），不是 0
     Hi, und = gauss_newton_inverse(a[:, None] * J, x.size)
     Hi0 = np.where(np.isfinite(Hi), Hi, 0.0)
+    # 槓桿 h_i = X_i H⁻¹ X_iᵀ（X = aJ）；Σ_i h_i = M。HC3 也用同一份
+    X = a[:, None] * J
+    h = np.clip(np.einsum('ij,jk,ik->i', X, Hi0, X), 0.0, 0.99)
+    v = np.empty_like(u0)
+    for g in np.unique(group):
+        m = group == g
+        n_g = int(m.sum())
+        # 各組自由度 dof_g = N_g − Σ_{i∈g} h_i：該組實際被擬合吸收的自由度（槓桿和）。
+        # 比「M 依點數比例分攤」準：點數少但主導某參數的小組（例如 T）吸收的比例遠大於點數比例。
+        # 只有一組時 Σh = M，退回 n_g − nvarys。刻意和回報的 MSE 不同：WVASE 的 MSE 每組各扣完整 M
+        # （Vol2 11.22–11.24，照使用者規則不改），但拿來估雜訊時 T 點數接近 M 會讓 v_T 暴增。
+        dof_g = max(n_g - float(np.sum(h[m])), 1.0)
+        v[m] = np.sum(u0[m] ** 2) / dof_g
+    B = J.T @ ((w * w * v)[:, None] * J)
     cov = Hi0 @ B @ Hi0
     cov[und, :] = np.nan
     cov[:, und] = np.nan
@@ -953,6 +991,16 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     stat_corr[:, und] = np.nan
     out = {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov, 'correlation': stat_corr,
            'undetermined': und}
+    # HC3（MacKinnon & White 1985, J. Econometrics 29, 305）：每一點用自己的殘差平方當變異數，
+    # 不假設同一組內雜訊相同（例如 UV 端雜訊較大）。e_i = a_i·u_i 為加權殘差，
+    # h_i = X_i H⁻¹ X_iᵀ（X = aJ）為槓桿，除以 (1 − h_i)² 補回擬合吸收掉的殘差。
+    # B = Σ X_iᵀ X_i · e_i² / (1 − h_i)²。非 WVASE 定義，另列參考。
+    e = a * u0 / (1.0 - h)
+    B_hc3 = X.T @ ((e * e)[:, None] * X)
+    cov_hc3 = Hi0 @ B_hc3 @ Hi0
+    sd_hc3 = np.sqrt(np.clip(np.diag(cov_hc3), 0, None))
+    sd_hc3[und] = np.nan
+    out['stat90_hc3'] = 1.65 * sd_hc3
     if series is not None and order is not None and len(series) == u0.size == len(order):
         series = np.asarray(series)
         order = np.asarray(order, dtype=float)
@@ -1484,6 +1532,14 @@ class Fitter:
             key_T = wl[self._T_ok]
         return sid, key, sid_T, key_T
 
+    def _stat_var_groups(self, n_E: int, n_T: int):
+        """stat90 的雜訊變異數分組：0 = Ψ、1 = Δ、2 = %Depol、3 = T（順序同 u_E、u_T）；對不上回 None"""
+        lay = self._stat_series(n_E, n_T)
+        if lay is None:
+            return None
+        na = self.data.psi.shape[1]
+        return np.concatenate([np.asarray(lay[0]) // na, np.asarray(lay[2]) // na]).astype(int)
+
     def _combined_fit_stats(self, params_fit, names, mse_wvase: float) -> tuple:
         """單次計算無權重殘差 Jacobian J_u，同時產出 WVASE Fit|Stats 與 sandwich 統計誤差（省 50% TMM 呼叫）"""
         nv = len(names)
@@ -1520,14 +1576,23 @@ class Fitter:
         if lay is not None:
             series = np.concatenate([lay[0], lay[2]])
             order = np.concatenate([lay[1], lay[3]])
-        stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u,
+        vg = self._stat_var_groups(int(u_E0.size), n_T)
+        if vg is not None and vg.size == u0.size:
+            group = vg
+        # FOM90（WVASE）用上面的前向差分 J；stat90 另算準確 J（見 adaptive_jacobian）
+        J_acc, _ = adaptive_jacobian(fun_u, x, u0, lo, hi, h0=deriv_inc)
+        stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_acc,
                                       series=series, order=order)
         return stats, stat_err
 
     def _statistical_errors(self, params_fit, names) -> dict:
         """統計誤差（見 statistical_errors）；u 用 _stat_parts_raw，權重與最佳化器一致"""
         nv = len(names)
-        _, a, group = _combine_stat_parts(*self._stat_parts_raw(params_fit), nv)
+        u_E0, a_E, u_T0, a_T = self._stat_parts_raw(params_fit)
+        _, a, group = _combine_stat_parts(u_E0, a_E, u_T0, a_T, nv)
+        vg = self._stat_var_groups(int(u_E0.size), 0 if u_T0 is None else int(u_T0.size))
+        if vg is not None and vg.size == group.size:
+            group = vg                      # 與 _combined_fit_stats 同一套分組
 
         def u_of(p):
             return _combine_stat_parts(*self._stat_parts_raw(p), nv)[0]
@@ -1612,9 +1677,20 @@ class Fitter:
             return fn(work)
         return f
 
-    def _local_fit(self, residual_fn, params_init, max_iter, abort_check, verbose):
-        """單次局部擬合（依 self.engine）。回傳 (params, info dict)"""
+    def _local_fit(self, residual_fn, params_init, max_iter, abort_check, verbose,
+                   polish=None):
+        """單次局部擬合（依 self.engine）。回傳 (params, info dict)
+
+        polish：None＝依設定；False＝關閉精修（Global 逐起點用，只在最後一次主擬合精修）
+        """
         names = self._vary_names(params_init)
+        if not names:
+            # 全部參數固定（或 thickness_scan／profile_likelihood 把唯一的變數也固定了）：
+            # 沒有東西可擬合，直接回傳；least_squares／DE 對 0 維問題會崩潰
+            r = residual_fn(params_init)
+            return params_init.copy(), {'nfev': 1, 'n_iter': 0, 'reason': 'no_vary', 'success': True,
+                                        'message': '沒有可變參數，只計算一次',
+                                        'chisqr': float(np.sum(np.asarray(r) ** 2)), 'lmfit': None}
         if self.engine == 'wvase':
             lo = np.array([params_init[n].min for n in names], dtype=float)
             hi = np.array([params_init[n].max for n in names], dtype=float)
@@ -1634,10 +1710,17 @@ class Fitter:
                           lam0=float(c.get('initial_lambda', WVASE_FIT_DEFAULTS['initial_lambda'])),
                           patience=int(c.get('delta_mse_count', WVASE_FIT_DEFAULTS['delta_mse_count'])),
                           bound_mode=str(c.get('bound_mode', WVASE_FIT_DEFAULTS['bound_mode'])),
-                          mse_report=rep_fn)
+                          mse_report=rep_fn,
+                          # 非 WVASE：停下後用準確 Jacobian 精修（見 WVASE_FIT_DEFAULTS['polish']）
+                          polish=(bool(c.get('polish', WVASE_FIT_DEFAULTS['polish']))
+                                  if polish is None else bool(polish)),
+                          polish_max_iter=int(c.get('polish_max_iter', WVASE_FIT_DEFAULTS['polish_max_iter'])),
+                          polish_delta_mse=float(c.get('polish_delta_mse',
+                                                       WVASE_FIT_DEFAULTS['polish_delta_mse'])))
             out = self._to_params(params_init, names, lm.x)
             chisqr = float(np.sum(lm.r ** 2)) if lm.r is not None else float(np.sum(fun(lm.x) ** 2))
             return out, {'nfev': lm.nfev, 'n_iter': lm.n_iter, 'reason': lm.reason,
+                         'polish_iter': lm.polish_iter,
                          # no_improvement = 16 個 λ 都降不了 MSE，即已在局部最小，是正常收斂
                          'success': lm.reason not in ('aborted', 'non_finite'),
                          'message': f'WVASE LM 停止：{lm.reason}', 'chisqr': chisqr,
@@ -1659,8 +1742,9 @@ class Fitter:
                 print(f'  ⚠️  loss={self.loss} 只在 method=least_squares 時生效，自動切換')
             fit_kwargs['method'] = 'least_squares'
             fit_kwargs['loss'] = self.loss
-        if self.method == 'leastsq' and self.engine == 'lmfit':
+        if fit_kwargs['method'] == 'leastsq' and self.engine == 'lmfit':
             # 與 WVASE derivative increment 對應的 MINPACK 步長：√epsfcn = 相對步長
+            # （看實際送出的 method：robust loss 會把 leastsq 換成 least_squares，後者不收 epsfcn）
             if 'derivative_increment' in (self.config.get('fit', {}).get('convergence') or {}):
                 fit_kwargs['epsfcn'] = self.convergence['derivative_increment'] ** 2
         r = lmfit.minimize(residual_fn, params_init, **fit_kwargs)
@@ -1692,19 +1776,23 @@ class Fitter:
             # 預設給 40 代（tol 收斂時會提早停），之後還有主擬合的局部 LM 精調。
             popsize = max(int(g.get('de_popsize', 15)), 5)
             gens = max(int(g.get('de_generations', 40)), 1)
-            de_budget = max(popsize * max(n_vary, 1) * (gens + 1), 300)
             if verbose:
-                print(f'    DE：族群 {popsize}×{n_vary}，最多 {gens} 代（{de_budget} 次評估）')
-            de = lmfit.minimize(residual_fn, params_init, method='differential_evolution',
-                                max_nfev=de_budget, tol=0.01, seed=g['seed'], polish=False,
-                                popsize=popsize,
-                                # 預算變大後要能中途停止；多程序時 lambda 無法 pickle，只在單程序掛上
-                                iter_cb=(lambda *a, **k: True if abort_check() else None)
-                                if (abort_check is not None and self.de_workers == 1) else None,
-                                workers=self.de_workers,
-                                updating='deferred' if self.de_workers != 1 else 'immediate')
-            mse = self._eval_global_mse(de.params, residual_fn, n_vary)
-            return de.params, [(mse, {n: de.params[n].value for n in names})]
+                print(f'    DE：族群 {popsize}×{n_vary}，最多 {gens} 代')
+            # 直接呼叫 scipy：lmfit 的 DE 把「代數上限」與「評估數上限」綁在同一個 max_nfev，
+            # 評估數一到就丟 AbortFitException、回傳最後一個試驗向量而不是族群最佳（實測差到上千倍）；
+            # workers≠1 時這個例外還會直接往外拋。這裡用 maxiter=代數、callback 中止，結果恆為族群最佳。
+            de = differential_evolution(
+                _DEObjective(self, params_init, names, residual_fn),
+                [(params_init[n].min, params_init[n].max) for n in names],
+                maxiter=gens, popsize=popsize, tol=0.01, seed=g['seed'], polish=False,
+                x0=[params_init[n].value for n in names],
+                # callback 在主程序執行，多程序時也能中途停止
+                callback=(lambda *a, **k: bool(abort_check())) if abort_check is not None else None,
+                workers=self.de_workers,
+                updating='deferred' if self.de_workers != 1 else 'immediate')
+            p_best = self._to_params(params_init, names, de.x)
+            mse = self._eval_global_mse(p_best, residual_fn, n_vary)
+            return p_best, [(mse, {n: p_best[n].value for n in names})]
 
         lo = [params_init[n].min for n in names]
         hi = [params_init[n].max for n in names]
@@ -1727,7 +1815,8 @@ class Fitter:
             if abort_check is not None and abort_check():
                 break
             p0 = self._to_params(params_init, names, x)
-            p_fit, _ = self._local_fit(residual_fn, p0, g['iterations'], abort_check, False)
+            p_fit, _ = self._local_fit(residual_fn, p0, g['iterations'], abort_check, False,
+                                       polish=False)
             mse = self._eval_global_mse(p_fit, residual_fn, n_vary)
             candidates.append((mse, p_fit))
         candidates.sort(key=lambda t: t[0] if np.isfinite(t[0]) else np.inf)
@@ -1740,7 +1829,8 @@ class Fitter:
             c_mse, c_p = candidates[idx]
             if not np.isfinite(c_mse):
                 break
-            p_ref, _ = self._local_fit(residual_fn, c_p, refine_iters, abort_check, False)
+            p_ref, _ = self._local_fit(residual_fn, c_p, refine_iters, abort_check, False,
+                                       polish=False)
             m_ref = self._eval_global_mse(p_ref, residual_fn, n_vary)
             if np.isfinite(m_ref) and m_ref < c_mse:
                 candidates[idx] = (m_ref, p_ref)
@@ -1832,12 +1922,22 @@ class Fitter:
         mse_start = self._compute_wvase_mse(start_calc.psi, start_calc.delta, start_calc.T,
                                             n_vary, start_calc.depol)
         need_bounds = self.global_cfg is not None or self.method == 'differential_evolution'
+        user_bounds = {n: (p.min, p.max) for n, p in params_init.items()}
         if need_bounds:
             params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
         self.global_alternatives = []
-        if self.global_cfg is not None:
+        if self.global_cfg is not None and n_vary > 0:
             params_init, global_results = self._global_search(
                 residual_fn, params_init, abort_check, verbose)
+            # 自動補的 ±50% bounds 只供全域搜索用；最後的局部 LM 還原使用者原本的 bounds，
+            # 否則真值在自動邊界之外時參數會卡在邊界上
+            if self.method != 'differential_evolution':
+                params_init = params_init.copy()
+                for n, (lo0, hi0) in user_bounds.items():
+                    if n in params_init:
+                        params_init[n].min, params_init[n].max = lo0, hi0
+                        # 起點需落在還原後的 bounds 內（lmfit 會夾回，這裡明確處理）
+                        params_init[n].value = min(max(params_init[n].value, lo0), hi0)
 
         # 主擬合（或 global 之後的精調）
         params_fit, info = self._local_fit(residual_fn, params_init, self.max_iter,
@@ -1860,7 +1960,7 @@ class Fitter:
                                        final_calc.depol)
 
         # WVASE Fit|Stats：90% FOM、相關係數矩陣（單次 Jacobian 同時算 FOM 與 sandwich 統計誤差）
-        fom90 = stderr = corr = stat90 = stat_corr = stat90_ar1 = None
+        fom90 = stderr = corr = stat90 = stat_corr = stat90_ar1 = stat90_hc3 = None
         undetermined = []
         if compute_stats and nvarys > 0 and self.target == 'both':
             stats, stat_err = self._combined_fit_stats(params_fit, names, mse_wvase)
@@ -1873,6 +1973,8 @@ class Fitter:
             stat_corr = stat_err.get('correlation')
             if 'stat90_ar1' in stat_err:
                 stat90_ar1 = dict(zip(names, stat_err['stat90_ar1']))
+            if 'stat90_hc3' in stat_err:
+                stat90_hc3 = dict(zip(names, stat_err['stat90_hc3']))
 
         params_stderr = {k: v.stderr for k, v in params_fit.items()}
         # 兩個引擎統一以 wvase_statistics 作為標準誤差來源，與 params_fom90 (= 1.65·stderr) 一致
@@ -1893,7 +1995,8 @@ class Fitter:
                 f9 = f'± {fom90[pname]:.4g}' if fom90 else ''
                 s9 = f' ／ ± {stat90[pname]:.4g}' if stat90 else ''
                 a9 = f'（含自相關 ± {stat90_ar1[pname]:.4g}）' if stat90_ar1 else ''
-                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}{a9}')
+                h9 = f'（逐點 HC3 ± {stat90_hc3[pname]:.4g}）' if stat90_hc3 else ''
+                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}{a9}{h9}')
 
         # 沿波長排序計算殘差自相關與 Durbin-Watson：每個角度的 Ψ、Δ 各一條序列（除以 σ，
         # Δ 用 wrap），被遮掉的點保留成 NaN 缺口，所有序列取平均
@@ -1916,6 +2019,10 @@ class Fitter:
 
         fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
                         + check_material_warnings(final_layers, self.data.wavelength))
+        # WVASE LM 用完迭代次數才停：success 仍為 True（語意不變），但提醒使用者可能未收斂
+        if info.get('reason') == 'max_iter':
+            fit_warnings.append(f'擬合達到最大迭代次數（{self.max_iter}）才停止，可能尚未收斂；'
+                                '請增加 LM 迭代次數或檢查起始值')
 
         return FitResult(
             success=bool(info['success']),
@@ -1941,6 +2048,7 @@ class Fitter:
             params_fom90=fom90,
             params_stat90=stat90,
             params_stat90_ar1=stat90_ar1,
+            params_stat90_hc3=stat90_hc3,
             correlation=corr,
             corr_names=names if corr is not None else None,
             stat_correlation=stat_corr,
@@ -1950,6 +2058,7 @@ class Fitter:
             global_alternatives=list(self.global_alternatives),
             engine=self.engine,
             stop_reason=info['reason'],
+            polish_iter=int(info.get('polish_iter', 0) or 0),
             depol_fit=(100.0 * final_calc.depol) if final_calc.depol is not None else None,
             depol_meas=getattr(self.data, 'depol', None),
             resid_lag1=resid_lag1,
@@ -1982,7 +2091,7 @@ class Fitter:
         rows = []
         for v in values:
             p0 = base.copy()
-            p0[param].set(value=float(v), vary=False)
+            fix_param_at(p0[param], v)
             p_fit, info = self._local_fit(self._residual_both, p0, max_iter, None, False)
             names = self._vary_names(p_fit)
             _, res = self._forward(p_fit)

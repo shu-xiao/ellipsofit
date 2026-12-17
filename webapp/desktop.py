@@ -197,6 +197,8 @@ ADAPTER = r"""<script>
 // 電腦版轉接層：EFLocalWorker 介面和 Web Worker 一樣（postMessage / onmessage / terminate），
 // 計算交給本機 Python；EF_STORE 讓擬合紀錄存到本機檔案
 window.EF_LOCAL = true;
+// 包在 IIFE 裡：token 不放全域，頁面上其他腳本（含萬一被注入的）拿不到
+(() => {
 const EF_TOKEN = '__TOKEN__';
 const efPost = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-EF-Token': EF_TOKEN}, body: JSON.stringify(body)});
 function efB64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
@@ -260,6 +262,7 @@ window.EF_STORE = (() => {
               if (!res.ok) reportErr('儲存本機紀錄失敗（HTTP ' + res.status + '）');
             })).catch((e) => reportErr('儲存本機紀錄失敗：' + (e && e.message || e)));
           }};
+})();
 })();
 </script>
 """

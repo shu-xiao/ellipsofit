@@ -110,6 +110,24 @@ jobs:
       - name: Run test suite
         run: bash tests/ci/run_suite.sh
 
+  win7-pins:
+    name: check Win7 lock files (cp38 win_amd64)
+    runs-on: ubuntu-latest
+    # requirements-win7*.txt 給 Win7 離線版的 Embeddable Python 3.8.10 用，其他 job 都不會裝它。
+    # 這裡照 build_win7_portable.ps1 的條件（--require-hashes --only-binary=:all:）只下載不安裝：
+    # 任何套件沒有 cp38 win_amd64 wheel、雜湊對不上、或漏了相依套件沒釘，都會直接失敗，
+    # 不用等到打包才發現（例如被升到 numpy 2.x、pandas 2.3 這種已不支援 3.8 的版本）。
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Download Win7 wheels with hash check
+        run: |
+          python -m pip download --dest "$RUNNER_TEMP/w7" \
+            --only-binary=:all: --platform win_amd64 --python-version 3.8 --implementation cp --abi cp38 --abi none \
+            --require-hashes -r requirements-win7.txt -r requirements-win7-pandas.txt
+
   windows:
     name: test (windows-latest, 3.11)
     runs-on: windows-latest

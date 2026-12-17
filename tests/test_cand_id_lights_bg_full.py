@@ -77,7 +77,7 @@ def test_compute_cand_light_and_js_syntax():
         for i, code in enumerate(scripts):
             p = Path(td) / f"s{i}.js"
             p.write_text(code, encoding="utf-8")
-            proc = subprocess.run([node, "--check", str(p)], capture_output=True, text=True)
+            proc = subprocess.run([node, "--check", str(p)], capture_output=True, text=True, encoding='utf-8')
             assert proc.returncode == 0, f"JS syntax error in inline script #{i}:\n{proc.stderr}"
 
         main_js = max(scripts, key=len)
@@ -104,6 +104,6 @@ console.log('OK');
 """,
             encoding="utf-8",
         )
-        proc = subprocess.run([node, str(harness)], capture_output=True, text=True)
+        proc = subprocess.run([node, str(harness)], capture_output=True, text=True, encoding='utf-8')
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "OK"
