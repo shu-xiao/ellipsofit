@@ -5,7 +5,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ellipsometry.core.fitter import Fitter
-from ellipsometry.core.io import read_reflection, read_transmission
+from ellipsometry.core.io import read_reflection
 
 
 def make_config(init_thickness, target=285, two_stage=False,

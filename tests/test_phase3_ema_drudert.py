@@ -10,8 +10,7 @@ import numpy as np
 import pytest
 
 from ellipsometry.core.dispersion import (
-    EMA, Cauchy, Constant, GenOsc, GenOscOscillator,
-    create_dispersion, ema_epsilon, resolve_material_spec,
+    EMA, ema_epsilon, resolve_material_spec,
 )
 from ellipsometry.core.fitter import Fitter, build_layers_from_params
 from ellipsometry.core.generate import generate_data
@@ -220,7 +219,6 @@ def test_js_python_parity_ema_and_drude_rt(tmp_path):
     import webapi
 
     # 1) 準備測試模型：金屬膜（含 drude_rt）+ 上方耦合 Bruggeman 表面粗糙層
-    wl = np.linspace(350, 1800, 45)
     E = list(np.round(np.linspace(0.7, 5.0, 44), 6))
     film_spec = {
         'model': 'gen_osc',

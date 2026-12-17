@@ -1,6 +1,5 @@
 """Phase 1 回歸測試：T 不外插對齊、WVASE eq. 11.22–11.24 R+T 權重對齊、Snell 分支、generate 暫存清理、CLI"""
 import json
-import os
 import sys
 from pathlib import Path
 

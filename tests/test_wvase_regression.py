@@ -16,9 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 import pytest
 
-from ellipsometry.core.dispersion import GenOsc, GenOscOscillator, Pole, MaterialLibrary
+from ellipsometry.core.dispersion import GenOsc, GenOscOscillator
 from ellipsometry.core.fitter import Fitter, parse_backside_options
-from ellipsometry.core.tmm_calc import Layer, calculate
+from ellipsometry.core.tmm_calc import calculate
 
 WL = np.linspace(250, 2000, 50)
 from ellipsometry.core.units import HC_eVnm

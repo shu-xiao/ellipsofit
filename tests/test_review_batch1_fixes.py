@@ -5,7 +5,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
-import pytest
 
 from ellipsometry.core import oscillators as O
 from ellipsometry.core.dispersion import GenOsc, GenOscOscillator, ema_epsilon

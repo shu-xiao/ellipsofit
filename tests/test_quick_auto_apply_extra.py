@@ -4,7 +4,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from ellipsometry.core.autofit import EXTRA_VARIANTS_MSE, quick_autofit, quick_extra_variants
 from ellipsometry.core.generate import generate_data
