@@ -1715,11 +1715,12 @@ $('btnPl').onclick = async () => {
  $('plInfo').innerHTML = `<b>${esc(pname(p))}</b>：最佳 ${fmt(r.best)}，Profile 90% 區間 ` +
   `[${lo == null ? '掃描範圍內無下界' : fmt(lo)}, ${hi == null ? '掃描範圍內無上界' : fmt(hi)}]` +
   (w != null ? `；參數表 ±90% = ± ${fmt(w)}` : '') + `（${r.elapsed.toFixed(1)} 秒）` +
+  (r.reweighted && (v => Math.max(...v) > 1.2 * Math.min(...v))(Object.values(r.noise_scale)) ? `。<br>σ 欄與實際雜訊比例不符，已依殘差重新標定各組 σ（實際 ÷ σ：${Object.entries(r.noise_scale).map(([k, v]) => `${k} ${fmt(v)}`).join('、')}）後重擬再算 Profile，所以中心值 ${fmt(r.center)} 可能和參數表 ${fmt(r.fit_center)} 稍有不同` : '') +
   (r.bounded ? '' : '。<span class="err">至少一側沒有約束：這個參數可能和其他參數簡併，試著加範圍或固定相關的參數。</span>');
  $('plPlot').hidden = false;
- plotReact('plPlot', [{x: r.values, y: r.chi2, mode: 'lines+markers', name: 'χ²', line: {color: CF[0]}},
+ plotReact('plPlot', [{x: r.values, y: r.profile || r.chi2, mode: 'lines+markers', name: 'Δ(−2 ln L)', line: {color: CF[0]}},
   {x: [r.values[0], r.values[r.values.length - 1]], y: [r.threshold, r.threshold], mode: 'lines', name: '90% 門檻', line: {color: CD[0], dash: 'dash'}}],
-  miniLayout(pname(p), 'χ²', {showlegend: false}), {responsive: true, displaylogo: false, displayModeBar: false});
+  miniLayout(pname(p), 'Δ(−2 ln L)（Ψ、Δ、T 各自估雜訊）', {showlegend: false}), {responsive: true, displaylogo: false, displayModeBar: false});
 };
 $('btnPbp').onclick = async () => {
  $('pbpInfo').dataset.label = '逐點 n,k';
