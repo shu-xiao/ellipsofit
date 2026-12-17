@@ -295,7 +295,8 @@ class Constant(DispersionModel):
 class Cauchy(DispersionModel):
     """n(λ) = A + B/λ² + C/λ⁴   (λ 單位 μm)
 
-    k = k0·exp(B_k·(1/λ - 1/λ_edge))  — extension band (預設關閉 k=0)
+    k = k0·exp(B_k·(E − E_edge))  — extension band (預設關閉 k=0)
+    E = 1.23984/λ[µm]（eV），B_k 單位 1/eV（WVASE Cauchy Urbach 吸收尾定義）
     """
     A: float = 1.5
     B: float = 0.01
@@ -310,7 +311,9 @@ class Cauchy(DispersionModel):
         n = self.A + self.B / wl_um**2 + self.C / wl_um**4
         if self.k0 > 0:
             lam_edge_um = max(float(self.lambda_edge_nm) / 1000.0, 1e-6)
-            expo = np.clip(self.B_k * (1.0 / wl_um - 1.0 / lam_edge_um), -300.0, 300.0)
+            # WVASE：指數用能量（eV）；hc = 1.23984 eV·µm（HC_eVnm/1000，與 JS 版同一常數）
+            hc_um = 1.23984
+            expo = np.clip(self.B_k * hc_um * (1.0 / wl_um - 1.0 / lam_edge_um), -300.0, 300.0)
             k = self.k0 * np.exp(expo)
         else:
             k = np.zeros_like(wl_um)
@@ -1017,6 +1020,10 @@ class EMA(DispersionModel):
     depolarization: float = 1.0 / 3.0
 
     def epsilon(self, wavelength_nm: np.ndarray) -> np.ndarray:
+        for _lbl, _m in (('A', self.material_a), ('B', self.material_b)):
+            if isinstance(_m, Uniaxial):
+                warnings.warn(f'EMA 成分 {_lbl} 是單軸（Uniaxial）材料：只取尋常光折射率 n_o，'
+                              '面外（n_e）資訊被忽略', stacklevel=2)
         ea = self.material_a.n_complex(wavelength_nm) ** 2
         eb = self.material_b.n_complex(wavelength_nm) ** 2
         return ema_epsilon(ea, eb, self.fraction, self.ema_type, self.depolarization)

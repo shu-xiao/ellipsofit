@@ -9,8 +9,11 @@ Hampel 尖刺過濾。網頁版（webapp/webapi.py）和命令列都可直接呼
     dof_g = N_g − M·N_g/N（自由度依點數比例分攤，同 stat90）
   90% 區間：D(p) ≤ D_min + 2.706。只有一組時 D(p) − D_min ≈ Δχ²/s²、s² = χ²_min/(N − M)，
   與舊版「χ² ≤ χ²_min + 2.706·s²」相同；σ_Ψ:σ_Δ 比例寫錯時舊版會把錯的比例帶進區間。
-  其他參數在每個固定值重新擬合時仍用原本的目標函數（含權重），所以 D 是 profile 的上界，
-  區間略偏保守（推論；MC 覆蓋率見 tests/test_error_bar_coverage.py）。
+  目標函數一致性：中心擬合、IRLS 重新標定、每個固定值的重擬都改用同一個目標 Σ_g Σ u²/v_g
+  （u 只除以 σ；IRLS 把各組 σ 標定到 RSS_g ≈ dof_g，即 v_g = 1），不含使用者的角度／波長權重與
+  T_weight，也不含 _combine_rt_residuals 的 √(dof_tot/dof) 係數。它的駐點才和上面的 D 一致；
+  若重擬沿用含權重的目標，D 就不是 profile 的最小值而是上界，區間偏窄（反保守）：
+  MC 90% 覆蓋率有 T 時 0.84、有波長權重時 0.78（見 tests/test_error_bar_coverage.py）。
 """
 from __future__ import annotations
 
@@ -62,6 +65,20 @@ def _group_rss(f: Fitter, values: dict) -> list:
     return out
 
 
+def _profile_resid(f: Fitter):
+    """Profile 用的殘差函式：concat(u_E, u_T)，u = (calc − meas)/σ，不含使用者權重與 T_weight、
+    不含 √(dof_tot/dof) 係數；平方和 = Σ_g RSS_g，與 _group_rss_by_kind 同一組殘差"""
+    def fn(params):
+        u_E, _, u_T, _ = f._stat_parts_raw(params)
+        return u_E if u_T is None or not u_T.size else np.concatenate([u_E, u_T])
+    return fn
+
+
+def _profile_refit(f: Fitter, p0, max_iter: int):
+    p_fit, _ = f._local_fit(_profile_resid(f), p0, max_iter, None, False)
+    return p_fit
+
+
 GROUP_NAMES = {0: 'Ψ', 1: 'Δ', 2: '%Depol', 3: 'T'}
 
 
@@ -72,11 +89,13 @@ def _reweight_by_group(config, data, T, f: Fitter, params: dict, max_iter: int,
     Profile likelihood 假設中心值是最大概似估計。σ 欄的 Ψ:Δ 比例和實際雜訊不符時，原本的擬合權重
     不是最佳的：估計值的實際散布比 likelihood 曲率顯示的大，區間會偏窄（σ_Ψ 0.05／σ_Δ 0.1、實際
     0.01／0.3 的 MC：90% 區間只涵蓋 30–59%）。各組 σ 依殘差重新標定後再擬合（迭代加權最小平方，
-    收斂到每組雜訊未知時的最大概似解），profile 才有正確的覆蓋率。使用者的角度／波長權重保留。
+    收斂到每組雜訊未知時的最大概似解），profile 才有正確的覆蓋率。目標函數見模組說明（不含使用者權重）。
     回傳 (Fitter, params, {組名: 累積比例})；比例接近 1 時不重擬、直接回傳原本的 Fitter。
     """
     m = len(f._vary_names(f.params))
     total = {}
+    # 中心先用 profile 的目標函數重擬（不含使用者權重／T_weight），駐點才和 deviance 一致
+    params = {k: v.value for k, v in _profile_refit(f, _set(f, params), max_iter).items()}
     for _ in range(rounds):
         by = _group_rss_by_kind(f, params)
         if not by or len(by) < 2:
@@ -108,7 +127,7 @@ def _reweight_by_group(config, data, T, f: Fitter, params: dict, max_iter: int,
         data, T = d2, T2
         f = Fitter(config, data, T)
         p0 = _set(f, params)
-        p_fit, _ = f._local_fit(f._residual_both, p0, max_iter, None, False)
+        p_fit = _profile_refit(f, p0, max_iter)
         params = {k: p_fit[k].value for k in p_fit}
     return f, params, {GROUP_NAMES.get(k, str(k)): float(v) for k, v in total.items()}
 
@@ -199,13 +218,23 @@ def profile_likelihood(config: dict, data: EllipsometryData, T: TransmissionData
     return out
 
 
+def _fit_fixed(f: Fitter, param: str, v: float, base_params: dict, max_iter: int) -> dict:
+    """param 固定在 v，其他參數用 profile 目標函數重擬（取代 uniqueness_fit：它用含權重的目標）"""
+    p0 = _set(f, base_params)
+    fix_param_at(p0[param], v)
+    p_fit = _profile_refit(f, p0, max_iter)
+    names = f._vary_names(p_fit)
+    _, res = f._forward(p_fit)
+    mse = f._compute_wvase_mse(res.psi, res.delta, res.T, len(names), res.depol)
+    return {'value': float(v), 'mse': mse, 'params': {n: p_fit[n].value for n in p_fit}}
+
+
 def _profile_scan(f, param, values, base_params, max_iter, progress):
     rows = []
     for i, v in enumerate(values):
         if progress:
             progress(f'Profile {param}：{i + 1}/{len(values)}')
-        rows += f.uniqueness_fit(param, [v], max_iter=max_iter, base_params=base_params,
-                                 compute_stats=False)
+        rows.append(_fit_fixed(f, param, v, base_params, max_iter))
     chi2, dev, npts = [], [], 0
     m_full = len(f._vary_names(f.params))
     n_groups = 0

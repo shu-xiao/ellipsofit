@@ -77,6 +77,22 @@ def test_zero_parameter_uses_absolute_step():
     assert np.linalg.norm(J[:, 2] - Je[:, 2]) / np.linalg.norm(Je[:, 2]) < 1e-6
 
 
+def test_near_zero_parameter_uses_typical_scale_floor():
+    """x = 1e-8（例如 Cauchy B）：h0·|x| = 1e-11 會被函數的捨入誤差（量化到 1e-10）吃掉；
+    步長下限取典型尺度後仍準確"""
+    def q(x):
+        return np.round(np.concatenate([x[0] * T + x[1] ** 2, np.exp(x[1] * T)]), 10)
+    x = np.array([2.0, 1e-8])
+    Je = np.zeros((2 * T.size, 2))
+    Je[:T.size, 0] = T
+    Je[T.size:, 1] = T                       # d exp(x T)/dx ≈ T（x ≈ 0）
+    J, _ = adaptive_jacobian(q, x, q(x), -INF[:2], INF[:2], h0=1e-3)
+    assert np.linalg.norm(J[:, 1] - Je[:, 1]) / np.linalg.norm(Je[:, 1]) < 1e-2
+    # 有限邊界：下限 = 1e-3·(hi − lo)
+    J2, _ = adaptive_jacobian(q, x, q(x), np.array([0.0, -1.0]), np.array([10.0, 1.0]), h0=1e-3)
+    assert np.linalg.norm(J2[:, 1] - Je[:, 1]) / np.linalg.norm(Je[:, 1]) < 1e-2
+
+
 def test_statistical_errors_uses_accurate_jacobian():
     """沒給 J 時 stat90 = 用解析 J 算出的值（舊版用前向差分，會偏）"""
     u0 = f(X)

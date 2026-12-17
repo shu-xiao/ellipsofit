@@ -559,7 +559,7 @@ function epsilonOf(spec, wl) {
   }
   if (model === 'cauchy') {
     const A = p.A ?? 1.5, B = p.B ?? 0.01, Cc = p.C ?? 0, k0 = p.k0 || 0, Bk = p.B_k || 0, le = (p.lambda_edge_nm ?? 400) / 1000;
-    return wl.map((w) => { const u = w / 1000, n = A + B / u ** 2 + Cc / u ** 4, k = k0 > 0 ? k0 * Math.exp(Bk * (1 / u - 1 / le)) : 0; const nc = C(n, k); return mul(nc, nc); });
+    return wl.map((w) => { const u = w / 1000, n = A + B / u ** 2 + Cc / u ** 4, k = k0 > 0 ? k0 * Math.exp(Bk * 1.23984 * (1 / u - 1 / le)) : 0; const nc = C(n, k); return mul(nc, nc); });
   }
   if (model === 'gen_osc') {
     // create_dispersion：params 疊到 layer / oscillators / poles 上

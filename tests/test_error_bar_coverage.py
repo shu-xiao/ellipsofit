@@ -249,6 +249,42 @@ def test_coverage_profile_likelihood_psi_delta_noise_differs_from_sigma():
     assert LO < cov < HI, cov
 
 
+def _profile_coverage(with_T, seed0, wl_weights=None, n=250,
+                      params=('L1__thickness', 'L1__oscillators_0__br')):
+    """Profile 90% 區間覆蓋率（σ 欄 = 實際雜訊）。重擬的目標函數必須和 deviance 一致（不含使用者
+    權重與 T_weight）：修正前有 T 時約 0.84、有波長權重時約 0.78（偏窄）"""
+    import warnings
+    import ellipsometry.core.advanced as adv
+    truth = {'L1__thickness': 20.0, 'L1__oscillators_0__br': 0.8, 'L1__oscillators_0__amp': 60.0}
+    noise = {k: v for k, v in NOISE.items() if with_T or k != 'noise_T'}
+    hit = {k: [] for k in params}
+    for s in range(n):
+        d, T = generate_data(metal_cfg(20.0), WL, ANG, include_T=with_T, seed=seed0 + s, **noise)
+        c = metal_cfg(20.0)
+        c['layers'][1]['thickness'] = 21.0
+        if wl_weights:
+            c['fit']['weighting']['wavelength_weights'] = wl_weights
+        for k in params:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                out = adv.profile_likelihood(c, d, T if with_T else None, k, n=9)
+            lo, hi = out['ci90']
+            hit[k].append(lo is not None and hi is not None and lo <= truth[k] <= hi)
+    cov = {k: float(np.mean(v)) for k, v in hit.items()}
+    print(f'\nprofile T={with_T} wl_w={wl_weights} n={n}: {cov}')
+    return cov
+
+
+def test_coverage_profile_likelihood_with_T():
+    cov = _profile_coverage(with_T=True, seed0=70000)
+    assert all(LO < v < HI for v in cov.values()), cov
+
+
+def test_coverage_profile_likelihood_with_wavelength_weights():
+    cov = _profile_coverage(with_T=False, seed0=80000, wl_weights=WL_W)
+    assert all(LO < v < HI for v in cov.values()), cov
+
+
 def test_coverage_hc3_noise_varies_with_wavelength():
     """σ 欄寫定值，實際雜訊沿波長 3× → 0.3×：stat90 假設同組雜訊相同而偏窄（實測 0.73–0.76），
     params_stat90_hc3 每點用自己的殘差推算，要在 85–95%"""

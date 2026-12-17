@@ -97,8 +97,10 @@ def test_statistical_errors_reweighting_matches_sandwich():
     u = fun(x)
     v = np.where(group == 1, np.sum(u[group == 1] ** 2), np.sum(u[group == 0] ** 2))
     n0, n1 = (group == 0).sum(), (group == 1).sum()
-    v = v / np.where(group == 1, n1 - 2 * n1 / u.size, n0 - 2 * n0 / u.size)
     Hi = np.linalg.inv(J.T @ (a[:, None] ** 2 * J))
+    # 各組自由度 = N_g − Σ_{i∈g} h_i，h_i = X_i H⁻¹ X_iᵀ（X = aJ）
+    h = np.einsum('ij,jk,ik->i', a[:, None] * J, Hi, a[:, None] * J)
+    v = v / np.where(group == 1, n1 - h[group == 1].sum(), n0 - h[group == 0].sum())
     cov = Hi @ (J.T @ ((a ** 4 * v)[:, None] * J)) @ Hi
     st = statistical_errors(fun, x, [-np.inf] * 2, [np.inf] * 2, a, group, 2)
     np.testing.assert_allclose(st['stat90'], 1.65 * np.sqrt(np.diag(cov)), rtol=1e-5)
