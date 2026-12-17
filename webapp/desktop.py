@@ -578,7 +578,7 @@ def watch_idle(app: App, srv: ThreadingHTTPServer, idle_s: float, startup_grace_
 def open_browser(url: str):
     """Windows / macOS / Linux 用 webbrowser；WSL 交給 Windows 開預設瀏覽器"""
     try:
-        is_wsl = 'microsoft' in Path('/proc/version').read_text().lower()
+        is_wsl = 'microsoft' in Path('/proc/version').read_text(encoding='utf-8').lower()
     except OSError:
         is_wsl = False
     if is_wsl:

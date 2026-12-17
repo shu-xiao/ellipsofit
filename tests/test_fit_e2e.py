@@ -10,8 +10,7 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import numpy as np
-from ellipsometry.core.fitter import Fitter, load_config
+from ellipsometry.core.fitter import Fitter
 from ellipsometry.core.io import read_reflection, read_transmission
 
 

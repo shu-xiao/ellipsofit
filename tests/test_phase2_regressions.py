@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 
 from ellipsometry.core import autofit as af  # noqa: E402
 from ellipsometry.core.dispersion import create_dispersion  # noqa: E402
-from ellipsometry.core.fitter import Fitter, build_layers_from_params  # noqa: E402
+from ellipsometry.core.fitter import Fitter  # noqa: E402
 from ellipsometry.core.generate import generate_data  # noqa: E402
 from ellipsometry.core.io import TransmissionData  # noqa: E402
 

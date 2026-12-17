@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from ellipsometry.core import io as ef_io
 from ellipsometry.core.dispersion import MaterialLibrary
