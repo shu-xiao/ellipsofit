@@ -336,8 +336,10 @@ def _max_corr(r):
     if c is None or len(c) < 2:
         return 0.0
     c = np.abs(np.array(c, dtype=float))
+    # 無法決定的參數在相關矩陣中是 NaN 列：視為完全簡併（1.0），不能被 nanmax 略過
+    c[np.isnan(c)] = 1.0
     np.fill_diagonal(c, 0.0)
-    return float(np.nanmax(c))
+    return float(np.max(c))
 
 
 def _read_back(r, idx, e1, oscs):
@@ -1509,13 +1511,14 @@ def _max_corr_quick(r, idx) -> float:
     if c is None or names is None or len(c) < 2:
         return _max_corr(r)
     c = np.abs(np.array(c, dtype=float))
+    c[np.isnan(c)] = 1.0          # 無法決定的參數視為完全簡併
     np.fill_diagonal(c, 0.0)
     pair = {f'L{idx}__e1_offset', f'L{idx}__poles__uv__magnitude'}
     for i, a in enumerate(names):
         for j, b in enumerate(names):
             if a in pair and b in pair:
                 c[i, j] = 0.0
-    return float(np.nanmax(c))
+    return float(np.max(c))
 
 
 def _at_bounds(r, spec, idx, thk_bounds, rel=1e-5) -> list:
@@ -1743,8 +1746,12 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         starts = sorted(set(np.round(np.geomspace(g / 2, g * 2, 5), 2).tolist()) | {round(g, 2)})
         thk_bounds = (max(0.1, g / 10), g * 10)
     else:
-        # 沒填厚度：金屬起點只試 100 nm 以內（再厚就擬不出厚度），其他類別 200 nm 以內
-        starts = np.round(np.geomspace(1.0, METAL_THK_LIMIT if material == 'metal' else 200.0, 8), 1).tolist()
+        # 沒填厚度：金屬起點只試 100 nm 以內（再厚就擬不出厚度）；
+        # 其他類別涵蓋到厚度上限 1000 nm（原本只到 200 nm，600 nm 的膜會停在 ~198 nm）
+        if material == 'metal':
+            starts = np.round(np.geomspace(1.0, METAL_THK_LIMIT, 8), 1).tolist()
+        else:
+            starts = np.round(np.geomspace(1.0, 1000.0, 12), 1).tolist()
         thk_bounds = (0.1, 1000.0)   # 沒填厚度：上限 1 µm
 
     # ---- 超薄 + 材料庫：固定 ε，只擬厚度 ----

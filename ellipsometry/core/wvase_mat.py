@@ -52,7 +52,6 @@ Usage:
 """
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -268,14 +267,12 @@ def _parse_osc_line(vals: list[float], name: str):
     # 前三個整數：[1, TYPE, 0/other]
     osc_type_code = int(vals[1])
     osc_name = _WVASE_OSC_TYPES.get(osc_type_code)
-    is_fallback = False
 
     if osc_name is None:
-        warnings.warn(f'{name}: 未支援的 WVASE 振盪器 type={osc_type_code}, '
-                      f'用 lorentz 近似 (前 3 個參數)',
-                      stacklevel=3)
-        osc_name = 'lorentz'
-        is_fallback = True
+        # 不再用 Lorentz 近似：公式不同，算出來的 ε 會是錯的
+        raise ValueError(f'{name}: 不支援的 WVASE 振盪器型別代碼 type={osc_type_code}，'
+                         '無法正確計算 ε；請改用已支援的振盪器（Lorentz／Gaussian／Drude／'
+                         'Tauc-Lorentz／Cody-Lorentz）或改匯入 n,k 表格（.csv）')
 
     # 參數從 index 3 開始
     p = vals[3:]
@@ -299,9 +296,7 @@ def _parse_osc_line(vals: list[float], name: str):
     # 例：MgO_g.mat 的 '1 0 5 …' = Lor.5（En 396.66 cm⁻¹ = MgO TO 聲子）
     # Drude：Drd.0 / Drd.1（eV）、Drd.5 / Drd.6（cm⁻¹）；手冊 Vol2 8-20
     raw_style = int(vals[2])
-    if is_fallback:
-        style = None
-    elif osc_name in ('lorentz', 'gaussian', 'harmonic'):
+    if osc_name in ('lorentz', 'gaussian', 'harmonic'):
         style = raw_style if raw_style in (0, 1, 2, 5, 6, 7) else None
     elif osc_name == 'drude':
         style = raw_style if raw_style in (0, 1, 5, 6) else None

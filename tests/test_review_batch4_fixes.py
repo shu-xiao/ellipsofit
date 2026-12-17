@@ -65,7 +65,7 @@ def test_global_search_ignores_nan_first_start(monkeypatch):
     f = Fitter(cfg, data)
     call_idx = {'n': 0}
 
-    def fake_local(res_fn, p0, max_iter, abort_check, verbose):
+    def fake_local(res_fn, p0, max_iter, abort_check, verbose, polish=None):
         out = p0.copy()
         out['L1__thickness'].value = 20.0 + 15.0 * call_idx['n']
         return out, {}

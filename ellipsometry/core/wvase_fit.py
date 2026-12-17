@@ -95,7 +95,7 @@ def adaptive_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
     前向差分的截斷誤差 O(h) 經過高度相關參數的 (JᵀJ)⁻¹ 放大，σ 可以偏差好幾倍
     （實測 TL 薄膜 σ 比值 0.13–1.56，蒙地卡羅 90% 覆蓋率只有 72%）。
 
-    每一欄從 h = h0·|x|（x = 0 時 h0）開始，每層步長減半：
+    每一欄從 h = h0·max(|x|, s) 開始（s = 典型尺度，見程式註解），每層步長減半：
         D_j = 中央差分（太靠近邊界時改用二階單邊公式，仍是 O(h²)）
         R_j = (4·D_j − D_{j−1}) / 3     （Richardson，O(h⁴)）
     相鄰兩層 R 的差當誤差估計，取誤差最小的那層；誤差 < rtol·|R| 就提早停。
@@ -110,7 +110,11 @@ def adaptive_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
     J = np.zeros((r0.size, x.size))
     nfev = 0
     for k in range(x.size):
-        h = h0 * abs(x[k]) if x[k] != 0 else h0
+        # 典型尺度下限 s：有限邊界取 1e-3·(hi − lo)，否則 1.0；x 接近 0（例如 Cauchy B = 1e-8）時
+        # h0·|x| 會小到被捨入誤差吃掉
+        span0 = hi[k] - lo[k]
+        s_k = 1e-3 * span0 if (np.isfinite(span0) and span0 > 0) else 1.0
+        h = h0 * max(abs(x[k]), s_k)
         if not np.isfinite(h) or h <= 0:
             continue
         span = hi[k] - lo[k]

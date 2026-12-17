@@ -961,22 +961,24 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
                                  h0=deriv_inc)
     a = np.asarray(a, dtype=float)
     group = np.asarray(group)
-    v = np.empty_like(u0)
-    n_tot = max(int(u0.size), 1)
-    for g in np.unique(group):
-        m = group == g
-        n_g = int(m.sum())
-        # 多組資料依點數比例分攤自由度（Σ dof_g = N − M），避免重複扣除完整 nvarys（單組時退回
-        # n_g − nvarys）。刻意和回報的 MSE 不同：WVASE 的 MSE 每組各扣完整 M（Vol2 11.22–11.24，
-        # 照使用者規則不改），但拿來估雜訊時 T 點數接近 M 會讓 v_T 暴增、誤差棒灌水。
-        # 只有一組時兩者相同；有 T 時 stat90 與「MSE 換算」的誤差會差一點，這是預期的。
-        dof_g = max(n_g - nvarys * (n_g / n_tot), 1.0)
-        v[m] = np.sum(u0[m] ** 2) / dof_g
     w = a ** 2
-    B = J.T @ ((w * w * v)[:, None] * J)
     # H⁻¹ = (JᵀWJ)⁻¹，與 FOM 同一個 SVD 求法；退化方向上的參數標成無法決定（NaN），不是 0
     Hi, und = gauss_newton_inverse(a[:, None] * J, x.size)
     Hi0 = np.where(np.isfinite(Hi), Hi, 0.0)
+    # 槓桿 h_i = X_i H⁻¹ X_iᵀ（X = aJ）；Σ_i h_i = M。HC3 也用同一份
+    X = a[:, None] * J
+    h = np.clip(np.einsum('ij,jk,ik->i', X, Hi0, X), 0.0, 0.99)
+    v = np.empty_like(u0)
+    for g in np.unique(group):
+        m = group == g
+        n_g = int(m.sum())
+        # 各組自由度 dof_g = N_g − Σ_{i∈g} h_i：該組實際被擬合吸收的自由度（槓桿和）。
+        # 比「M 依點數比例分攤」準：點數少但主導某參數的小組（例如 T）吸收的比例遠大於點數比例。
+        # 只有一組時 Σh = M，退回 n_g − nvarys。刻意和回報的 MSE 不同：WVASE 的 MSE 每組各扣完整 M
+        # （Vol2 11.22–11.24，照使用者規則不改），但拿來估雜訊時 T 點數接近 M 會讓 v_T 暴增。
+        dof_g = max(n_g - float(np.sum(h[m])), 1.0)
+        v[m] = np.sum(u0[m] ** 2) / dof_g
+    B = J.T @ ((w * w * v)[:, None] * J)
     cov = Hi0 @ B @ Hi0
     cov[und, :] = np.nan
     cov[:, und] = np.nan
@@ -993,8 +995,6 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     # 不假設同一組內雜訊相同（例如 UV 端雜訊較大）。e_i = a_i·u_i 為加權殘差，
     # h_i = X_i H⁻¹ X_iᵀ（X = aJ）為槓桿，除以 (1 − h_i)² 補回擬合吸收掉的殘差。
     # B = Σ X_iᵀ X_i · e_i² / (1 − h_i)²。非 WVASE 定義，另列參考。
-    X = a[:, None] * J
-    h = np.clip(np.einsum('ij,jk,ik->i', X, Hi0, X), 0.0, 0.99)
     e = a * u0 / (1.0 - h)
     B_hc3 = X.T @ ((e * e)[:, None] * X)
     cov_hc3 = Hi0 @ B_hc3 @ Hi0
@@ -1677,8 +1677,12 @@ class Fitter:
             return fn(work)
         return f
 
-    def _local_fit(self, residual_fn, params_init, max_iter, abort_check, verbose):
-        """單次局部擬合（依 self.engine）。回傳 (params, info dict)"""
+    def _local_fit(self, residual_fn, params_init, max_iter, abort_check, verbose,
+                   polish=None):
+        """單次局部擬合（依 self.engine）。回傳 (params, info dict)
+
+        polish：None＝依設定；False＝關閉精修（Global 逐起點用，只在最後一次主擬合精修）
+        """
         names = self._vary_names(params_init)
         if not names:
             # 全部參數固定（或 thickness_scan／profile_likelihood 把唯一的變數也固定了）：
@@ -1708,7 +1712,8 @@ class Fitter:
                           bound_mode=str(c.get('bound_mode', WVASE_FIT_DEFAULTS['bound_mode'])),
                           mse_report=rep_fn,
                           # 非 WVASE：停下後用準確 Jacobian 精修（見 WVASE_FIT_DEFAULTS['polish']）
-                          polish=bool(c.get('polish', WVASE_FIT_DEFAULTS['polish'])),
+                          polish=(bool(c.get('polish', WVASE_FIT_DEFAULTS['polish']))
+                                  if polish is None else bool(polish)),
                           polish_max_iter=int(c.get('polish_max_iter', WVASE_FIT_DEFAULTS['polish_max_iter'])),
                           polish_delta_mse=float(c.get('polish_delta_mse',
                                                        WVASE_FIT_DEFAULTS['polish_delta_mse'])))
@@ -1810,7 +1815,8 @@ class Fitter:
             if abort_check is not None and abort_check():
                 break
             p0 = self._to_params(params_init, names, x)
-            p_fit, _ = self._local_fit(residual_fn, p0, g['iterations'], abort_check, False)
+            p_fit, _ = self._local_fit(residual_fn, p0, g['iterations'], abort_check, False,
+                                       polish=False)
             mse = self._eval_global_mse(p_fit, residual_fn, n_vary)
             candidates.append((mse, p_fit))
         candidates.sort(key=lambda t: t[0] if np.isfinite(t[0]) else np.inf)
@@ -1823,7 +1829,8 @@ class Fitter:
             c_mse, c_p = candidates[idx]
             if not np.isfinite(c_mse):
                 break
-            p_ref, _ = self._local_fit(residual_fn, c_p, refine_iters, abort_check, False)
+            p_ref, _ = self._local_fit(residual_fn, c_p, refine_iters, abort_check, False,
+                                       polish=False)
             m_ref = self._eval_global_mse(p_ref, residual_fn, n_vary)
             if np.isfinite(m_ref) and m_ref < c_mse:
                 candidates[idx] = (m_ref, p_ref)
@@ -1915,12 +1922,22 @@ class Fitter:
         mse_start = self._compute_wvase_mse(start_calc.psi, start_calc.delta, start_calc.T,
                                             n_vary, start_calc.depol)
         need_bounds = self.global_cfg is not None or self.method == 'differential_evolution'
+        user_bounds = {n: (p.min, p.max) for n, p in params_init.items()}
         if need_bounds:
             params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
         self.global_alternatives = []
         if self.global_cfg is not None and n_vary > 0:
             params_init, global_results = self._global_search(
                 residual_fn, params_init, abort_check, verbose)
+            # 自動補的 ±50% bounds 只供全域搜索用；最後的局部 LM 還原使用者原本的 bounds，
+            # 否則真值在自動邊界之外時參數會卡在邊界上
+            if self.method != 'differential_evolution':
+                params_init = params_init.copy()
+                for n, (lo0, hi0) in user_bounds.items():
+                    if n in params_init:
+                        params_init[n].min, params_init[n].max = lo0, hi0
+                        # 起點需落在還原後的 bounds 內（lmfit 會夾回，這裡明確處理）
+                        params_init[n].value = min(max(params_init[n].value, lo0), hi0)
 
         # 主擬合（或 global 之後的精調）
         params_fit, info = self._local_fit(residual_fn, params_init, self.max_iter,
@@ -2002,6 +2019,10 @@ class Fitter:
 
         fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
                         + check_material_warnings(final_layers, self.data.wavelength))
+        # WVASE LM 用完迭代次數才停：success 仍為 True（語意不變），但提醒使用者可能未收斂
+        if info.get('reason') == 'max_iter':
+            fit_warnings.append(f'擬合達到最大迭代次數（{self.max_iter}）才停止，可能尚未收斂；'
+                                '請增加 LM 迭代次數或檢查起始值')
 
         return FitResult(
             success=bool(info['success']),

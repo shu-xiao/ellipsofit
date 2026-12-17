@@ -35,6 +35,9 @@
 - Boidin et al. 2016, Thin Solid Films 615, 11
 - 文件覆蓋：250-2500 nm
 - 實際下載：424 點，300–18003 nm
+- 已截斷為 300–2500 nm（來源有效範圍 250–2500 nm）：原檔 2500 nm 以外是外插（k 全為 0、
+  10.6 µm 附近 n 掉到 0.58，違反 KK），不是量測值，已刪除。若重新執行 download_materials.py
+  需再截斷一次。
 
 ### Palik：Querry-o
 - Querry 1985, Optical constants (CRDEC-CR-85034)，單晶藍寶石 o 光（refractiveindex.info `Al2O3/nk/Querry-o.yml`）
@@ -42,6 +45,8 @@
 - 實際下載：612 點，210–55556 nm
 - ⚠️ 可見光 k≈0.02（實際藍寶石 k≈0，等於 1 mm 基板完全不透光），n 比 Malitson 低約 0.015；
   只適合紅外。可見光／近紅外的藍寶石基板請用 `sapphire`（= `Sapphire_o_Sellmeier`，Malitson）。
+- 資料修正：原檔有 11 列 k < 0（210–280 nm 共 8 列、27.8–29.4 µm 共 3 列；非物理，
+  為來源表內的負值），已一律夾成 k = 0，n 不變。
 - 舊版 `Al2O3_Palik.csv` 經查是**金屬鋁**的 Querry 資料（@500 nm n=0.668、k=5.168），
   當年 `Al2O3/nk/Querry.yml` 路徑取回錯檔，已以本筆取代。
 

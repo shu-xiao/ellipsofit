@@ -266,12 +266,20 @@ class MultiFitter(Fitter):
         params_init = self.params
         global_results = None
         mse_start = self._joint_mse(params_init, len(self._vary_names(params_init)))
+        user_bounds = {n: (p.min, p.max) for n, p in params_init.items()}
         if self.global_cfg is not None or self.method == 'differential_evolution':
             params_init = self._auto_finite_bounds(params_init.copy(), verbose=verbose)
         self.global_alternatives = []
         if self.global_cfg is not None:
             params_init, global_results = self._global_search(
                 residual_fn, params_init, abort_check, verbose)
+            # 自動補的 bounds 只供全域搜索用；最後的局部 LM 還原使用者原本的 bounds
+            if self.method != 'differential_evolution':
+                params_init = params_init.copy()
+                for n, (lo0, hi0) in user_bounds.items():
+                    if n in params_init:
+                        params_init[n].min, params_init[n].max = lo0, hi0
+                        params_init[n].value = min(max(params_init[n].value, lo0), hi0)
         params_fit, info = self._local_fit(residual_fn, params_init, self.max_iter,
                                            abort_check, verbose)
         names = self._vary_names(params_fit)

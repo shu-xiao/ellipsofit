@@ -75,11 +75,12 @@ def test_statistical_errors_proportional_dof_small_second_group():
                             [-np.inf] * nvarys, [np.inf] * nvarys,
                             a, group, nvarys)
 
-    # 計算比例分攤自由度的解析參考解
-    dof0 = n0 - nvarys * (n0 / (n0 + n1))
-    dof1 = n1 - nvarys * (n1 / (n0 + n1))
+    # 各組自由度 = N_g − Σ_{i∈g} h_i（槓桿和）的解析參考解；小組 h 較大，dof1 比點數比例分攤小
+    Hi = np.linalg.inv(X.T @ X)
+    h = np.clip(np.einsum('ij,jk,ik->i', X, Hi, X), 0.0, 0.99)
+    dof0 = n0 - h[group == 0].sum()
+    dof1 = max(n1 - h[group == 1].sum(), 1.0)
     v = np.where(group == 0, np.sum(u[group == 0] ** 2) / dof0,
                  np.sum(u[group == 1] ** 2) / dof1)
-    Hi = np.linalg.inv(X.T @ X)
     cov = Hi @ (X.T @ (v[:, None] * X)) @ Hi
     np.testing.assert_allclose(st["stat90"], 1.65 * np.sqrt(np.diag(cov)), rtol=1e-5)
