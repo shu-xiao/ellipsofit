@@ -22,7 +22,7 @@ import numpy as np
 
 from .fitter import (Fitter, FitResult, _combine_rt_residuals,
                      _combine_stat_parts, fix_param_at, statistical_errors)
-from .wvase_fit import WVASE_FIT_DEFAULTS, numerical_jacobian, wvase_statistics
+from .wvase_fit import WVASE_FIT_DEFAULTS, adaptive_jacobian, numerical_jacobian, wvase_statistics
 
 
 @dataclass
@@ -299,7 +299,8 @@ class MultiFitter(Fitter):
             fom = dict(zip(names, st['fom90']))
             corr = st['correlation']
             series, order = self._joint_stat_series(u_E0.size, 0 if u_T0 is None else u_T0.size)
-            se = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u,
+            J_acc, _ = adaptive_jacobian(fun_u, x, u0, lo, hi, h0=deriv_inc)   # stat90 用準確 J
+            se = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_acc,
                                     series=series, order=order)
             stat = dict(zip(names, se['stat90']))
             if 'stat90_ar1' in se:

@@ -30,7 +30,8 @@ from .io import (EllipsometryData, TransmissionData, align_transmission,
                  read_reflection, read_transmission)
 from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
-                        gauss_newton_inverse, numerical_jacobian, wvase_statistics)
+                        gauss_newton_inverse, numerical_jacobian, wvase_statistics,
+                        adaptive_jacobian)
 from .dispersion import (
     DispersionModel, create_dispersion, ema_ref_target, MaterialRangeWarning, NonPassiveWarning,
     GenOsc, TaucLorentz, Cauchy, Drude, Constant, EMA,
@@ -88,6 +89,7 @@ class FitResult:
     global_alternatives: list = field(default_factory=list)  # 參數明顯不同、MSE 相近的其他解（可能多解）
     engine: str = 'lmfit'
     stop_reason: str = ''
+    polish_iter: int = 0          # wvase 引擎停下後用準確 Jacobian 精修接受的步數（非 WVASE，見 wvase_lm）
     depol_fit: Optional[np.ndarray] = None   # 模型 %Depol（(Nw, Nangle)）
     depol_meas: Optional[np.ndarray] = None
     # ---- 殘差自相關與物理邊界診斷 ----
@@ -948,8 +950,9 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     if u0 is None:
         u0 = np.asarray(fun_u(x), dtype=float)
     if J is None:
-        J, _ = numerical_jacobian(fun_u, x, u0, np.asarray(lo, float), np.asarray(hi, float),
-                                  deriv_inc)
+        # 準確 Jacobian（中央差分 + 動態步長）；FOM90 才用 WVASE 的 deriv_inc 前向差分
+        J, _ = adaptive_jacobian(fun_u, x, u0, np.asarray(lo, float), np.asarray(hi, float),
+                                 h0=deriv_inc)
     a = np.asarray(a, dtype=float)
     group = np.asarray(group)
     v = np.empty_like(u0)
@@ -1547,7 +1550,9 @@ class Fitter:
         if lay is not None:
             series = np.concatenate([lay[0], lay[2]])
             order = np.concatenate([lay[1], lay[3]])
-        stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_u,
+        # FOM90（WVASE）用上面的前向差分 J；stat90 另算準確 J（見 adaptive_jacobian）
+        J_acc, _ = adaptive_jacobian(fun_u, x, u0, lo, hi, h0=deriv_inc)
+        stat_err = statistical_errors(None, x, lo, hi, a, group, nv, deriv_inc, u0=u0, J=J_acc,
                                       series=series, order=order)
         return stats, stat_err
 
@@ -1668,10 +1673,16 @@ class Fitter:
                           lam0=float(c.get('initial_lambda', WVASE_FIT_DEFAULTS['initial_lambda'])),
                           patience=int(c.get('delta_mse_count', WVASE_FIT_DEFAULTS['delta_mse_count'])),
                           bound_mode=str(c.get('bound_mode', WVASE_FIT_DEFAULTS['bound_mode'])),
-                          mse_report=rep_fn)
+                          mse_report=rep_fn,
+                          # 非 WVASE：停下後用準確 Jacobian 精修（見 WVASE_FIT_DEFAULTS['polish']）
+                          polish=bool(c.get('polish', WVASE_FIT_DEFAULTS['polish'])),
+                          polish_max_iter=int(c.get('polish_max_iter', WVASE_FIT_DEFAULTS['polish_max_iter'])),
+                          polish_delta_mse=float(c.get('polish_delta_mse',
+                                                       WVASE_FIT_DEFAULTS['polish_delta_mse'])))
             out = self._to_params(params_init, names, lm.x)
             chisqr = float(np.sum(lm.r ** 2)) if lm.r is not None else float(np.sum(fun(lm.x) ** 2))
             return out, {'nfev': lm.nfev, 'n_iter': lm.n_iter, 'reason': lm.reason,
+                         'polish_iter': lm.polish_iter,
                          # no_improvement = 16 個 λ 都降不了 MSE，即已在局部最小，是正常收斂
                          'success': lm.reason not in ('aborted', 'non_finite'),
                          'message': f'WVASE LM 停止：{lm.reason}', 'chisqr': chisqr,
@@ -1989,6 +2000,7 @@ class Fitter:
             global_alternatives=list(self.global_alternatives),
             engine=self.engine,
             stop_reason=info['reason'],
+            polish_iter=int(info.get('polish_iter', 0) or 0),
             depol_fit=(100.0 * final_calc.depol) if final_calc.depol is not None else None,
             depol_meas=getattr(self.data, 'depol', None),
             resid_lag1=resid_lag1,

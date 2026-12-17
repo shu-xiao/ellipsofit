@@ -2030,6 +2030,12 @@ def _wavelength_residual_profile(cfg: dict, data: EllipsometryData, T: Optional[
     return data.wavelength, rms
 
 
+# 背景進階變體（表面粗糙層等）的觸發門檻：基準 MSE 超過才試。原本 2.0；wvase 引擎改成收斂後
+# 用準確導數精修（見 wvase_fit.WVASE_FIT_DEFAULTS['polish']）後，同樣欠擬合的 MSE 會再低一些
+# （含 6 nm 粗糙層的無雜訊金屬膜：平面模型 2.x → 1.72），門檻跟著降到 1.5。網頁 index.html 同一個值。
+EXTRA_VARIANTS_MSE = 1.5
+
+
 @_reports_errors(raise_if_empty=False)   # 背景變體是選用的，全部失敗也只回報、不中斷
 def quick_extra_variants(cfg: dict, data: EllipsometryData,
                          T: Optional[TransmissionData] = None,
@@ -2042,9 +2048,9 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                          max_iter: Optional[int] = None) -> dict:
     """Quick Auto fit 第二階段（背景條件變體）：僅在基本／已套用解仍欠擬合時觸發。
 
-    不改變第一階段速度（好擬的資料 MSE ≤ 2.0 直接略過，零額外耗時）。
+    不改變第一階段速度（好擬的資料 MSE ≤ EXTRA_VARIANTS_MSE（1.5）直接略過，零額外耗時）。
     條件觸發順序（one-at-a-time，不做排列組合）：
-      1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA）：thk ≥ 5 nm 且 MSE > 2.0
+      1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA）：thk ≥ 5 nm 且 MSE > EXTRA_VARIANTS_MSE（1.5）
       2. 欠擬合補 1 個關鍵振盪器（MSE > 3.0）：
          - metal：在最大殘差能量處補 +1 Lorentz
          - semiconductor：補 +1 Drude（尚未含 Drude 時，救 TCO／高摻雜）
@@ -2067,9 +2073,9 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
     base_mse = float(base_cand.get('mse') or 0.0)
     base_aic = float(base_cand.get('aic') or 0.0)
     base_thk = float(base_cand.get('thickness') or 0.0)
-    if base_mse <= 2.0:
+    if base_mse <= EXTRA_VARIANTS_MSE:
         return {'candidates': [], 'tested': [], 'skipped': True,
-                'reason': f'MSE 已夠好（{base_mse:.2f} ≤ 2.0）', 'elapsed': 0.0}
+                'reason': f'MSE 已夠好（{base_mse:.2f} ≤ {EXTRA_VARIANTS_MSE}）', 'elapsed': 0.0}
 
     idx = int(film_index)
     name = _CLASS_NAME.get(material, material)
@@ -2161,10 +2167,10 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
         )
         return c
 
-    # ---- 1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA，thk ≥ 5 nm 且 MSE > 2.0）----
+    # ---- 1. ＋ 表面粗糙層（50% 耦合 Bruggeman EMA，thk ≥ 5 nm 且 MSE > EXTRA_VARIANTS_MSE）----
     prev_mat = base_cfg['layers'][idx - 1].get('material') if idx > 0 else None
     has_rough_above = isinstance(prev_mat, dict) and str(prev_mat.get('model', '')).lower() == 'ema'
-    if base_thk >= 5.0 and base_mse > 2.0 and not has_rough_above:
+    if base_thk >= 5.0 and base_mse > EXTRA_VARIANTS_MSE and not has_rough_above:
         tested.append('表面粗糙層')
         say(f'{name}（背景）：試加 50% Bruggeman 表面粗糙層')
         try:

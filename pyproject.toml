@@ -40,8 +40,8 @@ include = ["ellipsometry*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# slow：Monte Carlo 覆蓋率等長測試，PR CI 不跑；每晚的 nightly.yml 用 `pytest -m slow` 跑
-markers = ["slow: long Monte Carlo tests, run nightly (pytest -m slow)"]
+# slow：Monte Carlo 覆蓋率等長測試，一般 CI 不跑；nightly.yml 在 PR／push 到 main 動到程式碼時用 `pytest -m slow` 跑
+markers = ["slow: long Monte Carlo tests, run by nightly.yml on code changes (pytest -m slow)"]
 addopts = "-m 'not slow'"
 
 [tool.ruff]

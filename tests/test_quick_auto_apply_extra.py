@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ellipsometry.core.autofit import quick_autofit, quick_extra_variants
+from ellipsometry.core.autofit import EXTRA_VARIANTS_MSE, quick_autofit, quick_extra_variants
 from ellipsometry.core.generate import generate_data
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,7 +69,7 @@ def test_quick_metal_includes_or_prunes_to_fewer_lorentz():
 
 
 # =============================================================================
-# 2. quick_extra_variants：MSE ≤ 2.0 零額外耗時略過
+# 2. quick_extra_variants：MSE ≤ EXTRA_VARIANTS_MSE（1.5）零額外耗時略過
 # =============================================================================
 
 def test_quick_extra_skips_when_mse_already_good():
@@ -89,7 +89,7 @@ def test_quick_extra_skips_when_mse_already_good():
 # =============================================================================
 
 def test_quick_extra_discovers_surface_roughness_ema():
-    """含 6 nm 表面粗糙層的金屬膜：平面模型欠擬合（MSE > 2），背景進階測試應找出粗糙層並大幅降 MSE"""
+    """含 6 nm 表面粗糙層的金屬膜：平面模型欠擬合（MSE > 1.5 觸發門檻），背景進階測試應找出粗糙層並大幅降 MSE"""
     wl = np.linspace(350, 1600, 55)
     oscs = [{'type': 'drude', 'amp': 35.0, 'br': 1.0},
             {'type': 'lorentz', 'amp': 4.5, 'en': 3.0, 'br': 1.2}]
@@ -119,8 +119,9 @@ def test_quick_extra_discovers_surface_roughness_ema():
     base_cfg = _base_cfg('Si')
     q = quick_autofit(base_cfg, data, None, film_index=1, material='metal', thickness_guess=32.0, variants=False)
     base_cand = q['candidates'][0]
-    # 強制用真實欠擬合 MSE（若 2-Lorentz 幾乎吸收粗糙度則把門檻確認 > 2，或檢查 roughness candidate）
-    assert base_cand['mse'] > 2.0, f'預期無粗糙層欠擬合 MSE > 2，實際 {base_cand["mse"]}'
+    # 無雜訊資料：正確模型 MSE ≈ 0，平面模型明顯欠擬合即可（wvase 引擎收斂後會用準確導數精修，
+    # 平面模型的 MSE 從 2.x 降到約 1.7，仍遠大於 0；真正要測的是下面粗糙層候選把 MSE 砍半）
+    assert base_cand['mse'] > EXTRA_VARIANTS_MSE, f'預期無粗糙層欠擬合 MSE > 門檻，實際 {base_cand["mse"]}'
 
     ex = quick_extra_variants(base_cfg, data, None, base_cand, film_index=1,
                               material='metal', thickness_guess=32.0)

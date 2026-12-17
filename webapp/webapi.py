@@ -324,6 +324,7 @@ def fit(cfg_json: str, progress=None) -> str:
     corr = r.correlation
     return json.dumps(_clean({
         'success': r.success, 'message': r.message, 'stop_reason': r.stop_reason,
+        'polish_iter': int(getattr(r, 'polish_iter', 0) or 0),
         'engine': r.engine, 'mse': r.mse, 'mse0': r.mse0, 'mse_start': r.mse_start,
         'n_iter': r.n_iter,
         'n_param': r.n_param, 'elapsed': time.time() - t0,

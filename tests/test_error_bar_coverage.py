@@ -1,4 +1,4 @@
-"""±90% 誤差棒的 Monte Carlo 覆蓋率（慢測試，PR CI 不跑，每晚跑；`pytest -m slow`）
+"""±90% 誤差棒的 Monte Carlo 覆蓋率（慢測試，一般 CI 不跑；nightly.yml 在程式碼有變動時跑，`pytest -m slow`）
 
 同一個合成金屬膜模型產生 400 組帶雜訊的資料，各自擬合，數「真值落在 擬合值 ± 誤差棒」的比例。
 90% 誤差棒應該有約 90% 覆蓋：
@@ -135,3 +135,26 @@ def test_ar1_no_overcoverage_on_white_noise():
     names, cs, cf, ca = _coverage(with_T=False, return_ar1=True)
     assert np.all(ca < 0.96), dict(zip(names, ca))
     assert np.all(ca >= cs - 1e-12)
+
+
+# ---- TL 薄膜、有 Ψ≈86–88° 的點：0.001 前向差分讓擬合停在偏掉的點、FOM90 偏小 ----
+# 修正前：Eg 偏差 +1.2σ，stat90 覆蓋 54%、FOM90 16%。wvase 引擎停下後用準確 Jacobian 精修
+# （convergence.polish），stat90 也用準確 J；FOM90 照 WVASE 定義保留，只印出。
+def test_coverage_tauc_lorentz_near_90deg_psi():
+    from test_tl_polish import TL_TRUE, tl_data, tl_start_cfg
+    import warnings
+    keys = list(TL_TRUE)
+    hit_s, hit_f = [], []
+    for s in range(N):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r = Fitter(tl_start_cfg(), tl_data(7000 + s), None).fit(verbose=False)
+        dev = np.array([abs(r.params[k] - TL_TRUE[k]) for k in keys])
+        hit_s.append(dev <= np.array([r.params_stat90[k] for k in keys]))
+        hit_f.append(dev <= np.array([r.params_fom90[k] for k in keys]))
+    cs, cf = np.mean(hit_s, axis=0), np.mean(hit_f, axis=0)
+    names = [k.split('__', 1)[1] for k in keys]
+    print('\nTL near-90° Ψ  n=', N)
+    for nm, a, b in zip(names, cs, cf):
+        print(f'  {nm:>22}: stat90 {a:.3f}   FOM90(WVASE) {b:.3f}')
+    assert np.all((cs > LO) & (cs < HI)), dict(zip(names, cs))

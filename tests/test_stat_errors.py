@@ -106,11 +106,12 @@ def test_statistical_errors_reweighting_matches_sandwich():
 
 @pytest.mark.parametrize('engine', ['wvase', 'lmfit'])
 def test_without_T_stat_equals_fom(engine):
-    """沒有 T 時兩欄相同（兩個引擎都有新欄位）"""
+    """沒有 T 時兩欄只差在 Jacobian：FOM90 用 WVASE 的 0.001 前向差分，stat90 用準確 J
+    （中央差分 + 動態步長）。平滑模型上兩者只差約 0.2%（曲率大時見 test_adaptive_jacobian）"""
     r = _fit(7, with_T=False, engine=engine)
     assert set(r.params_stat90) == set(r.params_fom90)
     for k in r.params_fom90:
-        assert r.params_stat90[k] == pytest.approx(r.params_fom90[k], rel=1e-6)
+        assert r.params_stat90[k] == pytest.approx(r.params_fom90[k], rel=1e-2)
 
 
 def test_monte_carlo_with_T_stat_matches_spread_fom_underestimates():
@@ -127,7 +128,7 @@ def test_monte_carlo_without_T_stat_matches_spread():
     names, actual, fom, stat = _monte_carlo(with_T=False)
     ratio = stat / actual
     assert np.all((ratio > 0.75) & (ratio < 1.33)), dict(zip(names, ratio))
-    np.testing.assert_allclose(stat, fom, rtol=1e-6)
+    np.testing.assert_allclose(stat, fom, rtol=1e-2)   # 只差在 Jacobian 的差分方式
 
 
 def test_multisample_reports_stat90():
