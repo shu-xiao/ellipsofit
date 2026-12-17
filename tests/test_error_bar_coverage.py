@@ -222,3 +222,28 @@ def test_coverage_multisample_different_noise():
     cs = np.mean(hit, axis=0)
     print(f'\nmulti-sample noise ×4  n={N}: ' + '  '.join(f'{a} {b:.3f}' for a, b in zip(truth, cs)))
     assert np.all((cs > LO) & (cs < HI)), dict(zip(truth, cs))
+
+
+def test_coverage_profile_likelihood_psi_delta_noise_differs_from_sigma():
+    """Profile 90% 區間：σ 欄 Ψ 0.05／Δ 0.1、實際 0.01／0.3。舊版（單一 χ²、不重新標定）只涵蓋 30–37%；
+    分組 deviance + 依殘差重新標定各組 σ 後重擬，回到約 90%（n=300，profile 較慢）"""
+    import warnings
+    import ellipsometry.core.advanced as adv
+    n = 300
+    hit = []
+    for s in range(n):
+        d, _ = generate_data(metal_cfg(20.0), WL, ANG, include_T=False, seed=1,
+                             sigma_psi=NOISE['noise_psi'], sigma_delta=NOISE['noise_delta'])
+        rng = np.random.default_rng(50000 + s)
+        d.psi = d.psi + rng.normal(0, 0.01, d.psi.shape)
+        d.delta = d.delta + rng.normal(0, 0.3, d.delta.shape)
+        c = metal_cfg(20.0)
+        c['layers'][1]['thickness'] = 21.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            out = adv.profile_likelihood(c, d, None, 'L1__thickness', n=9)
+        lo, hi = out['ci90']
+        hit.append(lo is not None and hi is not None and lo <= 20.0 <= hi)
+    cov = float(np.mean(hit))
+    print(f'\nprofile thickness, Ψ/Δ noise ≠ σ, n={n}: {cov:.3f}')
+    assert LO < cov < HI, cov

@@ -3,9 +3,14 @@
 Hampel 尖刺過濾。網頁版（webapp/webapi.py）和命令列都可直接呼叫。
 
 統計慣例（WVASE 的 MSE 不是真正的 χ²，σ 常估得不準）：
-  χ² = Σ r²，r = (calc − meas)/σ（與 MSE 用的殘差相同，含 T）
-  Profile 的 90% 區間：χ²(p) ≤ χ²_min + 2.706 · s²，s² = χ²_min /(N − M)
-  （用約化 χ² 把 σ 的整體尺度校正掉，等同 scipy curve_fit 的 absolute_sigma=False；推論）
+  Profile 用分組的 profile deviance（每組雜訊尺度未知、各自以最大概似消去）：
+    D(p) = Σ_g dof_g · ln RSS_g(p)，RSS_g = Σ_g u²，u = (calc − meas)/σ（不含使用者權重）
+    組 = {Ψ, Δ, %Depol, T}（與 stat90 同一套，見 Fitter._stat_var_groups），
+    dof_g = N_g − M·N_g/N（自由度依點數比例分攤，同 stat90）
+  90% 區間：D(p) ≤ D_min + 2.706。只有一組時 D(p) − D_min ≈ Δχ²/s²、s² = χ²_min/(N − M)，
+  與舊版「χ² ≤ χ²_min + 2.706·s²」相同；σ_Ψ:σ_Δ 比例寫錯時舊版會把錯的比例帶進區間。
+  其他參數在每個固定值重新擬合時仍用原本的目標函數（含權重），所以 D 是 profile 的上界，
+  區間略偏保守（推論；MC 覆蓋率見 tests/test_error_bar_coverage.py）。
 """
 from __future__ import annotations
 
@@ -25,6 +30,102 @@ DCHI2_90 = 2.706  # χ²(1 自由度) 的 90% 分位數
 # ---------------------------------------------------------------------------
 # 1. Profile likelihood
 # ---------------------------------------------------------------------------
+
+def _set(f: Fitter, values: dict):
+    p = f.params.copy()
+    for k, v in values.items():
+        if k in p:
+            p[k].value = float(v)
+    return p
+
+
+def _group_rss_by_kind(f: Fitter, values: dict) -> dict | None:
+    """{組: (N_g, RSS_g)}，組 0 = Ψ、1 = Δ、2 = %Depol、3 = T；u 只除以 σ。分組對不上回 None"""
+    u_E, _, u_T, _ = f._stat_parts_raw(_set(f, values))
+    n_T = 0 if u_T is None else int(u_T.size)
+    u = u_E if not n_T else np.concatenate([u_E, u_T])
+    g = f._stat_var_groups(int(u_E.size), n_T)
+    if g is None or g.size != u.size:
+        return None
+    return {int(k): (int(np.sum(g == k)), float(np.sum(u[g == k] ** 2))) for k in np.unique(g)}
+
+
+def _group_rss(f: Fitter, values: dict) -> list:
+    """[(N_g, RSS_g), ...]：分組同 stat90（Ψ、Δ、%Depol、T）；對不上時退回橢偏／T 兩組"""
+    by = _group_rss_by_kind(f, values)
+    if by is not None:
+        return list(by.values())
+    u_E, _, u_T, _ = f._stat_parts_raw(_set(f, values))
+    out = [(int(u_E.size), float(np.sum(u_E ** 2)))]
+    if u_T is not None and u_T.size:
+        out.append((int(u_T.size), float(np.sum(u_T ** 2))))
+    return out
+
+
+GROUP_NAMES = {0: 'Ψ', 1: 'Δ', 2: '%Depol', 3: 'T'}
+
+
+def _reweight_by_group(config, data, T, f: Fitter, params: dict, max_iter: int,
+                       rounds: int = 4, tol: float = 0.01):
+    """各組（Ψ、Δ、%Depol、T）的 σ 乘上「實際散布 ÷ σ」再重擬，直到比例都在 1 ± tol
+
+    Profile likelihood 假設中心值是最大概似估計。σ 欄的 Ψ:Δ 比例和實際雜訊不符時，原本的擬合權重
+    不是最佳的：估計值的實際散布比 likelihood 曲率顯示的大，區間會偏窄（σ_Ψ 0.05／σ_Δ 0.1、實際
+    0.01／0.3 的 MC：90% 區間只涵蓋 30–59%）。各組 σ 依殘差重新標定後再擬合（迭代加權最小平方，
+    收斂到每組雜訊未知時的最大概似解），profile 才有正確的覆蓋率。使用者的角度／波長權重保留。
+    回傳 (Fitter, params, {組名: 累積比例})；比例接近 1 時不重擬、直接回傳原本的 Fitter。
+    """
+    m = len(f._vary_names(f.params))
+    total = {}
+    for _ in range(rounds):
+        by = _group_rss_by_kind(f, params)
+        if not by or len(by) < 2:
+            break
+        n_tot = sum(n for n, _ in by.values())
+        scale = {k: np.sqrt(rss / max(n - m * n / n_tot, 1.0)) for k, (n, rss) in by.items()}
+        if not all(np.isfinite(v) and v > 0 for v in scale.values()):
+            break
+        if all(abs(v - 1.0) < tol for v in scale.values()):
+            break
+        for k, v in scale.items():
+            total[k] = total.get(k, 1.0) * v
+        d2 = copy.copy(data)
+        shp = np.shape(data.psi)
+        if 0 in scale:
+            d2.sigma_psi = np.broadcast_to(f._sigma_psi_eff, shp) * scale[0]
+        if 1 in scale:
+            d2.sigma_delta = np.broadcast_to(f._sigma_del_eff, shp) * scale[1]
+        if 2 in scale and data.depol is not None:
+            sd = data.sigma_depol
+            sd = (np.where(np.isfinite(sd) & (sd > 0), sd, f.sigma_depol) if sd is not None
+                  else np.full(np.shape(data.depol), float(f.sigma_depol)))
+            d2.sigma_depol = sd * scale[2]
+        T2 = T
+        if T is not None and 3 in scale:
+            T2 = copy.copy(T)
+            T2.sigma_T = np.broadcast_to(np.asarray(f._sigma_T_eff(None), float),
+                                         np.shape(T.T)) * scale[3]
+        data, T = d2, T2
+        f = Fitter(config, data, T)
+        p0 = _set(f, params)
+        p_fit, _ = f._local_fit(f._residual_both, p0, max_iter, None, False)
+        params = {k: p_fit[k].value for k in p_fit}
+    return f, params, {GROUP_NAMES.get(k, str(k)): float(v) for k, v in total.items()}
+
+
+def _deviance(groups: list, m: int) -> float:
+    """D = Σ_g dof_g · ln RSS_g，dof_g = N_g − m·N_g/N"""
+    n_tot = sum(n for n, _ in groups)
+    if n_tot <= 0:
+        return float('nan')
+    tot = 0.0
+    for n_g, rss in groups:
+        if not np.isfinite(rss):
+            return float('inf')
+        dof = max(n_g - m * n_g / n_tot, 1.0)
+        tot += dof * np.log(max(rss, 1e-300))
+    return float(tot)
+
 
 def _chi2(f: Fitter, values: dict) -> tuple[float, int]:
     p = f.params.copy()
@@ -66,6 +167,10 @@ def profile_likelihood(config: dict, data: EllipsometryData, T: TransmissionData
         r = f.fit(verbose=False)
         base_params = r.params
         fom = (r.params_fom90 or {}).get(param)
+    # 各組雜訊重新標定後重擬（σ 欄比例和實際雜訊不符時；見 _reweight_by_group）
+    fit_center = float(base_params.get(param, f.params[param].value))
+    f, base_params, noise_scale = _reweight_by_group(config, data, T, f, dict(base_params),
+                                                     max(int(max_iter), 30))
     p = f.params[param]
     center = float(base_params.get(param, p.value))
     auto_grid = values is None
@@ -89,7 +194,8 @@ def profile_likelihood(config: dict, data: EllipsometryData, T: TransmissionData
             v2 = v2[v2 <= p.max]
         if v2.size >= 5:
             out = _profile_scan(f, param, v2, base_params, max_iter, progress)
-    out.update(param=param, center=center, fom90=fom)
+    out.update(param=param, center=center, fom90=fom, fit_center=fit_center,
+               noise_scale=noise_scale, reweighted=bool(noise_scale))
     return out
 
 
@@ -100,24 +206,31 @@ def _profile_scan(f, param, values, base_params, max_iter, progress):
             progress(f'Profile {param}：{i + 1}/{len(values)}')
         rows += f.uniqueness_fit(param, [v], max_iter=max_iter, base_params=base_params,
                                  compute_stats=False)
-    chi2, npts = [], 0
+    chi2, dev, npts = [], [], 0
+    m_full = len(f._vary_names(f.params))
+    n_groups = 0
     for r in rows:
         c, npts = _chi2(f, r['params'])
         chi2.append(c)
+        grp = _group_rss(f, r['params'])
+        n_groups = len(grp)
+        dev.append(_deviance(grp, m_full))
     chi2 = np.array(chi2, dtype=float)
-    m_full = len(f._vary_names(f.params))
-    if not np.any(np.isfinite(chi2)):
-        return {'values': values.tolist(), 'chi2': chi2.tolist(),
+    dev = np.array(dev, dtype=float)
+    dev[~np.isfinite(chi2)] = np.nan
+    if not np.any(np.isfinite(dev)):
+        return {'values': values.tolist(), 'chi2': chi2.tolist(), 'profile': dev.tolist(),
                 'mse': [r['mse'] for r in rows], 'best': float(values[0]) if len(values) else float('nan'),
-                'threshold': float('nan'), 'ci90': [None, None], 'n_points': npts, 'bounded': False}
-    i0 = int(np.nanargmin(chi2))
-    s2 = chi2[i0] / max(npts - m_full, 1)
-    thr = chi2[i0] + DCHI2_90 * s2
-    lo = _crossing(values, chi2, thr, i0, -1)
-    hi = _crossing(values, chi2, thr, i0, +1)
+                'threshold': float('nan'), 'ci90': [None, None], 'n_points': npts, 'bounded': False,
+                'n_groups': n_groups}
+    i0 = int(np.nanargmin(dev))
+    prof = dev - dev[i0]            # Δ(−2 ln L)，最小值處為 0
+    thr = DCHI2_90
+    lo = _crossing(values, prof, thr, i0, -1)
+    hi = _crossing(values, prof, thr, i0, +1)
     # 交點就在最小值旁邊一格內時，線性內插太粗：改用三點拋物線
     if 0 < i0 < len(values) - 1:
-        x3, y3 = values[i0 - 1:i0 + 2], chi2[i0 - 1:i0 + 2]
+        x3, y3 = values[i0 - 1:i0 + 2], prof[i0 - 1:i0 + 2]
         if np.unique(x3).size == 3 and np.all(np.isfinite(y3)):
             a2, a1, a0 = np.polyfit(x3, y3, 2)
             if a2 > 0:
@@ -128,10 +241,11 @@ def _profile_scan(f, param, values, base_params, max_iter, progress):
                     lo = float(xm - dx)
                 if hi is not None and hi <= x3[2]:
                     hi = float(xm + dx)
-    return {'values': values.tolist(), 'chi2': chi2.tolist(),
+    # profile／threshold：畫圖與判斷用的 Δ(−2 ln L) 與門檻 2.706；chi2 保留原始 Σr² 供參考
+    return {'values': values.tolist(), 'chi2': chi2.tolist(), 'profile': prof.tolist(),
             'mse': [r['mse'] for r in rows], 'best': float(values[i0]),
             'threshold': float(thr), 'ci90': [lo, hi], 'n_points': npts,
-            'bounded': lo is not None and hi is not None}
+            'bounded': lo is not None and hi is not None, 'n_groups': n_groups}
 
 
 # ---------------------------------------------------------------------------

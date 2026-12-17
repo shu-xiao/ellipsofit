@@ -1,4 +1,5 @@
 """進階分析（ellipsometry.core.advanced）：用已知答案的模擬資料檢查"""
+import copy
 import json
 import os
 import sys
@@ -44,8 +45,9 @@ def test_profile_likelihood_brackets_truth(sim):
     assert out['best'] == pytest.approx(250.0, abs=0.2)
     # 單一參數、近似線性時，profile 的 90% 區間 ≈ WVASE 的 ±90%
     assert (hi - lo) / 2 == pytest.approx(out['fom90'], rel=0.5)
-    # χ² 在最小值兩側都超過門檻
-    assert out['chi2'][0] > out['threshold'] and out['chi2'][-1] > out['threshold']
+    # Δ(−2 ln L) 在最小值處為 0、兩側都超過門檻 2.706
+    assert min(out['profile']) == 0.0 and out['threshold'] == pytest.approx(2.706)
+    assert out['profile'][0] > out['threshold'] and out['profile'][-1] > out['threshold']
 
 
 def test_profile_rescans_when_grid_too_coarse(sim):
@@ -136,3 +138,43 @@ def test_webapi_advanced_roundtrip(sim, tmp_path):
     assert len(s['mse']) == 5
     u = json.loads(webapi.advanced('hampel_undo', '', ''))
     assert len(u['data']['wavelength']) == len(sim.wavelength)
+
+
+def test_profile_deviance_single_group_matches_reduced_chi2():
+    """只有一組時 D − D_min ≈ Δχ²/s²（s² = χ²_min/(N−M)），與舊版門檻等價"""
+    groups_min = [(500, 480.0)]
+    groups = [(500, 480.0 + 2.706 * 480.0 / (500 - 3))]
+    d = adv._deviance(groups, 3) - adv._deviance(groups_min, 3)
+    assert d == pytest.approx(2.706, rel=5e-3)
+
+
+def test_profile_reweights_when_psi_delta_noise_differs_from_sigma():
+    """σ 欄寫 Ψ 0.05／Δ 0.1、實際 0.01／0.3：Profile 依殘差重新標定兩組 σ 後再掃，
+    區間寬度與「直接給真實 σ」的 FOM90 一致（未重新標定時寬 5 倍以上）"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_stat_errors import ANG as A2, WL as W2, metal_cfg
+    from ellipsometry.core.fitter import Fitter
+    d, _ = generate_data(metal_cfg(20.0), W2, A2, include_T=False, seed=1, sigma_psi=0.05, sigma_delta=0.1)
+    rng = np.random.default_rng(50003)
+    d.psi = d.psi + rng.normal(0, 0.01, d.psi.shape)
+    d.delta = d.delta + rng.normal(0, 0.3, d.delta.shape)
+    c = metal_cfg(20.0)
+    out = adv.profile_likelihood(c, d, None, 'L1__thickness', n=9)
+    assert out['reweighted']
+    assert out['noise_scale']['Ψ'] == pytest.approx(0.2, rel=0.1)
+    assert out['noise_scale']['Δ'] == pytest.approx(3.0, rel=0.1)
+    lo, hi = out['ci90']
+    d_or = copy.copy(d)
+    d_or.sigma_psi = np.full(d.psi.shape, 0.01)
+    d_or.sigma_delta = np.full(d.delta.shape, 0.3)
+    r_or = Fitter(c, d_or, None).fit(verbose=False)
+    assert (hi - lo) / 2 == pytest.approx(r_or.params_fom90['L1__thickness'], rel=0.15)
+    assert out['center'] == pytest.approx(r_or.params['L1__thickness'], abs=1e-3)
+
+
+def test_profile_no_reweight_effect_when_sigma_right(sim):
+    """σ 欄比例正確時各組比例接近、中心值等於原本的擬合"""
+    out = adv.profile_likelihood(_cfg(240.0, 1.45, 0.004), sim, None, 'L1__thickness', n=9)
+    sc = list(out['noise_scale'].values()) or [1.0]
+    assert max(sc) < 1.2 * min(sc)
+    assert out['center'] == pytest.approx(out['fit_center'], abs=0.05)
