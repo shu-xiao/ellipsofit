@@ -79,6 +79,7 @@ class FitResult:
     params_fom90: Optional[dict] = None      # 90% confidence FOM = 1.65·MSE·√C_ii（WVASE 定義）
     params_stat90: Optional[dict] = None     # 統計誤差（90%）= 1.65·σ，σ 由只除以 σ 的殘差與擬合權重推算
     params_stat90_ar1: Optional[dict] = None # 同上，再加沿波長 AR(1) 殘差自相關修正（非 WVASE 定義，另列參考）
+    params_stat90_hc3: Optional[dict] = None # 同上，HC3：每點用自己的殘差估變異數，不假設同組雜訊相同（非 WVASE 定義）
     correlation: Optional[np.ndarray] = None # 兩參數相關係數矩陣 S_jk
     corr_names: Optional[list] = None        # correlation 的參數順序
     stat_correlation: Optional[np.ndarray] = None  # sandwich 共變異數對應之相關矩陣
@@ -935,6 +936,8 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     （夾在 [0, AR1_RHO_MAX]），B = Σ_s (WJ)_sᵀ V_s (WJ)_s。ρ = 0 時與 stat90 完全相同；
     ρ 大時約放大 √((1+ρ)/(1−ρ)) 倍。這不是 WVASE 的定義，只另外列出供參考。
 
+    另回傳 'stat90_hc3'：HC3 逐點變異數版（不假設同組雜訊相同，見下方程式註解）。
+
     fun_u : x → 只除以 σ 的殘差 u（不乘任何權重）；若已提供 u0 與 J 則可為 None
     a     : 最佳化器在每一點用的振幅權重（目標函數 = Σ a_i² u_i²）
     group : 每一點屬於哪一組；各組雜訊變異數 v_g = Σ_g u² / dof_g 各自估計。
@@ -986,6 +989,18 @@ def statistical_errors(fun_u, x, lo, hi, a, group, nvarys: int,
     stat_corr[:, und] = np.nan
     out = {'stat90': 1.65 * sd, 'stderr': sd, 'covariance': cov, 'correlation': stat_corr,
            'undetermined': und}
+    # HC3（MacKinnon & White 1985, J. Econometrics 29, 305）：每一點用自己的殘差平方當變異數，
+    # 不假設同一組內雜訊相同（例如 UV 端雜訊較大）。e_i = a_i·u_i 為加權殘差，
+    # h_i = X_i H⁻¹ X_iᵀ（X = aJ）為槓桿，除以 (1 − h_i)² 補回擬合吸收掉的殘差。
+    # B = Σ X_iᵀ X_i · e_i² / (1 − h_i)²。非 WVASE 定義，另列參考。
+    X = a[:, None] * J
+    h = np.clip(np.einsum('ij,jk,ik->i', X, Hi0, X), 0.0, 0.99)
+    e = a * u0 / (1.0 - h)
+    B_hc3 = X.T @ ((e * e)[:, None] * X)
+    cov_hc3 = Hi0 @ B_hc3 @ Hi0
+    sd_hc3 = np.sqrt(np.clip(np.diag(cov_hc3), 0, None))
+    sd_hc3[und] = np.nan
+    out['stat90_hc3'] = 1.65 * sd_hc3
     if series is not None and order is not None and len(series) == u0.size == len(order):
         series = np.asarray(series)
         order = np.asarray(order, dtype=float)
@@ -1928,7 +1943,7 @@ class Fitter:
                                        final_calc.depol)
 
         # WVASE Fit|Stats：90% FOM、相關係數矩陣（單次 Jacobian 同時算 FOM 與 sandwich 統計誤差）
-        fom90 = stderr = corr = stat90 = stat_corr = stat90_ar1 = None
+        fom90 = stderr = corr = stat90 = stat_corr = stat90_ar1 = stat90_hc3 = None
         undetermined = []
         if compute_stats and nvarys > 0 and self.target == 'both':
             stats, stat_err = self._combined_fit_stats(params_fit, names, mse_wvase)
@@ -1941,6 +1956,8 @@ class Fitter:
             stat_corr = stat_err.get('correlation')
             if 'stat90_ar1' in stat_err:
                 stat90_ar1 = dict(zip(names, stat_err['stat90_ar1']))
+            if 'stat90_hc3' in stat_err:
+                stat90_hc3 = dict(zip(names, stat_err['stat90_hc3']))
 
         params_stderr = {k: v.stderr for k, v in params_fit.items()}
         # 兩個引擎統一以 wvase_statistics 作為標準誤差來源，與 params_fom90 (= 1.65·stderr) 一致
@@ -1961,7 +1978,8 @@ class Fitter:
                 f9 = f'± {fom90[pname]:.4g}' if fom90 else ''
                 s9 = f' ／ ± {stat90[pname]:.4g}' if stat90 else ''
                 a9 = f'（含自相關 ± {stat90_ar1[pname]:.4g}）' if stat90_ar1 else ''
-                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}{a9}')
+                h9 = f'（逐點 HC3 ± {stat90_hc3[pname]:.4g}）' if stat90_hc3 else ''
+                print(f'    {pname:<40} = {params_fit[pname].value:.5g} {f9}{s9}{a9}{h9}')
 
         # 沿波長排序計算殘差自相關與 Durbin-Watson：每個角度的 Ψ、Δ 各一條序列（除以 σ，
         # Δ 用 wrap），被遮掉的點保留成 NaN 缺口，所有序列取平均
@@ -2009,6 +2027,7 @@ class Fitter:
             params_fom90=fom90,
             params_stat90=stat90,
             params_stat90_ar1=stat90_ar1,
+            params_stat90_hc3=stat90_hc3,
             correlation=corr,
             corr_names=names if corr is not None else None,
             stat_correlation=stat_corr,

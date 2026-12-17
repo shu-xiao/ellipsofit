@@ -247,3 +247,34 @@ def test_coverage_profile_likelihood_psi_delta_noise_differs_from_sigma():
     cov = float(np.mean(hit))
     print(f'\nprofile thickness, Ψ/Δ noise ≠ σ, n={n}: {cov:.3f}')
     assert LO < cov < HI, cov
+
+
+def test_coverage_hc3_noise_varies_with_wavelength():
+    """σ 欄寫定值，實際雜訊沿波長 3× → 0.3×：stat90 假設同組雜訊相同而偏窄（實測 0.73–0.76），
+    params_stat90_hc3 每點用自己的殘差推算，要在 85–95%"""
+    import warnings
+    truth = {'L1__thickness': 20.0, 'L1__oscillators_0__amp': 60.0,
+             'L1__oscillators_0__br': 0.8, 'L1__oscillators_1__amp': 8.0}
+    prof = np.interp(WL, [WL.min(), WL.max()], [3.0, 0.3])[:, None]
+    n = 300
+    hit_s, hit_h = [], []
+    for s in range(n):
+        d, _ = generate_data(metal_cfg(20.0), WL, ANG, include_T=False, seed=1,
+                             sigma_psi=NOISE['noise_psi'], sigma_delta=NOISE['noise_delta'])
+        rng = np.random.default_rng(30000 + s)
+        d.psi = d.psi + rng.normal(0, 1, d.psi.shape) * NOISE['noise_psi'] * prof
+        d.delta = d.delta + rng.normal(0, 1, d.delta.shape) * NOISE['noise_delta'] * prof
+        c = metal_cfg(20.0)
+        c['layers'][1]['thickness'] = 21.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r = Fitter(c, d, None).fit(verbose=False)
+        dev = np.array([abs(r.params[k] - truth[k]) for k in truth])
+        hit_s.append(dev <= np.array([r.params_stat90[k] for k in truth]))
+        hit_h.append(dev <= np.array([r.params_stat90_hc3[k] for k in truth]))
+    cs, ch = np.mean(hit_s, axis=0), np.mean(hit_h, axis=0)
+    names = [k.split('__', 1)[1] for k in truth]
+    print(f'\nnoise ∝ wavelength profile, n={n}: stat90 ' + '  '.join(f'{a} {b:.3f}' for a, b in zip(names, cs))
+          + ' | hc3 ' + '  '.join(f'{a} {b:.3f}' for a, b in zip(names, ch)))
+    assert np.all((ch > LO) & (ch < HI)), dict(zip(names, ch))
+    assert np.all(cs < LO), dict(zip(names, cs))     # 確認這個情境真的讓 stat90 偏窄
