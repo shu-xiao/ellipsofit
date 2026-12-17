@@ -60,7 +60,7 @@ def _alive(pid: int) -> bool:
         return True
     # 已結束但還沒被收屍的 zombie 不算活著
     try:
-        stat = Path(f'/proc/{pid}/stat').read_text()
+        stat = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8')
         return stat.rsplit(')', 1)[1].split()[0] != 'Z'
     except OSError:
         return True

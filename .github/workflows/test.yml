@@ -54,6 +54,12 @@ jobs:
       - name: Run test suite
         run: bash tests/ci/run_suite.sh
 
+      - name: Run ruff check
+        run: uvx ruff check ellipsometry webapp materials scripts tests
+
+      - name: Check unspecified encoding (PLW1514)
+        run: uvx ruff check --preview --select PLW1514 ellipsometry webapp materials scripts tests
+
   web-pyodide:
     name: test (web Pyodide versions)
     runs-on: ubuntu-latest
