@@ -3,7 +3,7 @@
 同一個合成金屬膜模型產生 400 組帶雜訊的資料，各自擬合，數「真值落在 擬合值 ± 誤差棒」的比例。
 90% 誤差棒應該有約 90% 覆蓋：
 - params_stat90（依實際權重推算的統計誤差）：有無穿透 T、20 nm 與 10 nm 都要在 85–95%。
-- params_fom90（WVASE 定義）：沒有 T 時與 stat90 相同；有 T 且 T 權重 100% 時 WVASE 的定義本來就偏小，
+- params_fom90（WVASE 定義）：沒有 T 時與 stat90 幾乎相同（stat90 的 Ψ、Δ 各自估變異數，FOM90 用合併 MSE）；有 T 且 T 權重 100% 時 WVASE 的定義本來就偏小，
   只記錄數字（印出），並檢查沒有整個崩掉。設了角度／波長權重時 FOM90 也偏小（WVASE 定義假設權重 = 1/σ²），
   stat90 仍要在 85–95%。
 - 沿波長相關的雜訊（AR(1)，ρ = 0.7）：stat90 假設白雜訊而偏窄；params_stat90_ar1（ρ 扣小樣本偏差）要在 83–95%
@@ -89,7 +89,12 @@ def _coverage(with_T, thk=20.0, T_weight=100.0, n=N, angle_weights=None, wl_weig
 def test_coverage_without_T():
     names, cs, cf = _coverage(with_T=False)
     assert np.all((cs > LO) & (cs < HI)), dict(zip(names, cs))
-    np.testing.assert_allclose(cf, cs)                  # 沒有 T 時 FOM90 = stat90
+    # 沒有 T 時 FOM90 ≈ stat90，但不再逐位相等：stat90 依「Ψ / Δ」分組各自估雜訊變異數
+    # （v_Ψ、v_Δ 各約 513 點），FOM90 是 WVASE 的合併 MSE。σ 比例正確時兩者期望值相同，
+    # 但每次擬合兩者會有小抖動（實測 60 次擬合 fom90/stat90 比值平均 0.999–1.002、標準差 0.03–0.7%），
+    # 剛好落在誤差棒邊界上的極少數擬合會一邊算命中、一邊不算（CI 曾見 0.925 vs 0.9225，即 400 次中差 1 次）。
+    # 容差 0.01 = 400 次中最多差 4 次；若分組造成系統性偏差（例如 dof 扣錯），差距會遠大於此。
+    np.testing.assert_allclose(cf, cs, rtol=0, atol=0.01)
 
 
 @pytest.mark.parametrize('thk', [20.0, 10.0])
