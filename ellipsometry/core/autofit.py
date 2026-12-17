@@ -1511,14 +1511,17 @@ def _max_corr_quick(r, idx) -> float:
     if c is None or names is None or len(c) < 2:
         return _max_corr(r)
     c = np.abs(np.array(c, dtype=float))
-    c[np.isnan(c)] = 1.0          # 無法決定的參數視為完全簡併
+    # 這裡刻意略過 NaN（和 _max_corr 不同）：Quick 的無法決定參數幾乎都是振幅掉到 0 的振盪器，
+    # 已由「停在邊界」燈號與「去掉振幅為 0 的振盪器」變體處理。若把 NaN 當 1.0，那個起點會被
+    # 判成完全簡併而落選，去掉死振盪器的變體就不會出現；NaN 是否出現又取決於 SVD 門檻，
+    # 不同 CPU／BLAS 結果不同（CI 3.11/3.12 曾因此失敗）。
     np.fill_diagonal(c, 0.0)
     pair = {f'L{idx}__e1_offset', f'L{idx}__poles__uv__magnitude'}
     for i, a in enumerate(names):
         for j, b in enumerate(names):
             if a in pair and b in pair:
                 c[i, j] = 0.0
-    return float(np.max(c))
+    return float(np.nanmax(c))
 
 
 def _at_bounds(r, spec, idx, thk_bounds, rel=1e-5) -> list:
