@@ -32,6 +32,36 @@ jobs:
       - name: Check unspecified encoding (PLW1514)
         run: uvx ruff check --preview --select PLW1514 ellipsometry webapp materials scripts tests
 
+  artifact-bundle:
+    name: build Claude Artifact bundle
+    # docs/CLAUDE_ARTIFACT.md：和發佈用的是同一支腳本，確認任何人都能從 repo 重建成品，並提供下載
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Build
+        run: bash scripts/build_claude_artifact.sh
+      - name: Check bundle
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          man = json.loads(pathlib.Path('webapp/dist/MANIFEST.json').read_text(encoding='utf-8'))
+          paths = {f['path'] for f in man['files']}
+          need = {'index.html', 'core.js', 'digitize.js', 'worker.js', 'pylib.json', 'jsmat.json',
+                  'plotly-basic.min.js', 'pyodide/pyodide.js', 'pyodide/pyodide.asm.wasm', 'pyodide/pyodide-lock.json'}
+          assert need <= paths, need - paths
+          assert not man['mat_files'], man['mat_files']   # 公開 repo 不含 .mat
+          assert not any(p.endswith(('.zip', '.whl')) for p in paths)   # Artifact 不能放 .zip / .whl
+          print(len(paths), 'files OK')
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: claude-artifact-bundle
+          path: webapp/dist/
+          retention-days: 30
+
   test:
     runs-on: ubuntu-latest
     strategy:

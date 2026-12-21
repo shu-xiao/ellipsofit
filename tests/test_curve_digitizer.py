@@ -98,3 +98,87 @@ def test_digitize_wiring_in_webapp():
         assert tok in html
     assert 'digitize.js' in (WEB / 'build_bundle.py').read_text(encoding='utf-8')
     assert 'digitize.js' in (WEB / 'desktop.py').read_text(encoding='utf-8')
+
+
+# 多角度曲線交叉的回歸測試：用公開範例 webapp/demo_R.dat（40 nm 膜 / 藍寶石，模擬資料）畫出 WVASE 風格的
+# 「手機照」：三個角度各一種顏色的虛線、略為傾斜、有雜訊；可選在上面疊一條紅色 Model Fit。
+# 65° 與 75° 的 Ψ 在 1000–1450 nm 交叉，三條 Δ 在 600 nm 附近交叉。舊版只看亮度，交叉處會跳到隔壁那條線。
+_MULTI_SCRIPT = r"""
+const D = require(process.argv[1]);
+const fs = require('fs');
+const [kind, redFit, extraLam] = [process.argv[3], process.argv[4] === '1', +process.argv[5] || 0];
+const data = {65: [], 70: [], 75: []};
+for (const l of fs.readFileSync(process.argv[2], 'utf8').split('\n')) {
+  const r = l.trim().split(/\s+/).map(Number);
+  if (r.length >= 4 && data[r[1]]) data[r[1]].push([r[0], kind === 'psi' ? r[2] : r[3]]);
+}
+const interp = (d, x) => { for (let i = 1; i < d.length; i++) if (d[i][0] >= x) {
+  const [x0, y0] = d[i - 1], [x1, y1] = d[i]; return y0 + (y1 - y0) * (x - x0) / (x1 - x0); } return NaN; };
+const [Y0, Y1] = kind === 'psi' ? [5, 35] : [50, 350];
+const X0 = 300, X1 = 2100;
+const W = 1000, H = 670, rgba = new Uint8ClampedArray(W * H * 4);
+let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const v = 235 - 20 * x / W + 8 * y / H + (rnd() - 0.5) * 14, i = (y * W + x) * 4;
+  rgba[i] = v; rgba[i + 1] = v - 2; rgba[i + 2] = v - 5; rgba[i + 3] = 255;
+}
+const quad = [[150, 128], [905, 108], [890, 528], [136, 524]];
+const RW = 760, RH = 400, Hm = D.computeHomography(quad, RW, RH);
+const map = (u, v) => { const den = Hm[6] * u + Hm[7] * v + 1;
+  return [(Hm[0] * u + Hm[1] * v + Hm[2]) / den, (Hm[3] * u + Hm[4] * v + Hm[5]) / den]; };
+const blend = (x, y, c, a) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= H) return;
+  const i = (y * W + x) * 4; for (let k = 0; k < 3; k++) rgba[i + k] = rgba[i + k] * (1 - a) + c[k] * a; };
+const stroke = (fy, c, wpx, dash) => { for (let u = 0; u < RW; u += 0.5) {
+  if (dash && (u % 14) >= 8) continue;
+  const lam = X0 + (X1 - X0) * u / (RW - 1), val = fy(lam); if (!isFinite(val)) continue;
+  const v = (1 - (val - Y0) / (Y1 - Y0)) * (RH - 1);
+  for (let t = -wpx; t <= wpx; t += 0.5) { const [x, y] = map(u, v + t); blend(x, y, c, Math.abs(t) > wpx - 0.6 ? 0.45 : 0.95); } } };
+for (let u = 0; u < RW; u++) { stroke(() => NaN); }
+// 圖框
+for (let k = 0; k < 4; k++) { const p = quad[k], q = quad[(k + 1) % 4];
+  for (let t = 0; t <= 1; t += 0.0008) for (const d of [-1, 0, 1]) blend(p[0] + (q[0] - p[0]) * t + (k % 2 ? d : 0), p[1] + (q[1] - p[1]) * t + (k % 2 ? 0 : d), [25, 25, 25], 0.9); }
+const COL = {65: [26, 156, 58], 70: [31, 79, 209], 75: [122, 43, 181]};
+for (const a of [65, 70, 75]) stroke((l) => interp(data[a], l), COL[a], 1.3, true);
+if (redFit) for (const a of [65, 70, 75]) stroke((l) => interp(data[a], l) + (Y1 - Y0) * 0.002, [230, 30, 40], 0.9, false);
+
+const det = D.detectPlotQuad(rgba, W, H);
+const rect = D.rectifyImage(rgba, W, H, det, 600, 360);
+const dark = D.buildDarknessMap(rect, 600, 360, {excludeRed: true});
+const darkAll = D.buildDarknessMap(rect, 600, 360, {excludeRed: false});
+const lams = kind === 'psi' ? [1800, 700] : [1800, 1000];
+if (extraLam) lams.push(extraLam);
+const excl = [], out = {};
+for (const a of [65, 70, 75]) {
+  const guides = lams.map((l) => ({x: (l - X0) / (X1 - X0) * 600, y: (1 - (interp(data[a], l) - Y0) / (Y1 - Y0)) * 360}));
+  const res = D.traceGuidedCurve(dark, darkAll, rect, 600, 360, guides, {excludeBand: excl});
+  excl.push(res.points);
+  let se = 0, n = 0;
+  for (const p of res.points) { const lam = X0 + p.xFrac * (X1 - X0); if (lam < 340 || lam > 1990) continue;  // 300 nm 起點貼著 Y 軸、斜率極陡，不計
+    se += (Y0 + p.yFrac * (Y1 - Y0) - interp(data[a], lam)) ** 2; n++; }
+  out[a] = {rms: Math.sqrt(se / Math.max(1, n)), n, red: !!res.usedRedLine, color: !!res.color};
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def _trace_multi(kind, red_fit, extra_lam=0):
+    out = subprocess.check_output(
+        [shutil.which('node'), '-e', _MULTI_SCRIPT, str(WEB / 'digitize.js'), str(WEB / 'demo_R.dat'),
+         kind, '1' if red_fit else '0', str(extra_lam)], text=True, encoding='utf-8')
+    return {int(k): v for k, v in json.loads(out).items()}
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='需要 node')
+@pytest.mark.parametrize('kind,red_fit,extra,tol', [
+    ('psi', False, 0, 0.6),       # Ψ 範圍 30°：RMS < 0.6°
+    ('delta', False, 0, 4.0),     # Δ 範圍 300°：RMS < 4°
+    ('psi', True, 1200, 0.8),     # 實驗虛線被紅色 Model Fit 蓋住：改追紅線；交叉附近多點一下
+    ('delta', True, 0, 4.0),
+])
+def test_digitize_multi_angle_crossing_curves(kind, red_fit, extra, tol):
+    res = _trace_multi(kind, red_fit, extra)
+    for a, r in res.items():
+        assert r['n'] >= 60, (a, r)
+        assert r['rms'] < tol, (kind, red_fit, a, r, res)
+    if not red_fit:
+        assert all(r['color'] for r in res.values()), res   # 有顏色的虛線要用顏色分開

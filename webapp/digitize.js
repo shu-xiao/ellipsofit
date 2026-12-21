@@ -1142,11 +1142,128 @@
     };
   }
 
+  /**
+   * Color-guided score for one curve. Multi-angle plots (WVASE etc.) draw each angle in its own color;
+   * luminance alone cannot tell crossing curves apart, so the tracer jumps to the neighbour at a crossing.
+   * Sample the line color under the user's guide clicks and keep only pixels whose chroma direction
+   * matches it. The chroma vector (rgb minus its gray mean) keeps its direction when an anti-aliased
+   * line pixel is blended with a gray/white background, so faint dash edges still match.
+   * Returns {score, color, similarity} or null when the line is gray/black (no color information);
+   * then the caller should fall back to the plain darkness score.
+   */
+  function colorGuidedScore(score, rectRgba, W, H, guides, opts) {
+    opts = opts || {};
+    var minChroma = opts.minChroma !== undefined ? opts.minChroma : 40;  // reference must be clearly colored
+    var pixChroma = opts.pixChroma !== undefined ? opts.pixChroma : 10;  // weaker pixels carry no color info
+    var sharp = opts.sharpness !== undefined ? opts.sharpness : 6;
+    var floor = opts.floor !== undefined ? opts.floor : 0.04;
+    var win = opts.window !== undefined ? opts.window : 4;
+    if (!guides || !guides.length) return null;
+    var sr = 0, sg = 0, sb = 0, sw = 0;
+    for (var gi = 0; gi < guides.length; gi++) {
+      var gx = Math.round(guides[gi].x), gy = Math.round(guides[gi].y);
+      // strongest few pixels near the click, red (model fit) pixels ignored
+      var cand = [];
+      for (var dy = -win; dy <= win; dy++) {
+        for (var dx = -win; dx <= win; dx++) {
+          var x = gx + dx, y = gy + dy;
+          if (x < 0 || y < 0 || x >= W || y >= H) continue;
+          var i = y * W + x, sc = score[i];
+          if (!(sc > 6)) continue;
+          var r = rectRgba[i * 4], g = rectRgba[i * 4 + 1], b = rectRgba[i * 4 + 2];
+          if (r - g > 24 && r - b > 22) continue;
+          cand.push([sc, r, g, b]);
+        }
+      }
+      cand.sort(function (a, b2) { return b2[0] - a[0]; });
+      for (var k = 0; k < Math.min(6, cand.length); k++) {
+        sr += cand[k][0] * cand[k][1]; sg += cand[k][0] * cand[k][2]; sb += cand[k][0] * cand[k][3]; sw += cand[k][0];
+      }
+    }
+    if (sw <= 0) return null;
+    var cr = sr / sw, cg = sg / sw, cb = sb / sw;
+    var cm = (cr + cg + cb) / 3;
+    var vr = cr - cm, vg = cg - cm, vb = cb - cm;
+    var vn = Math.sqrt(vr * vr + vg * vg + vb * vb);
+    if (vn < minChroma * 0.5 || Math.max(cr, cg, cb) - Math.min(cr, cg, cb) < minChroma) return null;
+    vr /= vn; vg /= vn; vb /= vn;
+    var N = W * H;
+    var out = new Float32Array(N);
+    var sim = new Float32Array(N);
+    for (var j = 0; j < N; j++) {
+      var sj = score[j];
+      if (!(sj > 0)) continue;
+      var pr = rectRgba[j * 4], pg = rectRgba[j * 4 + 1], pb = rectRgba[j * 4 + 2];
+      var pm = (pr + pg + pb) / 3;
+      var ar = pr - pm, ag = pg - pm, ab = pb - pm;
+      var an = Math.sqrt(ar * ar + ag * ag + ab * ab);
+      var w = 0;
+      if (an >= pixChroma) {
+        var c = (ar * vr + ag * vg + ab * vb) / an;
+        if (c > 0) w = Math.pow(c, sharp);
+      }
+      sim[j] = w;
+      out[j] = sj * (floor + (1 - floor) * w);
+    }
+    return { score: out, color: [cr, cg, cb], similarity: sim };
+  }
+
+  /** Strongest score within ±r px of each guide, averaged over the guides. */
+  function guideSupport(score, W, H, guides, r) {
+    r = r === undefined ? 4 : r;
+    if (!guides || !guides.length) return 0;
+    var tot = 0;
+    for (var i = 0; i < guides.length; i++) {
+      var gx = Math.round(guides[i].x), gy = Math.round(guides[i].y), best = 0;
+      for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+          var x = gx + dx, y = gy + dy;
+          if (x < 0 || y < 0 || x >= W || y >= H) continue;
+          var v = score[y * W + x];
+          if (v > best) best = v;
+        }
+      }
+      tot += best;
+    }
+    return tot / guides.length;
+  }
+
+  /**
+   * Trace one curve of a multi-curve plot from the user's guide clicks.
+   *  - dark: darkness map with red (model fit) pixels removed; darkAll: same without removing red (optional).
+   *  - If the clicked curve is hidden under the red fit line (much weaker in dark than in darkAll),
+   *    trace darkAll instead: a fit drawn on top of the data is the best estimate of the data there.
+   *  - If the clicked line has a clear color, weight pixels by that color (colorGuidedScore). Curves of
+   *    other angles then stay separate at crossings, so curves traced earlier are not masked out
+   *    (their ±5 px exclusion band would cut this curve where the two run close together).
+   * Returns traceCurveDP's result plus {usedRedLine, color}.
+   */
+  function traceGuidedCurve(dark, darkAll, rectRgba, W, H, guides, opts) {
+    opts = opts || {};
+    var useAll = false;
+    if (darkAll && guides && guides.length) {
+      var sEx = guideSupport(dark, W, H, guides), sAll = guideSupport(darkAll, W, H, guides);
+      useAll = sAll >= 6 && sEx < 0.5 * sAll;
+    }
+    var base = useAll ? darkAll : dark;
+    var col = (rectRgba && opts.useColor !== false) ? colorGuidedScore(base, rectRgba, W, H, guides) : null;
+    var res = traceCurveDP(col ? col.score : base, W, H, {
+      guides: guides || [],
+      excludeBand: col ? [] : (opts.excludeBand || []),
+      nSamples: opts.nSamples !== undefined ? opts.nSamples : 80
+    });
+    if (res) { res.usedRedLine = useAll; res.color = col ? col.color : null; }
+    return res;
+  }
+
   return {
     computeHomography: computeHomography,
     rectifyImage: rectifyImage,
     detectPlotQuad: detectPlotQuad,
     buildDarknessMap: buildDarknessMap,
-    traceCurveDP: traceCurveDP
+    traceCurveDP: traceCurveDP,
+    colorGuidedScore: colorGuidedScore,
+    guideSupport: guideSupport,
+    traceGuidedCurve: traceGuidedCurve
   };
 });
