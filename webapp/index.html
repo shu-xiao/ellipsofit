@@ -2299,6 +2299,8 @@ function digRectifyAndMap() {
  const t0 = performance.now();
  dig.rectRgba = EFDigitize.rectifyImage(dig.srcRgba, dig.srcW, dig.srcH, dig.quad, dig.rectW, dig.rectH);
  dig.dark = EFDigitize.buildDarknessMap(dig.rectRgba, dig.rectW, dig.rectH, {excludeRed: $('digExRed').checked});
+ // 不排除紅線的版本：點到的實驗曲線若整條被紅色 Model Fit 蓋住，就改追紅線（traceGuidedCurve 自動判斷）
+ dig.darkAll = $('digExRed').checked ? EFDigitize.buildDarknessMap(dig.rectRgba, dig.rectW, dig.rectH, {excludeRed: false}) : null;
  return performance.now() - t0;
 }
 function digRetraceAll() {
@@ -2310,7 +2312,10 @@ function digRetraceAll() {
  for (const k of keys) {
   const gs = dig.guides[k] || [];
   if (!isT && !gs.length) continue;
-  const res = EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: gs, excludeBand: excl, nSamples: 80});
+  // 多角度：用引導點下的線條顏色分開交叉的曲線；T 單條曲線沒有引導點時照舊
+  const res = gs.length
+   ? EFDigitize.traceGuidedCurve(dig.dark, dig.darkAll, dig.rectRgba, dig.rectW, dig.rectH, gs, {excludeBand: excl, nSamples: 80})
+   : EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: gs, excludeBand: excl, nSamples: 80});
   if (res && res.points && res.points.length >= 3) {
    newTraces[k] = res.points;
    excl.push(res.points);
@@ -2367,7 +2372,7 @@ async function digLoadImage(file) {
   $('digStatus').textContent = `已完成自動找框與穿透曲線追蹤（${dt} ms）。確認無誤即可按「套用這張曲線」，歪斜可切「微調圖框四角」。`;
  } else {
   digRenderChips(); digUpdateBufNote(); digDrawRect();
-  $('digStatus').textContent = `已完成自動找框與去摩爾紋（${dt} ms）。請選擇角度並在對應虛線上點 1–2 下（自動排除紅色 Model Fit）。`;
+  $('digStatus').textContent = `已完成自動找框與去摩爾紋（${dt} ms）。請選擇角度並在對應虛線上點 1–2 下（自動排除紅色 Model Fit；虛線被紅線蓋住時改追紅線）。若在交叉處跳到別條線，在交叉點附近再點一下。`;
  }
  digSetTab('trace');
 }
@@ -2390,7 +2395,10 @@ $('digAutoOne').onclick = () => {
  if (!dig.dark) return;
  const k = digActiveKey();
  const excl = Object.entries(dig.traces).filter(([ek, pts]) => ek !== k && pts && pts.length).map(([, pts]) => pts);
- const res = EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: dig.guides[k] || [], excludeBand: excl, nSamples: 80});
+ const gs = dig.guides[k] || [];
+ const res = gs.length
+  ? EFDigitize.traceGuidedCurve(dig.dark, dig.darkAll, dig.rectRgba, dig.rectW, dig.rectH, gs, {excludeBand: excl, nSamples: 80})
+  : EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: gs, excludeBand: excl, nSamples: 80});
  if (res && res.points && res.points.length >= 3) { dig.traces[k] = res.points; digRenderChips(); digUpdateBufNote(); digDrawRect(); }
 };
 $('digClrGuide').onclick = () => { const k = digActiveKey(); delete dig.guides[k]; delete dig.traces[k]; digRetraceAll(); };

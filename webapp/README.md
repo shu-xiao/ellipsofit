@@ -15,7 +15,11 @@
 - `build_bundle.py`：打包成 `dist/`（`pylib.json` 含 ellipsometry 原始碼、materials、.mat 材料檔，
   以及 Pyodide 沒內建的純 Python 套件 lmfit / asteval / dill / tmm）
 
-打包：
+打包（一鍵版、`.mat` 處理與發佈步驟見 `docs/CLAUDE_ARTIFACT.md`）：
+
+    bash scripts/build_claude_artifact.sh
+
+手動：
 
     python3 webapp/build_bundle.py --site-packages <site-packages 目錄>
 
