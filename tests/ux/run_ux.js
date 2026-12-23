@@ -69,6 +69,49 @@ const modelSub = p => p.evaluate(() => {
   const S = m.layers[m.layers.length - 1]; return { material: S.material, subThk: S.subThk };
 });
 
+// 公開範例 demo_R.dat（40 nm 膜 / 藍寶石，模擬資料）：S9 / S10 的「真值」
+const DEMO = (() => {
+  const d = {psi: {}, delta: {}};
+  for (const l of fs.readFileSync(path.join(ROOT, 'webapp', 'demo_R.dat'), 'utf8').split('\n')) {
+    const r = l.trim().split(/\s+/).map(Number);
+    if (r.length < 4 || !isFinite(r[0]) || !isFinite(r[1]) || r[0] < 100) continue;
+    (d.psi[r[1]] = d.psi[r[1]] || []).push([r[0], r[2]]);
+    (d.delta[r[1]] = d.delta[r[1]] || []).push([r[0], r[3]]);
+  }
+  return d;
+})();
+const demoAt = (q, a, x) => { const d = DEMO[q][a]; for (let i = 1; i < d.length; i++) if (d[i][0] >= x) {
+  const [x0, y0] = d[i - 1], [x1, y1] = d[i]; return y0 + (y1 - y0) * (x - x0) / (x1 - x0); } return d[d.length - 1][1]; };
+const fitThk = async (p) => { const m = ((await p.textContent('body')) || '').match(/擬合厚度\s*([\d.]+)/); return m ? +m[1] : NaN; };
+// 在瀏覽器裡畫一張圖當作上傳的照片（不需要任何圖檔或外部套件）
+async function drawPhoto(p, spec) {
+  const b64 = await p.evaluate((sp) => {
+    const c = document.createElement('canvas'); c.width = 1000; c.height = 670;
+    const g = c.getContext('2d');
+    g.fillStyle = '#e9e6e0'; g.fillRect(0, 0, 1000, 670);
+    g.translate(500, 335); g.rotate(-0.012); g.translate(-500, -335);   // 拍照時微微歪斜
+    g.fillStyle = '#fbfbfa'; g.fillRect(60, 60, 880, 540);
+    const [L, T, R, B] = [150, 110, 900, 530];
+    g.strokeStyle = '#222'; g.lineWidth = 2; g.strokeRect(L, T, R - L, B - T);
+    g.fillStyle = '#333'; g.font = '16px sans-serif';
+    for (let k = 0; k <= 6; k++) g.fillText(String(sp.y0 + k * (sp.y1 - sp.y0) / 6), L - 42, B - k * (B - T) / 6 + 5);
+    for (let k = 0; k <= 9; k++) g.fillText(String(sp.x0 + k * 200), L + k * 200 / (sp.x1 - sp.x0) * (R - L) - 14, B + 22);
+    g.setLineDash([9, 6]); g.lineWidth = 2.4;
+    for (const cv of sp.curves) {
+      g.strokeStyle = cv.color; g.beginPath();
+      cv.pts.forEach(([x, y], i) => { const X = L + (x - sp.x0) / (sp.x1 - sp.x0) * (R - L), Y = B - (y - sp.y0) / (sp.y1 - sp.y0) * (B - T);
+        if (i) g.lineTo(X, Y); else g.moveTo(X, Y); });
+      g.stroke();
+    }
+    const im = g.getImageData(0, 0, 1000, 670), px = im.data;   // 感光雜訊
+    for (let i = 0; i < px.length; i += 4) { const n = (Math.random() - 0.5) * 16; px[i] += n; px[i + 1] += n; px[i + 2] += n; }
+    g.putImageData(im, 0, 0);
+    return c.toDataURL('image/png').split(',')[1];
+  }, spec);
+  return { name: spec.name, mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') };
+}
+const ANG_COLORS = { 65: '#1a9c3a', 70: '#1f4fd1', 75: '#7a2bb5' };
+
 // ---------------------------------------------------------------------------
 const scenarios = {
   // S1 第一次打開頁面
@@ -473,6 +516,129 @@ const scenarios = {
       digOpen && digCanCommit && /穿透 T：讀到/.test(digLoaded),
       JSON.stringify({digOpen, digCanCommit, digLoaded}));
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
+  // S9 AI 讀圖（自備 API Key）：不連真的 AI、不用真的 Key。攔下 Gemini / OpenAI / Anthropic 的 API 請求，
+  // 回傳預先寫好的結果（demo_R.dat 的 Ψ/Δ），測「設定 Key → 選照片 → 解析回應 → 載入數據 → 擬合」整段。
+  async S9(b) {
+    const rows = [];
+    for (let w = 300; w <= 2000; w += 50) for (const a of [65, 70, 75])
+      rows.push([w, a, +demoAt('psi', a, w).toFixed(2), +demoAt('delta', a, w).toFixed(2)]);
+    const answer = JSON.stringify({ source: 'plot', rows, note: '測試用的假回應' });
+    const PROV = {
+      gemini: { url: '**/generativelanguage.googleapis.com/**', key: (h) => h['x-goog-api-key'],
+        body: { candidates: [{ content: { parts: [{ text: answer }] } }] } },
+      openai: { url: '**/api.openai.com/**', key: (h) => (h.authorization || '').replace('Bearer ', ''),
+        body: { choices: [{ message: { content: answer } }] } },
+      // Anthropic 的回應包在 ```json 區塊裡：順便測 parseAiJsonText 去掉圍欄
+      anthropic: { url: '**/api.anthropic.com/**', key: (h) => h['x-api-key'],
+        body: { content: [{ type: 'text', text: '以下是數據：\n```json\n' + answer + '\n```' }] } },
+    };
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS' };
+    const photo = { name: 'wvase_screen.png', mimeType: 'image/png', buffer: null };
+    for (const [prov, P] of Object.entries(PROV)) {
+      const p = await open(b);
+      const seen = { n: 0, key: '', image: false };
+      await p.route(P.url, async (route) => {
+        const req = route.request();
+        if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+        seen.n++; seen.key = P.key(req.headers()) || ''; seen.image = (req.postData() || '').length > 2000;
+        return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify(P.body) });
+      });
+      if (!photo.buffer) Object.assign(photo, await drawPhoto(p, { name: photo.name, x0: 300, x1: 2100, y0: 5, y1: 35,
+        curves: [65, 70, 75].map(a => ({ color: ANG_COLORS[a], pts: DEMO.psi[a] })) }));
+      await waitPy(p);
+      await p.click('#btnAiPhoto');
+      await p.selectOption('#aiProv', prov);
+      await p.fill('#aiKeyInput', `test-key-${prov}`);
+      await p.click('#aiKeySave');
+      const rowShown = await p.isVisible('#fImg');
+      await p.selectOption('#imgKind', 'R');
+      await p.setInputFiles('#fImg', photo);
+      const info = await waitText(p, '#dataInfo', /角度/, 60);
+      check(`S9.${prov}`, `${prov}：設定 Key 後選照片，送出請求（帶 Key 與圖片）並把回應載入成 3 個角度的數據`,
+        rowShown && seen.n >= 1 && seen.key === `test-key-${prov}` && seen.image && /65°.*70°.*75°/.test(info),
+        JSON.stringify({ rowShown, ...seen, info: info.slice(0, 90), img: (await txt(p, '#imgInfo')).slice(0, 80) }));
+      if (prov === 'gemini') {
+        await p.click('[data-mode=auto]');
+        await p.selectOption('#autoSub', 'Al2O3').catch(() => {});
+        await p.fill('#autoThk', '40');
+        await p.click('#btnAuto');
+        const done = await waitText(p, '#autoInfo', /完成|失敗/, 240);
+        await p.waitForTimeout(3000);
+        const thk = await fitThk(p);
+        check('S9.fit', 'AI 讀進來的數據可以直接 Auto fit，厚度回到 40 nm 附近（±2 nm）',
+          /完成/.test(done) && Math.abs(thk - 40) < 2, `thk=${thk} ${done.slice(0, 80)}`);
+        await shot(p, 'S9_ai_fit');
+      }
+      check(`S9.${prov}.err`, '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+      await p.context().close();
+    }
+    // 錯誤路徑：Key 無效（HTTP 401）要顯示讀圖失敗與原因，不能卡在進度條
+    const p = await open(b);
+    await p.route('**/api.openai.com/**', (route) => route.request().method() === 'OPTIONS'
+      ? route.fulfill({ status: 204, headers: cors })
+      : route.fulfill({ status: 401, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ error: { message: 'Incorrect API key provided' } }) }));
+    await p.click('#btnAiPhoto');
+    await p.selectOption('#aiProv', 'openai');
+    await p.fill('#aiKeyInput', 'bad-key');
+    await p.click('#aiKeySave');
+    await p.selectOption('#imgKind', 'R');
+    await p.setInputFiles('#fImg', photo);
+    const msg = await waitText(p, '#imgInfo', /失敗/, 30);
+    check('S9.401', 'API Key 無效時顯示「讀圖失敗」與 API 的錯誤訊息，進度條收起來',
+      /讀圖失敗/.test(msg) && /Incorrect API key/.test(msg) && await p.isHidden('#imgBar'), msg.slice(0, 120));
+    await p.context().close();
+  },
+
+  // S10 本機曲線圖取點（不用 AI）：多角度 Ψ、Δ 各一張照片，三條彩色虛線會交叉；
+  // 每個角度在線上點 2 下 → 套用 → Ψ/Δ 湊齊自動載入 → Auto fit 厚度回到 40 nm 附近。
+  async S10(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('#btnDigitize');
+    const SPEC = { psi: { y: [5, 35], lams: [1800, 700] }, delta: { y: [50, 350], lams: [1800, 1000] } };
+    const res = {};
+    for (const kind of ['psi', 'delta']) {
+      const [y0, y1] = SPEC[kind].y;
+      const photo = await drawPhoto(p, { name: `${kind}.png`, x0: 300, x1: 2100, y0, y1,
+        curves: [65, 70, 75].map(a => ({ color: ANG_COLORS[a], pts: DEMO[kind][a] })) });
+      await p.selectOption('#digKind', kind);
+      await p.setInputFiles('#digFile', photo);
+      await waitText(p, '#digStatus', /找框/, 20);
+      for (const [id, v] of [['digX0', 300], ['digX1', 2100], ['digY0', y0], ['digY1', y1]]) {
+        await p.fill('#' + id, String(v)); await p.dispatchEvent('#' + id, 'change');
+      }
+      const chips = await p.locator('#digAngChips [data-di]').allInnerTexts();
+      for (let i = 0; i < chips.length; i++) {
+        const a = parseFloat(chips[i]); if (!DEMO[kind][a]) continue;
+        await p.click(`#digAngChips [data-di="${i}"]`);
+        for (const lam of SPEC[kind].lams) {
+          const box = await p.locator('#digRectCvs').boundingBox();
+          const xf = (lam - 300) / 1800, yf = (demoAt(kind, a, lam) - y0) / (y1 - y0);
+          await p.locator('#digRectCvs').click({ position: { x: xf * box.width, y: (1 - yf) * box.height } });
+        }
+      }
+      res[kind + 'Chips'] = await p.locator('#digAngChips [data-di]').allInnerTexts();
+      await shot(p, `S10_${kind}_traced`);
+      await p.click('#digCommit');
+      res[kind] = await txt(p, '#digStatus');
+    }
+    const info = await waitText(p, '#dataInfo', /角度/, 20);
+    check('S10.1', '兩張照片（Ψ、Δ）每個角度都追到線，套用後自動合併載入 3 個角度',
+      ['psiChips', 'deltaChips'].every(k => (res[k] || []).length === 3 && res[k].every(t => /✓/.test(t))) && /65°.*70°.*75°/.test(info),
+      JSON.stringify({ ...res, info: info.slice(0, 90) }));
+    await p.click('[data-mode=auto]');
+    await p.selectOption('#autoSub', 'Al2O3').catch(() => {});
+    await p.fill('#autoThk', '40');
+    await p.click('#btnAuto');
+    const done = await waitText(p, '#autoInfo', /完成|失敗/, 240);
+    await p.waitForTimeout(3000);
+    const thk = await fitThk(p);
+    // 交叉曲線若追錯線（舊版的問題），厚度會跑到 30 nm 以下
+    check('S10.2', '取點數據 Auto fit 厚度回到 40 nm 附近（±3 nm）', /完成/.test(done) && Math.abs(thk - 40) < 3, `thk=${thk} ${done.slice(0, 80)}`);
+    await shot(p, 'S10_fit');
+    check('S10.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
 };
