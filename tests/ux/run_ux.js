@@ -724,6 +724,17 @@ const scenarios = {
     check('S11.16', '沒有標示的 % 穿透檔放到穿透欄：讀成 T，不跳範圍通知', /穿透 T\s*S5\.dat/.test(await txt(p, '#loadedFiles')) && !/0–100%/.test(await notes(p)), await notes(p));
     await setFile(p, '#fT', unl('S6.dat', 150));
     check('S11.17', '沒有標示、數值超過 100 的檔（例如 Δ）放到穿透欄：跳通知', /0–100%/.test(await notes(p)), await notes(p));
+    // 不能確定是哪種資料 → 跳通知
+    const unsure = async () => /不確定這是哪一種資料/.test(await notes(p));
+    await setFile(p, '#fT', unl('S7.dat', 40));
+    check('S11.19', '沒有標示的檔放到穿透欄：跳通知請使用者確認', await unsure() && /S7\.dat/.test(await notes(p)), await notes(p));
+    await shot(p, 'S11_unsure');
+    await p.click('#notices button:has-text("不是，移除穿透檔")'); await p.waitForTimeout(500);
+    check('S11.20', '回答「不是」就移除穿透檔，通知消失', !(await unsure()) && !/S7/.test(await txt(p, '#loadedFiles')), await txt(p, '#loadedFiles'));
+    await setFile(p, '#fT', file('S8_T.dat', 'nm\tDelta_70\n' + two('delta')));
+    check('S11.21', '檔名像 T、表頭寫 Δ：跳通知', await unsure() && /檔名像是 穿透 T/.test(await notes(p)), await notes(p));
+    await setFile(p, '#fR', file('S9_r.dat', demoR)); await setFile(p, '#fT', file('S9_t.dat', demoT));
+    check('S11.22', '標示清楚的 R、T 檔不跳「不確定」通知', !(await unsure()), await notes(p));
     check('S11.18', 'R、T 檔名顯示在「上傳數據檔」區塊裡', await p.evaluate(() => { const b = document.getElementById('loadedFiles').parentElement; return b.contains(document.getElementById('fR')) && b.contains(document.getElementById('fT')) && b.lastElementChild.id === 'loadedFiles'; }));
     check('S11.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
