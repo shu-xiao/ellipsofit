@@ -26,7 +26,7 @@ import yaml
 import lmfit
 from scipy.optimize import differential_evolution
 
-from .io import (EllipsometryData, TransmissionData, align_transmission,
+from .io import (EllipsometryData, TransmissionData, align_transmission, grid_mismatch_note,
                  read_reflection, read_transmission)
 from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
@@ -2132,6 +2132,7 @@ def fit_from_config(config_path: str | Path, verbose: bool = True) -> FitResult:
     # 讀資料
     R_cfg = cfg['data']['reflection']
     data = read_reflection(R_cfg['file'])
+    raw_wl, grid_note = data.wavelength, None
     # 波長範圍截取
     wr = cfg['data'].get('wavelength_range')
     if wr:
@@ -2141,12 +2142,13 @@ def fit_from_config(config_path: str | Path, verbose: bool = True) -> FitResult:
     if 'transmission' in cfg['data']:
         T_cfg = cfg['data']['transmission']
         T_data = read_transmission(T_cfg['file'])
+        grid_note = grid_mismatch_note(raw_wl, T_data.wavelength)
 
     fitter = Fitter(cfg, data, T_data)
     result = fitter.fit(verbose=verbose)
     # 基板材料檢查只在 YAML 入口做：網頁範例刻意用 Al2O3（示範資料由它產生），
     # 放進 Fitter.fit() 會讓網頁每次跑範例都多一行警告、把參數表擠出畫面
-    sub_warn = check_substrate_material(cfg)
+    sub_warn = check_substrate_material(cfg) + ([grid_note] if grid_note else [])
     if sub_warn:
         result.warnings = list(result.warnings or []) + sub_warn
         if verbose:

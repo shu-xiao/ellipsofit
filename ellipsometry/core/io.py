@@ -149,14 +149,55 @@ class TransmissionData:
                 f'range={rng})')
 
 
+def _nearest_measured(wl: np.ndarray, tw: np.ndarray) -> np.ndarray:
+    """每個 T 量測點（tw，遞增）最近的反射波長索引；只看兩者重疊的範圍。"""
+    cand = np.flatnonzero((wl >= tw[0]) & (wl <= tw[-1]))
+    if cand.size == 0:
+        return cand
+    tol = 1e-8 + 1e-5 * np.abs(tw)
+    t_in = tw[(tw >= wl.min() - tol) & (tw <= wl.max() + tol)]
+    cand = cand[np.argsort(wl[cand], kind='stable')]
+    x = wl[cand]
+    hi = np.clip(np.searchsorted(x, t_in), 0, x.size - 1)
+    lo = np.maximum(hi - 1, 0)
+    return np.unique(cand[np.where(np.abs(t_in - x[lo]) <= np.abs(x[hi] - t_in), lo, hi)])
+
+
+def _same_wl(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """檔案小數位數或 eV 換算造成的差異（0.05 nm 或萬分之一）不算「波長不同」"""
+    return np.abs(a - b) <= np.maximum(0.05, 1e-4 * np.abs(a))
+
+
+def grid_mismatch_note(r_wl, t_wl) -> Optional[str]:
+    """反射與穿透的波長點不同時回傳一句說明，相同時回傳 None（和 core.js gridMismatchNote 相同）。"""
+    r = np.sort(np.asarray(r_wl, dtype=float))
+    t = np.sort(np.asarray(t_wl, dtype=float))
+    if r.size == 0 or t.size == 0:
+        return None
+    if r.size == t.size and np.all(_same_wl(r, t)):
+        return None
+    common = int(np.sum(np.any(_same_wl(r[:, None], t[None, :]), axis=1)))
+    return (f'反射和穿透的波長點不同：反射 {r.size} 點（{r[0]:.0f}–{r[-1]:.0f} nm），'
+            f'穿透 {t.size} 點（{t[0]:.0f}–{t[-1]:.0f} nm），相同的有 {common} 點')
+
+
 def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> TransmissionData:
-    """把穿透資料對齊到反射波長網格；超出 T 實測波長範圍的點設為 NaN（不外插）。"""
+    """把穿透資料對齊到反射波長網格；超出 T 實測波長範圍的點設為 NaN（不外插）。
+
+    兩者波長點不同時，每個 T 量測點只對應到最近的一個反射波長（該處的值由 T 內插），其餘設為 NaN。
+    這樣用到的 T 點數不會多於實際量到的點數；若把稀疏的 T 內插到每個反射波長，
+    同一批量測會被重複計算，誤差棒會太小。
+    """
     wl = np.asarray(wavelength, dtype=float)
     tw = np.asarray(T.wavelength, dtype=float)
     tv = np.asarray(T.T, dtype=float)
     ts = np.asarray(T.sigma_T, dtype=float) if T.sigma_T is not None else None
     if tw.size == wl.size and np.allclose(tw, wl):
         return T
+    good = np.isfinite(tw) & np.isfinite(tv)      # NaN 點不能進內插，會把旁邊的好點也變成 NaN
+    tw, tv = tw[good], tv[good]
+    if ts is not None:
+        ts = ts[good]
     if tw.size == 0:
         nan = np.full(wl.shape, np.nan, dtype=float)
         return TransmissionData(
@@ -172,6 +213,11 @@ def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> Transmiss
             ts = ts[order]
     T_al = np.interp(wl, tw, tv, left=np.nan, right=np.nan)
     sig_al = np.interp(wl, tw, ts, left=np.nan, right=np.nan) if ts is not None else None
+    unused = np.ones(wl.shape, dtype=bool)
+    unused[_nearest_measured(wl, tw)] = False
+    T_al[unused] = np.nan
+    if sig_al is not None:
+        sig_al[unused] = np.nan
     return TransmissionData(
         wavelength=wl, T=T_al, sigma_T=sig_al, angle=T.angle, source=T.source,
         unit=T.unit, x_unit=T.x_unit, polarization=T.polarization,

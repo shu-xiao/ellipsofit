@@ -115,6 +115,8 @@ nav.modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 #ptab tr.fixedRow{color:var(--mute)}
 .fixedTag{font-size:11px;background:var(--zone);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:6px;color:var(--mute);font-weight:500;white-space:nowrap}
 .fileBar{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:7px 11px;margin:0 0 10px;background:var(--zone);border:1px solid var(--line);border-radius:8px;font-size:13px}
+.notices{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;width:min(620px,calc(100vw - 24px))}
+.notice{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-bd);border-left-width:5px;border-radius:8px;padding:10px 12px;box-shadow:0 6px 20px rgba(0,0,0,.22);font-size:14px}
 .filePill{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%}
 .filePill b{color:var(--ink);font-weight:600;word-break:break-all}
 .filePill .ftag{font-size:11px;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--mute);white-space:nowrap}
@@ -181,6 +183,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
  <span class="seg" role="radiogroup" aria-label="模式"><button type="button" role="radio" data-mode="auto">Auto fit<small>選幾個選項自動擬合</small></button><button type="button" role="radio" data-mode="man">手動建模<small>自己疊模型、設參數</small></button></span>
  <span class="projBar"><button type="button" class="sm" id="btnSaveProj" title="把目前的資料、模型、設定與擬合結果存成單一 .efproj.json 專案檔">💾 儲存專案</button><button type="button" class="sm" id="btnLoadProj" title="載入先前儲存的 .efproj.json 專案檔，直接還原資料、模型與結果">📂 載入專案</button><input type="file" id="fProj" accept=".json,.efproj.json" hidden></span>
 </nav>
+<div id="notices" class="notices" role="alert" aria-live="assertive"></div>
 <main>
 <aside>
  <div class="asideMain">
@@ -196,8 +199,11 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
    <button id="splitApply" class="ghost">用這些設定重讀</button>
   </div>
   <p class="note" style="margin:4px 0 0" title="檔名沒有 psi／del 的話，檔案第一行要寫 header（例如 nm  Psi_70、nm  Delta_70）。角度寫在檔名（例如 S1_psi_70.dat）、表頭，或選完後填">Ψ、Δ 分開存：檔名含 psi／del，兩個一起選。</p>
-  <div class="file" style="margin-top:6px"><label for="fT">穿透 T</label><input type="file" id="fT" accept=".dat,.txt,.csv"><label class="row"><input type="checkbox" id="useT" checked> 擬合時納入 T</label></div>
+  <label class="row" style="margin-top:8px"><input type="checkbox" id="useT" checked> 穿透 T（擬合時納入）</label>
+  <div id="tPick">
+  <div class="file"><input type="file" id="fT" accept=".dat,.txt,.csv" aria-label="穿透 T 檔案"></div>
   <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tTUnit" aria-label="穿透率單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">T：自動判斷</option><option value="fraction">T：0–1 分數</option><option value="percent">T：%（除以 100）</option></select><select id="tXUnit" aria-label="穿透橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
+  </div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片／曲線圖</h3>
   <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap"><button type="button" class="sm primary" id="btnDigitize">曲線圖取點（本機）</button><button type="button" class="sm" id="btnAiPhoto" title="使用自己的 Gemini / OpenAI / Anthropic API Key 自動讀圖">AI 讀圖（API Key）</button></div>
@@ -725,6 +731,15 @@ async function afterReady(w) {
  }
  try { const ms = await rawCall('materials', []); if (worker !== w) return; noteBuiltinMats(ms); materials = [...new Set([...materials, ...ms])].sort(); } catch(e) {}
  if (worker !== w) return;
+ // 按「停止」後 Python 重啟、讀的是原始檔：用同一組設定重新排除 Hampel 尖刺，才和畫面一致
+ if (hpApplied) {
+  try { await rawCall('advanced', {kind: 'hampel', cfg: '', opts: JSON.stringify({...hpApplied, apply: true})}); }
+  catch(e) {
+   if (worker === w) { resetHampel(); lastRes = null; drawData();
+    notify('hampel', '⚠ Python 重新啟動後，尖刺排除重新套用失敗；目前用的是原始資料，請重新偵測尖刺。'); }
+  }
+  if (worker !== w) return;
+ }
  pyReady = true; $('prog').style.width = '0';
  setStatus('Python 已就緒（可以擬合）');
  if (pyWaitRes) { pyWaitRes(); pyWaitRes = pyWaitRej = null; }
@@ -782,6 +797,7 @@ function showRXUnit(resolvedX, isWvase, selected) {
  $('rXUnitInfo').textContent = resolvedX === 'ev' ? '橫軸已由 eV 換算為 nm' : `橫軸：${resolvedX || 'nm'}`;
 }
 function renderLoadedFiles() {
+ $('tPick').hidden = !$('useT').checked;   // 有勾穿透才顯示檔案上傳
  const el = $('loadedFiles'); if (!el) return;
  const pills = [];
  if (uploaded.R) {
@@ -799,9 +815,98 @@ function renderLoadedFiles() {
  el.hidden = !pills.length;
  el.innerHTML = pills.join('');
 }
-if ($('useT')) $('useT').addEventListener('change', () => { renderLoadedFiles(); livePreview(); });
-async function setReflection(f, xUnit = 'auto') {
+if ($('useT')) $('useT').addEventListener('change', () => { closeNotice('pair'); renderLoadedFiles(); checkGrids(); livePreview(); });
+// ---------- 跳出的通知（要使用者自己關掉或作答）----------
+function notify(key, text, actions = []) {
+ closeNotice(key);
+ const el = document.createElement('div'); el.className = 'notice'; el.dataset.key = key;
+ const p = document.createElement('div'); p.textContent = text; el.append(p);
+ const row = document.createElement('div'); row.className = 'row'; row.style.marginTop = '6px'; el.append(row);
+ for (const [label, fn] of actions.length ? actions : [['知道了', () => {}]]) {
+  const b = document.createElement('button'); b.className = 'sm'; b.textContent = label;
+  b.onclick = () => { closeNotice(key); fn(); }; row.append(b);
+ }
+ $('notices').append(el);
+}
+function closeNotice(key) { document.querySelectorAll('#notices .notice').forEach((e) => { if (e.dataset.key === key) e.remove(); }); }
+// R 和 T 的波長點不同 → 跳通知（兩者理論上應該一致）
+function checkGrids() {
+ closeNotice('grid');
+ if (!jsData.R || !jsData.T || !uploaded.T || !$('useT').checked) return;
+ const msg = EFCore.gridMismatchNote((jsData._rawR || jsData.R).wavelength, (jsData._rawT || jsData.T).wavelength);
+ if (msg) notify('grid', `⚠ ${msg}。請確認兩個檔是同一個樣品、同一組設定。繼續擬合時，每個穿透量測點只會用一次。`);
+}
+// 資料放錯位置的檢查（.dat、AI 讀圖、曲線圖取點都會經過）：Ψ 的定義範圍是 0–90°（tanΨ = |rp/rs|），T 不會超過 1。
+// 少數點超出是雜訊或尖刺，超過 5% 才提醒；數值剛好都落在合理範圍時看不出來
+const mostlyOut = (v, lo, hi) => { const x = v.filter((y) => y != null && isFinite(y)); return x.length > 0 && x.filter((y) => y < lo || y > hi).length > 0.05 * x.length; };
+function checkPsi() {
+ closeNotice('psi');
+ if (dataInfo && mostlyOut(dataInfo.psi.flat(), -1, 91)) notify('psi', '⚠ Ψ 有許多點不在 0–90° 之間，這不可能是 Ψ。Ψ 和 Δ 可能傳反了，請檢查檔名、欄位順序或圖表類型後重新載入。');
+}
+function checkT() {
+ closeNotice('Trange');
+ if (jsData.T && mostlyOut(jsData.T.T, -0.05, 1.05)) notify('Trange', '⚠ 穿透 T 有許多點不在 0–100% 之間。這個檔可能不是穿透資料，或單位選錯了，請檢查後重新載入。');
+}
+// 同一個檔重讀（換單位、改角度）不算換檔
+const fileParts = (f) => f.split || [f];
+const sameFile = (a, b) => { const x = fileParts(a), y = fileParts(b); return x.length === y.length && x.every((p, i) => p.name === y[i].name && p.bytes === y[i].bytes); };
+const isDemoFile = (f) => !!f && /^demo_[RT]\.dat$/.test(f.name);
+// 只換了其中一個檔、等另一個也換：接著載入的那個檔就是同一組，不再問（先載 T 再載 R，或反過來）
+let pairWait = null;
+async function removeT() {
+ uploaded.T = null; jsData.T = null; delete jsData._rawT; $('tUnitBox').hidden = true;
+ closeNotice('pair'); closeNotice('grid'); closeNotice('Trange'); renderLoadedFiles();
+ if (pyReady) { try { await rawCall('clear_transmission', []); } catch(e) {} }
+ if (jsData.R) livePreview();
+}
+// 換了 R：舊的 T 可能屬於上一個樣品。範例的 T 直接移除，使用者的 T 先不納入、問過再用
+async function afterNewR(prev, f, paired) {
+ if (pairWait === 'R') paired = true;
+ pairWait = null;
+ if (!paired && uploaded.T && !(prev && sameFile(prev, f))) {
+  if (isDemoFile(uploaded.T) && !isDemoFile(f)) await removeT();
+  else if (prev) {
+   $('useT').checked = false; renderLoadedFiles(); closeNotice('grid'); pairWait = 'T';
+   notify('pair', `反射已換成「${f.name}」，但穿透仍是先前載入的「${uploaded.T.name}」，目前先不納入擬合。這個穿透檔是同一個樣品的嗎？`,
+    [['是，納入擬合', () => { pairWait = null; $('useT').checked = true; renderLoadedFiles(); checkGrids(); livePreview(); }], ['不是，移除穿透檔', removeT]]);
+   return;
+  }
+ }
+ if (paired) closeNotice('pair');
+ checkGrids();
+}
+// 換了 T：舊的 R 可能屬於上一個樣品。範例的 R 直接移除，使用者的 R 只提醒
+function afterNewT(prev, f, paired) {
+ closeNotice('pair');
+ const wait = pairWait; pairWait = paired ? 'R' : null;
+ if (wait === 'T') paired = true;
+ if (!paired && uploaded.R) {
+  if (isDemoFile(uploaded.R) && !isDemoFile(f)) {
+   uploaded.R = null; jsData.R = null; dataInfo = null; lastRes = null; enz = [];
+   $('angleBox').innerHTML = ''; $('dataInfo').textContent = '';
+   $('plot').hidden = true; $('empty').hidden = false; $('empty').textContent = '請上傳反射 Ψ/Δ';
+   renderLoadedFiles(); setButtons();
+  } else if (prev && !sameFile(prev, f)) {
+   pairWait = 'R';
+   notify('pair', `穿透已換成「${f.name}」，但反射仍是先前載入的「${uploaded.R.name}」。如果換了樣品，請一起更換反射檔。`);
+  }
+ }
+ checkGrids();
+}
+// 載入新檔時，先前的 Hampel 排除不再適用：兩個檔都回到原始資料（Python 端 _restore_raw 做同樣的事）
+function resetHampel() {
+ const had = !!hpApplied;
+ if (jsData._rawR) {
+  jsData.R = jsData._rawR; jsData.T = jsData._rawT; delete jsData._rawR; delete jsData._rawT;
+  dataInfo = {...dataInfo, wavelength: jsData.R.wavelength, angles: jsData.R.angles, psi: jsData.R.psi, delta: jsData.R.delta, depol: jsData.R.depol};
+ }
+ hpApplied = null; hpLast = null; $('btnHpUndo').disabled = true;
+ if (had) $('hpInfo').textContent = '已載入新的檔案，先前排除的尖刺已取消；需要的話請重新偵測。';
+}
+// paired：R 和 T 是同一次一起載入的（範例、專案、一次選兩個檔），不用問是不是同一個樣品
+async function setReflection(f, xUnit = 'auto', paired = false) {
  setStatus('讀取資料…');
+ const prevR = uploaded.R;
  if (f.name !== 'demo_R.dat' && clearDemoSub()) { save(); renderLayers(); }
  const xu = xUnit || 'auto';
  const fWithUnit = f.split ? {...f, opts: {...(f.opts || {}), x_unit: xu}, x_unit: xu} : {...f, x_unit: xu};
@@ -809,8 +914,9 @@ async function setReflection(f, xUnit = 'auto') {
  try {
   try {
    const dec = (b) => new TextDecoder().decode(b);
-   jsData.R = fWithUnit.split ? EFCore.parsePsiDelta(fWithUnit.split.map((x) => ({name: x.name, text: dec(x.bytes), kind: x.kind})), {angles: fWithUnit.opts.angles, wvaseDelta: fWithUnit.opts.wvase_delta, xUnit: xu})
+   const newR = fWithUnit.split ? EFCore.parsePsiDelta(fWithUnit.split.map((x) => ({name: x.name, text: dec(x.bytes), kind: x.kind})), {angles: fWithUnit.opts.angles, wvaseDelta: fWithUnit.opts.wvase_delta, xUnit: xu})
                               : EFCore.parseReflection(dec(fWithUnit.bytes), xu);
+   resetHampel(); jsData.R = newR;
    resolvedX = jsData.R.x_unit || 'nm'; isWvase = !!jsData.R.is_wvase;
    dataInfo = {wavelength: jsData.R.wavelength, angles: jsData.R.angles, psi: jsData.R.psi, delta: jsData.R.delta, depol: jsData.R.depol, x_unit: resolvedX};
    uploaded.R = fWithUnit;
@@ -818,13 +924,13 @@ async function setReflection(f, xUnit = 'auto') {
   } catch(je) {
    // 分開的檔 JS 已經照 Python 同樣規則讀過，錯誤直接顯示；其他 JS 讀不懂的格式交給 Python
    if (fWithUnit.split) throw {error: je.message || String(je)};
-   jsData.R = null;
-   dataInfo = await pyLoadReflection(fWithUnit, true);
+   jsData.R = null; delete jsData._rawR;
+   const info = await pyLoadReflection(fWithUnit, true);
+   resetHampel(); dataInfo = info;
    resolvedX = (dataInfo && dataInfo.x_unit) || 'nm';
    uploaded.R = fWithUnit;
   }
   showRXUnit(resolvedX, isWvase, xu);
-  delete jsData._rawR; hpLast = null; if ($('btnHpUndo')) $('btnHpUndo').disabled = true;
   ensurePy();   // 有資料就可能要擬合：背景開始載 Python（不擋畫面）
   const wl = dataInfo.wavelength;
   $('angleBox').innerHTML = dataInfo.angles.map((a,i)=>`<label class="row"><input type="checkbox" class="ang" data-a="${a}" checked> ${esc(a)}°</label>`).join('');
@@ -832,6 +938,8 @@ async function setReflection(f, xUnit = 'auto') {
   renderLoadedFiles();
   rangeFromData();
   setStatus('資料已載入'); lastRes = null; enz = []; showEnz(); drawData();
+  await afterNewR(prevR, f, paired);
+  checkPsi();
  } catch(e) { setStatus('讀檔失敗'); $('dataInfo').innerHTML = readErrorHtml(f, e); }
  setButtons();
 }
@@ -859,7 +967,7 @@ $('fR').onchange = async (e) => {
  let loadedTName = '';
  if (tFiles.length) {
   const tf = tFiles[tFiles.length - 1];
-  try { await setTransmission(tf, 'auto', 'auto'); loadedTName = tf.name; setStatus('已自動辨識並載入穿透 T'); }
+  try { await setTransmission(tf, 'auto', 'auto', rItems.length > 0); loadedTName = tf.name; setStatus('已自動辨識並載入穿透 T'); }
   catch(err) { setStatus('T 讀檔失敗：' + (err.error || err)); }
  }
  // 若只上傳了 T 檔而沒有 R 檔，明確提示缺少反射 Ψ/Δ
@@ -876,19 +984,19 @@ $('fR').onchange = async (e) => {
  const rFiles = rItems.map((x) => x.f);
  const kinds = rItems.map((x) => (x.role === 'psi' || x.role === 'delta') ? x.role : null);
  rFiles.forEach((f, i) => { f.kind = kinds[i]; });
- if (rFiles.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; e.target.value = ''; return setReflection(rFiles[0]); }
+ if (rFiles.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; e.target.value = ''; return setReflection(rFiles[0], 'auto', tFiles.length > 0); }
  const bad = rFiles.filter((f, i) => !kinds[i]);
  if (bad.length) { $('dataInfo').innerHTML = `<span class="err">${esc(bad.map((f) => f.name).join('、'))}：檔名和 header 都看不出是 Ψ 還是 Δ。${esc(EFCore.SPLIT_HEADER_HINT)}。Ψ、Δ 合在一個檔的話一次只選那一個檔。</span>`; return; }
  for (const k of ['psi', 'delta']) { const sel = rFiles.filter((f, i) => kinds[i] === k); if (sel.length) splitBuf[k] = sel; }
  e.target.value = '';
- setReflectionSplit();
+ setReflectionSplit(tFiles.length > 0);
 };
 $('splitApply').onclick = () => setReflectionSplit();
 function splitOpts() {
  const a = $('splitAng').value.split(/[\s,，;、]+/).filter(Boolean).map(Number).filter((x) => isFinite(x) && x > 0 && x < 90);
  return {angles: a.length ? a : null, wvase_delta: $('splitWv').checked};
 }
-async function setReflectionSplit() {
+async function setReflectionSplit(paired = false) {
  $('splitBox').hidden = false;
  const all = [...splitBuf.psi, ...splitBuf.delta], names = (k) => splitBuf[k].map((f) => f.name).join('、') || '（還沒選）';
  $('splitInfo').textContent = `Ψ：${names('psi')}　Δ：${names('delta')}`;
@@ -897,7 +1005,7 @@ async function setReflectionSplit() {
  }
  const o = splitOpts();
  const f = {name: all.map((x) => x.name).join(' + '), split: all.map((x) => ({...x, kind: x.kind || EFCore.classifyPsiDelta(x.name, new TextDecoder().decode(x.bytes.slice(0, 4096)))})), opts: o};
- await setReflection(f);
+ await setReflection(f, 'auto', paired);
 }
 // Python 端：上傳每個檔再合併
 async function pyLoadReflection(f, viaCall) {
@@ -923,10 +1031,13 @@ function showTUnit(unit, isWvase, resolvedX = 'nm', selectedX = 'auto', angle = 
  $('tTUnit').hidden = isWvase && selectedT === 'auto';
  $('tTUnit').value = selectedT;
 }
-async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
+async function setTransmission(f, unit = 'auto', xUnit = 'auto', paired = false) {
+ const prevT = uploaded.T;
  let resolved = 'fraction', resolvedX = 'nm', isWvase = false, angle = 0, pol = 'u';
  try {
-  jsData.T = EFCore.parseTransmission(new TextDecoder().decode(f.bytes), unit, xUnit);
+  const newT = EFCore.parseTransmission(new TextDecoder().decode(f.bytes), unit, xUnit);
+  if (hpApplied) { resetHampel(); lastRes = null; drawData(); }
+  jsData.T = newT;
   resolved = jsData.T.unit || 'fraction'; resolvedX = jsData.T.x_unit || 'nm'; isWvase = !!jsData.T.is_wvase;
   angle = jsData.T.angle || 0; pol = jsData.T.polarization || 'u';
  } catch(je) {
@@ -935,9 +1046,9 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
   const res = await call('load_transmission', [p, unit, xUnit]);
   resolved = (res && res.unit) || 'fraction'; resolvedX = (res && res.x_unit) || 'nm';
   isWvase = !!(res && res.is_wvase); angle = (res && res.angle) || 0; pol = (res && res.polarization) || 'u';
+  if (hpApplied) { resetHampel(); jsData.T = null; lastRes = null; drawData(); }
  }
  uploaded.T = {...f, unit, x_unit: xUnit}; $('useT').checked = true;
- delete jsData._rawT; hpLast = null; if ($('btnHpUndo')) $('btnHpUndo').disabled = true;
  // 載入穿透 T 時若基板厚度還空白（半無限），自動填入預設基板厚度（1 mm）避免 T 計算被當不透明
  const subL = model.layers[model.layers.length - 1];
  if (subL && !(num(subL.subThk, 0) > 0)) {
@@ -947,6 +1058,8 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto') {
  $('tXUnit').value = xUnit; showTUnit(resolved, isWvase, resolvedX, xUnit, angle, pol, unit);
  renderLoadedFiles();
  if (pyReady && jsData.T) { const p = await rawCall('upload', f); await rawCall('load_transmission', [p, unit, xUnit]); }
+ afterNewT(prevT, f, paired);
+ checkT();
 }
 $('tTUnit').onchange = async () => {
  if (!uploaded.T) return;
@@ -960,6 +1073,12 @@ $('fT').onchange = async (e) => {
  if (role === 'R') {
   try { await setReflection(f); setStatus('偵測為反射 Ψ/Δ 檔，已自動載入為反射資料'); }
   catch(err) { setStatus('讀檔失敗：' + (err.error || err)); }
+  return;
+ }
+ if (role === 'psi' || role === 'delta') {   // Ψ 或 Δ 的分開檔放到穿透欄：不當成 T，改放到反射那邊
+  f.kind = role; splitBuf[role] = [f]; e.target.value = '';
+  await setReflectionSplit();
+  setStatus(`「${f.name}」是 ${role === 'psi' ? 'Ψ' : 'Δ'} 檔，不是穿透，已改放到反射`);
   return;
  }
  try {
@@ -983,8 +1102,8 @@ $('demo').onclick = async () => {
  model.layers[2] = {kind:'lib', name:'基板', material: materials.includes('Al2O3') ? 'Al2O3' : materials[0], role:'substrate', subThk:'1', demo:true};
  renderLayers(); save();
  const tb = new TextEncoder().encode(DEMO_T.trim()).buffer;
- try { await setTransmission({name:'demo_T.dat', bytes:tb}); } catch(e) {}
- await setReflection({name:'demo_R.dat', bytes});
+ try { await setTransmission({name:'demo_T.dat', bytes:tb}, 'auto', 'auto', true); } catch(e) {}
+ await setReflection({name:'demo_R.dat', bytes}, 'auto', true);
  $('runInfo').textContent = '範例：1 mm Al₂O₃ 基板（示範資料用非晶 Al₂O₃ 光學常數產生；真正的藍寶石請選「藍寶石 Sapphire」）上的 40 nm 吸收膜（Lorentz 振盪器，模擬的 R + T 資料）。模型用預設的 Drude + 2 Lorentz，按「Auto fit」或「開始擬合」試試，也可以到「拖曳調振盪器」分頁直接拖曳振盪器。';
 };
 $('fMat').onchange = async (e) => {
@@ -1393,7 +1512,8 @@ function draw() {
   });
   plotReact('plot', tr, layout({yaxis:{title:'Ψ 殘差 (°)', gridcolor:css('--line')}, yaxis2:{title:'Δ 殘差 (°)', overlaying:'y', side:'right', showgrid:false}}), {responsive:true, displaylogo:false});
  } else if (tab === 'T') {
-  if (d.T_meas) tr.push({x:wl, y:d.T_meas, name:'T 量測', mode:'lines', line:{color:CD[0], width:1.8, dash:'dash'}});
+  if (d.T_meas) tr.push({x:wl, y:d.T_meas, name:'T 量測', connectgaps:true, line:{color:CD[0], width:1.8, dash:'dash'},
+   mode: d.T_meas.some((v, i) => v == null && i > 0 && i < d.T_meas.length - 1) ? 'lines+markers' : 'lines', marker:{color:CD[0], size:5}});
   if (d.T_fit) tr.push({x:wl, y:d.T_fit, name:'T 擬合', mode:'lines', line:{color:CF[0], width:2}});
   plotReact('plot', tr, layout({yaxis:{title:'T', gridcolor:css('--line')}}), {responsive:true, displaylogo:false});
  } else if (tab === 'e12') {
@@ -2128,7 +2248,7 @@ Same rules: measured data only, never model / generated curves. If none is visib
   const ok = (v) => typeof v === 'number' && isFinite(v);
   const rows = (out && out.rows || []).filter(r => Array.isArray(r) && r.length >= 4 && ok(r[0]) && ok(r[1]) && (ok(r[2]) || ok(r[3])));
   let tMsg = '';
-  if (kind === 'A') tMsg = await photoTRows(out && out.T, out && out.T_unit, out && out.T_source);
+  if (kind === 'A') tMsg = await photoTRows(out && out.T, out && out.T_unit, out && out.T_source, rows.length >= 3);
   if (rows.length < 3) { $('imgInfo').textContent = (tMsg ? tMsg + '。沒讀到反射 Ψ/Δ。' : '沒讀到可用的量測數據。') + (out && out.note ? out.note : ''); return; }
   // 併進暫存：每個角度各自的 Ψ、Δ 曲線（可以來自不同照片）
   for (const r of rows) {
@@ -2137,7 +2257,7 @@ Same rules: measured data only, never model / generated curves. If none is visib
    if (ok(r[3])) g.delta.push([r[0], r[3]]);
   }
   const src = out.source === 'plot' ? '從圖上估讀，誤差可能有零點幾度' : '從表格抄錄';
-  await flushPhotoBuf(`（${src}）` + (out.note ? ' ' + out.note : '') + (tMsg ? ' ' + tMsg : kind === 'A' ? ' 照片裡沒找到穿透 T。' : ''), files[0].name);
+  await flushPhotoBuf(`（${src}）` + (out.note ? ' ' + out.note : '') + (tMsg ? ' ' + tMsg : kind === 'A' ? ' 照片裡沒找到穿透 T。' : ''), files[0].name, !!tMsg);
  } catch(err) {
   photoProgress(false);
   $('imgInfo').textContent = err && err.code === 'not_granted' ? '沒有取得讀圖權限。' : `讀圖失敗：${(err && (err.message || err.code)) || err}`;
@@ -2147,7 +2267,7 @@ Same rules: measured data only, never model / generated curves. If none is visib
 
 let photoBuf = {};
 function dedupe(arr) { const m = new Map(); for (const [w, v] of arr) m.set(+w.toFixed(3), v); return [...m.entries()].sort((x, y) => x[0] - y[0]); }
-async function flushPhotoBuf(msg, fname) {
+async function flushPhotoBuf(msg, fname, paired = false) {
  const angs = Object.keys(photoBuf).map(Number).sort((a, b) => a - b);
  const have = (k) => angs.filter(a => photoBuf[a][k].length >= 3);
  const hp = have('psi'), hd = have('delta');
@@ -2177,7 +2297,7 @@ async function flushPhotoBuf(msg, fname) {
   nw = base.length;
  }
  const bytes = new TextEncoder().encode(lines.join('\n') + '\n').buffer;
- await setReflection({name: `photo_${String(fname).replace(/\.[^.]+$/, '')}.dat`, bytes});
+ await setReflection({name: `photo_${String(fname).replace(/\.[^.]+$/, '')}.dat`, bytes}, 'auto', paired);
  photoBuf = {};
  $('imgInfo').textContent = `讀到 ${nw} 個波長 × ${angs.length} 個角度 ${msg}。請先看圖確認再擬合。`;
 }
@@ -2199,14 +2319,14 @@ Rules:
  $('imgInfo').textContent = (msg ? msg + '。' : '沒讀到可用的穿透數據。') + (out && out.note ? ' ' + out.note : '');
 }
 // 照片讀到的 T 點 → 載入成穿透資料；回傳一句說明（沒讀到回傳空字串）
-async function photoTRows(raw, unit, src) {
+async function photoTRows(raw, unit, src, paired = false) {
  let rows = (raw || []).filter(r => Array.isArray(r) && r.length >= 2 && r.slice(0,2).every(v => typeof v === 'number' && isFinite(v)));
  if (rows.length < 3) return '';
  rows.sort((a,b)=>a[0]-b[0]);
  const pct = unit === 'percent' || arrMax(rows.map(r=>r[1])) > 1.5;
  const txt = ['% photo transmission', '% wavelength_nm T'].concat(rows.map(r => `${r[0]}\t${pct ? r[1]/100 : r[1]}`)).join('\n') + '\n';
  const f = {name:'photo_T.dat', bytes:new TextEncoder().encode(txt).buffer};
- await setTransmission(f);
+ await setTransmission(f, 'auto', 'auto', paired);
  setStatus('T 已從照片載入');
  return `穿透 T：讀到 ${rows.length} 個點（${src === 'plot' ? '從圖上估讀' : '從表格抄錄'}），已載入`;
 }
@@ -3542,9 +3662,9 @@ $('genLoad').onclick = async () => {
  if (!genOut) return;
  if (genOut.T_text) {
   const tf = {name: 'generated_T.dat', bytes: genBytes(genOut.T_text)};
-  try { await setTransmission(tf); } catch(e) {}
+  try { await setTransmission(tf, 'auto', 'auto', true); } catch(e) {}
  }
- await setReflection({name: 'generated_R.dat', bytes: genBytes(genOut.R_text)});
+ await setReflection({name: 'generated_R.dat', bytes: genBytes(genOut.R_text)}, 'auto', !!genOut.T_text);
 };
 $('genMs').onclick = async () => {
  if (!genOut) return;
@@ -3659,7 +3779,8 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  uploaded = {R: null, T: null, mats: []};
  jsData = {R: null, T: null};
  dataInfo = null; lastRes = null; hpApplied = null; splitBuf = {psi: [], delta: []};
- $('splitBox').hidden = true;
+ $('splitBox').hidden = true; pairWait = null; $('notices').replaceChildren();
+ $('hpInfo').textContent = ''; $('btnHpUndo').disabled = true;
  $('dataInfo').textContent = '';
  if ($('autoInfo')) $('autoInfo').innerHTML = '';
  const pData = proj.data || {};
@@ -3704,7 +3825,7 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  // 4. 還原 T 與 R 資料（專案不含 T 時清除 Python 端殘留的舊 T）
  if (pData.T && pData.T.b64) {
   const tf = {name: pData.T.name || 'T.dat', bytes: b64ToAb(pData.T.b64)};
-  try { await setTransmission(tf, pData.T.unit || 'auto', pData.T.x_unit || 'auto'); } catch(e) {}
+  try { await setTransmission(tf, pData.T.unit || 'auto', pData.T.x_unit || 'auto', true); } catch(e) {}
  } else if (pyReady) {
   try { await rawCall('clear_transmission', []); } catch(e) {}
  }
@@ -3715,9 +3836,9 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
    $('splitBox').hidden = false;
    if (pData.R.opts && Array.isArray(pData.R.opts.angles)) $('splitAng').value = pData.R.opts.angles.join(', ');
    if (pData.R.opts && typeof pData.R.opts.wvase_delta === 'boolean') $('splitWv').checked = pData.R.opts.wvase_delta;
-   await setReflection({name: pData.R.name || 'split_R.dat', split: parts, opts: pData.R.opts || {}}, pData.R.x_unit || 'auto');
+   await setReflection({name: pData.R.name || 'split_R.dat', split: parts, opts: pData.R.opts || {}}, pData.R.x_unit || 'auto', true);
   } else if (pData.R.b64) {
-   await setReflection({name: pData.R.name || 'R.dat', bytes: b64ToAb(pData.R.b64)}, pData.R.x_unit || 'auto');
+   await setReflection({name: pData.R.name || 'R.dat', bytes: b64ToAb(pData.R.b64)}, pData.R.x_unit || 'auto', true);
   }
  }
  // 5. 重套資料載入後會被重設的項目（波長範圍、入射角勾選、useT、基板設定）
@@ -3731,7 +3852,7 @@ async function loadProjectPayload(proj, fileName = 'project.efproj.json') {
  if (st.autoSub && $('autoSub')) $('autoSub').value = st.autoSub;
  setChk('autoBack', st.autoBack);
  setVal('autoBackThk', st.autoBackThk);
- syncAutoMode(); showRange(); syncGlobHint(); syncSlowWarn(); renderLoadedFiles();
+ syncAutoMode(); showRange(); syncGlobHint(); syncSlowWarn(); renderLoadedFiles(); pairWait = null; checkGrids();
  // 5b. 存檔時已排除 Hampel 尖刺 → 用同一組設定重新排除，否則重擬合會用回含尖刺的資料
  const hpP = proj.hampel_applied;
  if (hpP && jsData.R && Number.isFinite(+hpP.window) && Number.isFinite(+hpP.nsig)) {

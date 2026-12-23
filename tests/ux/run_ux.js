@@ -641,6 +641,87 @@ const scenarios = {
     check('S10.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
+  // S11 換檔與停止：畫面說的資料和真正拿去擬合的資料要一致
+  async S11(b) {
+    const demoR = fs.readFileSync(path.join(ROOT, 'webapp', 'demo_R.dat'), 'utf8');
+    const demoT = fs.readFileSync(path.join(ROOT, 'webapp', 'demo_T.dat'), 'utf8');
+    const file = (name, text) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+    const spiky = demoR.split(/\r?\n/).map((l) => { const c = l.trim().split(/\s+/);
+      if (c.length >= 4 && [800, 1000].includes(+c[0])) { c[2] = String(+c[2] + 6); return c.join('\t'); } return l; }).join('\n');
+    let n = 0;
+    const sparseT = demoT.split(/\r?\n/).filter((l) => { const w = parseFloat(l); return !(w > 100) || n++ % 5 === 0; }).join('\n');
+    const notes = (p) => p.$$eval('#notices .notice', (e) => e.map((x) => x.textContent).join(' | '));
+    const setFile = async (p, sel, f) => { await p.setInputFiles(sel, f); await p.waitForTimeout(1500); };
+    const mse = async (p) => {
+      await p.evaluate(() => { document.getElementById('runInfo').textContent = ''; document.getElementById('btnFit').click(); });
+      const m = (await waitFit(p)).match(/MSE[^→，]*→\s*([\d.]+)/); return m ? +m[1] : NaN;
+    };
+
+    const p = await open(b);
+    check('S11.0', '開頁時穿透預設勾選', await p.isChecked('#useT') && await p.isVisible('#fT'));
+    await waitPy(p);
+    await p.click('#demo'); await waitText(p, '#dataInfo', /demo_R/, 20);
+    check('S11.1', '範例的 R、T 一起載入，不跳通知', (await notes(p)) === '', await notes(p));
+    await setFile(p, '#fR', file('S1_r.dat', spiky));
+    let pills = await txt(p, '#loadedFiles');
+    check('S11.2', '上傳自己的反射後，範例的穿透 T 自動移除', /S1_r/.test(pills) && !/demo_T/.test(pills), pills);
+
+    // 停止後仍要排除尖刺
+    await p.click('[data-mode=man]');
+    const raw = await mse(p);
+    await p.evaluate(() => document.getElementById('btnHp').click()); await waitText(p, '#hpInfo', /\d+ 個/, 30);
+    await p.evaluate(() => document.getElementById('btnHpApply').click()); await waitText(p, '#hpInfo', /已排除/, 30);
+    const clean = await mse(p);
+    await p.evaluate(() => { document.getElementById('btnFit').click(); document.getElementById('btnStop').click(); });
+    await p.waitForTimeout(500); await waitPy(p);
+    const after = await mse(p);
+    check('S11.3', '排除尖刺後按「停止」，再擬合仍然不含尖刺', clean < raw / 2 && Math.abs(after - clean) < 0.2 * clean,
+      `MSE 原始 ${raw} / 排除後 ${clean} / 停止後再擬合 ${after}`);
+
+    // 換反射：舊的穿透先不納入，問過才用
+    await setFile(p, '#fT', file('S1_t.dat', demoT));
+    check('S11.4', '載入新檔後，排除尖刺的設定取消並說明', /已取消/.test(await txt(p, '#hpInfo')), await txt(p, '#hpInfo'));
+    await setFile(p, '#fR', file('S2_r.dat', demoR));
+    let msg = await notes(p);
+    check('S11.5', '換了反射檔：跳通知，舊的穿透檔先不納入擬合', /S2_r\.dat/.test(msg) && /S1_t\.dat/.test(msg) && !(await p.isChecked('#useT')), msg);
+    await shot(p, 'S11_new_R');
+    await p.click('#notices button:has-text("是，納入擬合")');
+    check('S11.6', '回答「是」之後才納入', await p.isChecked('#useT') && (await notes(p)) === '');
+
+    // 換穿透：反射仍是舊的 → 提醒；接著換反射就視為同一組
+    await setFile(p, '#fT', file('S3_t.dat', demoT));
+    msg = await notes(p);
+    check('S11.7', '換了穿透檔：跳通知，說明反射仍是舊檔', /S3_t\.dat/.test(msg) && /S2_r\.dat/.test(msg), msg);
+    await setFile(p, '#fR', file('S3_r.dat', demoR));
+    check('S11.8', '先換 T 再換 R：視為同一組，不再問，T 照常納入', (await notes(p)) === '' && await p.isChecked('#useT'), await notes(p));
+
+    // 波長點不同
+    await setFile(p, '#fT', file('S3_t_sparse.dat', sparseT));
+    msg = await notes(p);
+    check('S11.9', 'R、T 波長點不同時跳通知，寫出兩邊的點數', /波長點不同/.test(msg), msg);
+    await shot(p, 'S11_grid');
+    await setFile(p, '#fT', file('S3_t.dat', demoT));
+    check('S11.10', '換回波長一致的 T，波長通知消失', !/波長點不同/.test(await notes(p)), await notes(p));
+    // 勾選穿透才顯示檔案上傳
+    const picker = () => p.isVisible('#fT');
+    const on = await picker(); await p.uncheck('#useT'); const off = await picker(); await p.check('#useT');
+    check('S11.11', '穿透預設勾選並顯示檔案上傳；取消勾選就收起來，再勾又出現', on && !off && await picker());
+
+    // 傳反、放錯欄位
+    const two = (kind) => DEMO[kind][70].map((r) => r.join('\t')).join('\n') + '\n';
+    const tBefore = await txt(p, '#loadedFiles');
+    await setFile(p, '#fT', file('S4_psi_70.dat', two('psi')));
+    check('S11.12', 'Ψ 檔放到穿透欄：不會被當成 T，改放到反射', (await txt(p, '#loadedFiles')) === tBefore && /S4_psi_70/.test(await txt(p, '#splitInfo')), await txt(p, '#status'));
+    await p.setInputFiles('#fR', [file('S4_psi_70.dat', two('delta')), file('S4_del_70.dat', two('psi'))]); await p.waitForTimeout(1500);
+    msg = await notes(p);
+    check('S11.13', 'Ψ、Δ 兩個檔傳反時跳通知', /Ψ 和 Δ 可能傳反/.test(msg), msg);
+    await p.setInputFiles('#fR', [file('S4_psi_70.dat', two('psi')), file('S4_del_70.dat', two('delta'))]); await p.waitForTimeout(1500);
+    check('S11.14', '改成正確的檔後通知消失', !/傳反/.test(await notes(p)), await notes(p));
+    await setFile(p, '#fT', file('S4_r.dat', demoR));
+    check('S11.15', 'WVASE 反射檔放到穿透欄：自動載入成反射', /反射 R\s*S4_r/.test(await txt(p, '#loadedFiles')), await txt(p, '#loadedFiles'));
+    check('S11.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
 };
 
 (async () => {
