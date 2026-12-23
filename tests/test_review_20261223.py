@@ -66,6 +66,16 @@ def test_green_light_needs_mse_near_one_when_file_has_sigma():
     assert af._judge(_cand(6.0, False), None, None)[0] == 'yellow'
 
 
+def test_extra_variants_use_the_same_green_rule():
+    cfg = _cfg('Au', 30.0)
+    d = _data(cfg, 20.0)
+    base = af.quick_autofit(cfg, d, None, material='metal')['candidates'][0]
+    # 強迫補跑額外候選（門檻只看基準候選的 MSE）
+    out = af.quick_extra_variants(cfg, d, None, {**base, 'mse': 50.0}, material='metal')
+    assert out['candidates']
+    assert all(c['file_sigma'] for c in out['candidates'])
+
+
 # ---- 第 6 項：多樣品警告 ----------------------------------------------------
 
 def test_multifit_reports_active_bounds():

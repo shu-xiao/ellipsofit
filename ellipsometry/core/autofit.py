@@ -2248,6 +2248,7 @@ def quick_extra_variants(cfg: dict, data: EllipsometryData,
                  'material_spec': quick_spec(rep_out, fit=False),
                  'min_e2': float(np.min(np.imag(eps))), 'fom90': r.params_fom90 or {},
                  'at_bounds': _at_bounds(r, spec, film_idx_r, thk_bounds if fit_thk else (0, np.inf))}
+        c['file_sigma'] = data.sigma_psi is not None
         c['light'], c['reasons'] = _judge(c, thickness_guess, None, material)
         if extra_note:
             c['reasons'].append(extra_note)
