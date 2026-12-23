@@ -719,6 +719,12 @@ const scenarios = {
     check('S11.14', '改成正確的檔後通知消失', !/傳反/.test(await notes(p)), await notes(p));
     await setFile(p, '#fT', file('S4_r.dat', demoR));
     check('S11.15', 'WVASE 反射檔放到穿透欄：自動載入成反射', /反射 R\s*S4_r/.test(await txt(p, '#loadedFiles')), await txt(p, '#loadedFiles'));
+    const unl = (name, k) => file(name, DEMO.delta[70].map(([w], i) => `${w}\t${(k + i * 0.05).toFixed(3)}`).join('\n') + '\n');
+    await setFile(p, '#fT', unl('S5.dat', 60));
+    check('S11.16', '沒有標示的 % 穿透檔放到穿透欄：讀成 T，不跳範圍通知', /穿透 T\s*S5\.dat/.test(await txt(p, '#loadedFiles')) && !/0–100%/.test(await notes(p)), await notes(p));
+    await setFile(p, '#fT', unl('S6.dat', 150));
+    check('S11.17', '沒有標示、數值超過 100 的檔（例如 Δ）放到穿透欄：跳通知', /0–100%/.test(await notes(p)), await notes(p));
+    check('S11.18', 'R、T 檔名顯示在「上傳數據檔」區塊裡', await p.evaluate(() => { const b = document.getElementById('loadedFiles').parentElement; return b.contains(document.getElementById('fR')) && b.contains(document.getElementById('fT')) && b.lastElementChild.id === 'loadedFiles'; }));
     check('S11.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },

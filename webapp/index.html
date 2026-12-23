@@ -67,6 +67,8 @@ button.sm{min-height:32px;padding:4px 9px;font-size:13px}
 .note{font-size:13px;color:var(--mute);margin:6px 0 0}
 .file{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .file input{font-size:14px;max-width:100%}
+/* 檔名統一顯示在區塊下方（#loadedFiles）；瀏覽器自己的檔名在自動辨別、換檔後會對不上 */
+#fR,#fT{color:transparent}
 .layer{background:var(--zone);border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}
 .layer .hd{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
 .layer .hd b{font-family:"Space Grotesk",sans-serif;font-size:15px;flex:0 0 auto;white-space:nowrap;min-width:2em}
@@ -114,7 +116,7 @@ nav.modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 #ptab tr.og4{background:var(--og4)}
 #ptab tr.fixedRow{color:var(--mute)}
 .fixedTag{font-size:11px;background:var(--zone);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:6px;color:var(--mute);font-weight:500;white-space:nowrap}
-.fileBar{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:7px 11px;margin:0 0 10px;background:var(--zone);border:1px solid var(--line);border-radius:8px;font-size:13px}
+.fileBar{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:7px 11px;margin:10px 0 0;background:var(--zone);border:1px solid var(--line);border-radius:8px;font-size:13px}
 .notices{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;width:min(620px,calc(100vw - 24px))}
 .notice{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-bd);border-left-width:5px;border-radius:8px;padding:10px 12px;box-shadow:0 6px 20px rgba(0,0,0,.22);font-size:14px}
 .filePill{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%}
@@ -204,6 +206,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
   <div class="file"><input type="file" id="fT" accept=".dat,.txt,.csv" aria-label="穿透 T 檔案"></div>
   <div id="tUnitBox" hidden class="row" style="margin:4px 0 0;gap:6px;align-items:center"><span class="note" id="tUnitInfo" style="margin:0"></span><select id="tTUnit" aria-label="穿透率單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">T：自動判斷</option><option value="fraction">T：0–1 分數</option><option value="percent">T：%（除以 100）</option></select><select id="tXUnit" aria-label="穿透橫軸單位" style="width:auto;padding:2px 6px;min-height:0"><option value="auto">橫軸：自動（預設 nm）</option><option value="nm">橫軸：nm</option><option value="ev">橫軸：eV</option></select></div>
   </div>
+  <div id="loadedFiles" class="fileBar" aria-live="polite"></div>
   </div>
   <div class="srcbox"><h3>B · 上傳照片／曲線圖</h3>
   <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap"><button type="button" class="sm primary" id="btnDigitize">曲線圖取點（本機）</button><button type="button" class="sm" id="btnAiPhoto" title="使用自己的 Gemini / OpenAI / Anthropic API Key 自動讀圖">AI 讀圖（API Key）</button></div>
@@ -418,7 +421,6 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
  </details>
 </aside>
 <div class="out">
- <div id="loadedFiles" class="fileBar" hidden></div>
  <div class="row" id="msView" hidden style="margin-bottom:8px"></div>
  <div class="kpis" id="kpis"></div>
  <div class="note" id="enzInfo" style="margin:-4px 0 10px"></div>
@@ -798,24 +800,14 @@ function showRXUnit(resolvedX, isWvase, selected) {
 }
 function renderLoadedFiles() {
  $('tPick').hidden = !$('useT').checked;   // 有勾穿透才顯示檔案上傳
- const el = $('loadedFiles'); if (!el) return;
- const pills = [];
- if (uploaded.R) {
-  const wl = dataInfo && dataInfo.wavelength;
-  const meta = wl && wl.length ? `（${wl.length} 點，${Math.round(wl[0])}–${Math.round(wl[wl.length-1])} nm，${(dataInfo.angles || []).join('°, ')}°）` : '';
-  pills.push(`<span class="filePill"><span class="ftag">反射 R</span><b>${esc(uploaded.R.name)}</b><span class="note" style="margin:0">${esc(meta)}</span></span>`);
- }
- if (uploaded.T) {
-  const used = $('useT') && $('useT').checked;
-  pills.push(`<span class="filePill"><span class="ftag">穿透 T</span><b>${esc(uploaded.T.name)}</b>${used ? '' : '<span class="note" style="margin:0">（未納入擬合）</span>'}</span>`);
- }
- if (uploaded.mats && uploaded.mats.length) {
-  pills.push(`<span class="filePill"><span class="ftag">自訂材料</span><b>${esc(uploaded.mats.map(m => m.name).join('、'))}</b></span>`);
- }
- el.hidden = !pills.length;
- el.innerHTML = pills.join('');
+ const row = (tag, name, note = '') => `<span class="filePill"><span class="ftag">${tag}</span>${name ? `<b>${esc(name)}</b>` : '<span class="note" style="margin:0">尚未載入</span>'}${note ? `<span class="note" style="margin:0">${note}</span>` : ''}</span>`;
+ const rows = [row('反射 R', uploaded.R && uploaded.R.name)];
+ if (uploaded.T || $('useT').checked) rows.push(row('穿透 T', uploaded.T && uploaded.T.name, uploaded.T && !$('useT').checked ? '（未納入擬合）' : ''));
+ if (uploaded.mats && uploaded.mats.length) rows.push(row('自訂材料', uploaded.mats.map((m) => m.name).join('、')));
+ $('loadedFiles').innerHTML = rows.join('');
 }
 if ($('useT')) $('useT').addEventListener('change', () => { closeNotice('pair'); renderLoadedFiles(); checkGrids(); livePreview(); });
+renderLoadedFiles();   // 開頁先列出「尚未載入」
 // ---------- 跳出的通知（要使用者自己關掉或作答）----------
 function notify(key, text, actions = []) {
  closeNotice(key);
@@ -1069,7 +1061,9 @@ $('tTUnit').onchange = async () => {
 $('fT').onchange = async (e) => {
  const file = e.target.files[0]; if (!file) return;
  const f = await readFile(file);
- const role = EFCore.classifyDataFile(f.name, new TextDecoder().decode(f.bytes.slice(0, 4096)));
+ let role = EFCore.classifyDataFile(f.name, new TextDecoder().decode(f.bytes.slice(0, 4096)));
+ // 沒有任何標示的兩欄檔（例如 % 穿透率）會歸為 R 但讀不成反射：使用者選的是穿透欄，就當 T 讀，超出 0–100% 會提醒
+ if (role === 'R') { try { EFCore.parseReflection(new TextDecoder().decode(f.bytes)); } catch(err) { role = 'T'; } }
  if (role === 'R') {
   try { await setReflection(f); setStatus('偵測為反射 Ψ/Δ 檔，已自動載入為反射資料'); }
   catch(err) { setStatus('讀檔失敗：' + (err.error || err)); }
