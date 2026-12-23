@@ -1072,6 +1072,37 @@ function parsePsiDelta(files, opts = {}) {
 // 自動辨識檔案是反射 R（'R' / 'psi' / 'delta'）還是穿透 T（'T'）
 const T_NAME_RE = /(?:^|[_\-\s.])(?:pT|sT|uT|trans(?:mission)?|T(?!\d+\s*(?:k|c|nm|um|mm|a|mk|s|min|hr)\b))(?:[_\-\s.\d]|$)/i;
 const T_HEAD_RE = /(?:^|[\s,;(\[])(%T|pT|sT|uT|trans(?:mission)?|T\s*\(\s*%\s*\)|T)(?:$|[\s,;)\]])/i;
+// 檔案內容本身就寫明種類（WVASE 匯出檔的標記或資料行前綴）：'R' / 'T'，看不出來回傳 null
+function wvaseKind(text) {
+  const lines = String(text || '').split(/\r?\n/), head = lines.slice(0, 20).join('\n');
+  if (/RTmethod\[/i.test(head)) return 'T';
+  if (/VASEmethod\[/i.test(head) || /AOI\s*=\s*[\d.]+/i.test(head)) return 'R';
+  for (const raw of lines.slice(0, 30)) {
+    const p = raw.trim().split(/\s+/), t0 = p[0].toLowerCase();
+    if (p.length >= 5 && ['pt', 'st', 'ut'].includes(t0) && isNum(p[1])) return 'T';
+    if (p.length >= 5 && (t0 === 'e' || t0 === 'dpole') && isNum(p[1])) return 'R';
+  }
+  return null;
+}
+// 不能確定檔案種類的原因（網頁用來跳通知）；確定時回傳 null。role 是最後採用的種類：'psi' / 'delta' / 'T' / 'R'
+const KIND_LABEL = {psi: 'Ψ', delta: 'Δ', T: '穿透 T', R: 'Ψ 和 Δ'};
+function kindDoubt(name, text, role) {
+  if (wvaseKind(text)) return null;
+  const st = stemOf(name), h = headerText(String(text || ''));
+  const pick = (psi, del, t) => psi && del ? 'R' : psi ? 'psi' : del ? 'delta' : t ? 'T' : null;
+  const byName = pick(PSI_NAME.test(st), DEL_NAME.test(st), T_NAME_RE.test(st));
+  const byHead = pick(PSI_HEAD.test(h), DEL_HEAD.test(h), T_HEAD_RE.test(h));
+  if (!byName && !byHead) return '檔名和檔案開頭都沒有標示是哪一種資料';
+  if (byName && byHead && byName !== byHead) return `檔名像是 ${KIND_LABEL[byName]}，檔案開頭卻標示 ${KIND_LABEL[byHead]}`;
+  const label = byHead || byName;
+  if (label !== role) return `檔案的標示是 ${KIND_LABEL[label]}`;
+  if (byName && byName !== 'T' && !byHead && T_NAME_RE.test(st)) return `檔名同時有 ${KIND_LABEL[byName]} 和穿透 T 的標示`;
+  if (role === 'psi' || role === 'delta') {
+    let v = []; try { v = numericRows(String(text)).rows.map((r) => r[1]); } catch (e) { return null; }
+    if (v.length && v.every((x) => x >= -0.05 && x <= 1.05)) return `標示是 ${KIND_LABEL[role]}，但數值都在 0–1 之間，像是穿透率`;
+  }
+  return null;
+}
 function classifyDataFile(name, text) {
   const txt = String(text || '');
   const lines = txt.split(/\r?\n/);
@@ -1544,5 +1575,5 @@ const PD = (() => {
 })();
 
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps, emaEpsilon, resolveMaterialSpec,
-  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, gridMismatchNote, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, kindDoubt, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, gridMismatchNote, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);

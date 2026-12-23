@@ -117,7 +117,7 @@ nav.modebar .seg small{display:block;font-size:12px;font-weight:400;opacity:.85}
 #ptab tr.fixedRow{color:var(--mute)}
 .fixedTag{font-size:11px;background:var(--zone);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:6px;color:var(--mute);font-weight:500;white-space:nowrap}
 .fileBar{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:7px 11px;margin:10px 0 0;background:var(--zone);border:1px solid var(--line);border-radius:8px;font-size:13px}
-.notices{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;width:min(620px,calc(100vw - 24px))}
+.notices{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;width:min(620px,calc(100vw - 24px));max-height:60vh;overflow-y:auto}
 .notice{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-bd);border-left-width:5px;border-radius:8px;padding:10px 12px;box-shadow:0 6px 20px rgba(0,0,0,.22);font-size:14px}
 .filePill{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%}
 .filePill b{color:var(--ink);font-weight:600;word-break:break-all}
@@ -839,6 +839,18 @@ function checkT() {
  closeNotice('Trange');
  if (jsData.T && mostlyOut(jsData.T.T, -0.05, 1.05)) notify('Trange', '⚠ 穿透 T 有許多點不在 0–100% 之間。這個檔可能不是穿透資料，或單位選錯了，請檢查後重新載入。');
 }
+// 不能確定檔案是哪一種資料時跳通知，不悄悄猜。items：[{f, role}]，role 是實際採用的種類
+const KIND_NAME = {psi: 'Ψ', delta: 'Δ', T: '穿透 T', R: '反射 Ψ/Δ'};
+function checkKind(items) {
+ for (const slot of ['T', 'R']) {
+  const mine = items.filter((x) => (x.role === 'T') === (slot === 'T'));
+  if (!mine.length) continue;
+  closeNotice('kind' + slot);
+  const msg = mine.map(({f, role}) => { const why = EFCore.kindDoubt(f.name, new TextDecoder().decode(f.bytes), role); return why && `「${f.name}」：${why}。目前當成${KIND_NAME[role]}。`; }).filter(Boolean);
+  if (msg.length) notify('kind' + slot, `⚠ 不確定這是哪一種資料。${msg.join('')}請確認。`,
+   slot === 'T' ? [['沒錯，是穿透 T', () => {}], ['不是，移除穿透檔', removeT]] : []);
+ }
+}
 // 同一個檔重讀（換單位、改角度）不算換檔
 const fileParts = (f) => f.split || [f];
 const sameFile = (a, b) => { const x = fileParts(a), y = fileParts(b); return x.length === y.length && x.every((p, i) => p.name === y[i].name && p.bytes === y[i].bytes); };
@@ -847,7 +859,7 @@ const isDemoFile = (f) => !!f && /^demo_[RT]\.dat$/.test(f.name);
 let pairWait = null;
 async function removeT() {
  uploaded.T = null; jsData.T = null; delete jsData._rawT; $('tUnitBox').hidden = true;
- closeNotice('pair'); closeNotice('grid'); closeNotice('Trange'); renderLoadedFiles();
+ closeNotice('pair'); closeNotice('grid'); closeNotice('Trange'); closeNotice('kindT'); renderLoadedFiles();
  if (pyReady) { try { await rawCall('clear_transmission', []); } catch(e) {} }
  if (jsData.R) livePreview();
 }
@@ -909,6 +921,7 @@ async function setReflection(f, xUnit = 'auto', paired = false) {
    const newR = fWithUnit.split ? EFCore.parsePsiDelta(fWithUnit.split.map((x) => ({name: x.name, text: dec(x.bytes), kind: x.kind})), {angles: fWithUnit.opts.angles, wvaseDelta: fWithUnit.opts.wvase_delta, xUnit: xu})
                               : EFCore.parseReflection(dec(fWithUnit.bytes), xu);
    resetHampel(); jsData.R = newR;
+   closeNotice('kindR');
    resolvedX = jsData.R.x_unit || 'nm'; isWvase = !!jsData.R.is_wvase;
    dataInfo = {wavelength: jsData.R.wavelength, angles: jsData.R.angles, psi: jsData.R.psi, delta: jsData.R.delta, depol: jsData.R.depol, x_unit: resolvedX};
    uploaded.R = fWithUnit;
@@ -959,7 +972,7 @@ $('fR').onchange = async (e) => {
  let loadedTName = '';
  if (tFiles.length) {
   const tf = tFiles[tFiles.length - 1];
-  try { await setTransmission(tf, 'auto', 'auto', rItems.length > 0); loadedTName = tf.name; setStatus('已自動辨識並載入穿透 T'); }
+  try { await setTransmission(tf, 'auto', 'auto', rItems.length > 0); loadedTName = tf.name; setStatus('已自動辨識並載入穿透 T'); checkKind([{f: tf, role: 'T'}]); }
   catch(err) { setStatus('T 讀檔失敗：' + (err.error || err)); }
  }
  // 若只上傳了 T 檔而沒有 R 檔，明確提示缺少反射 Ψ/Δ
@@ -976,12 +989,13 @@ $('fR').onchange = async (e) => {
  const rFiles = rItems.map((x) => x.f);
  const kinds = rItems.map((x) => (x.role === 'psi' || x.role === 'delta') ? x.role : null);
  rFiles.forEach((f, i) => { f.kind = kinds[i]; });
- if (rFiles.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; e.target.value = ''; return setReflection(rFiles[0], 'auto', tFiles.length > 0); }
+ if (rFiles.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; e.target.value = ''; await setReflection(rFiles[0], 'auto', tFiles.length > 0); if (uploaded.R && uploaded.R.bytes === rFiles[0].bytes) checkKind([{f: rFiles[0], role: 'R'}]); return; }
  const bad = rFiles.filter((f, i) => !kinds[i]);
  if (bad.length) { $('dataInfo').innerHTML = `<span class="err">${esc(bad.map((f) => f.name).join('、'))}：檔名和 header 都看不出是 Ψ 還是 Δ。${esc(EFCore.SPLIT_HEADER_HINT)}。Ψ、Δ 合在一個檔的話一次只選那一個檔。</span>`; return; }
  for (const k of ['psi', 'delta']) { const sel = rFiles.filter((f, i) => kinds[i] === k); if (sel.length) splitBuf[k] = sel; }
  e.target.value = '';
- setReflectionSplit(tFiles.length > 0);
+ await setReflectionSplit(tFiles.length > 0);
+ checkKind(rItems);
 };
 $('splitApply').onclick = () => setReflectionSplit();
 function splitOpts() {
@@ -1040,6 +1054,7 @@ async function setTransmission(f, unit = 'auto', xUnit = 'auto', paired = false)
   isWvase = !!(res && res.is_wvase); angle = (res && res.angle) || 0; pol = (res && res.polarization) || 'u';
   if (hpApplied) { resetHampel(); jsData.T = null; lastRes = null; drawData(); }
  }
+ closeNotice('kindT');
  uploaded.T = {...f, unit, x_unit: xUnit}; $('useT').checked = true;
  // 載入穿透 T 時若基板厚度還空白（半無限），自動填入預設基板厚度（1 mm）避免 T 計算被當不透明
  const subL = model.layers[model.layers.length - 1];
@@ -1065,18 +1080,20 @@ $('fT').onchange = async (e) => {
  // 沒有任何標示的兩欄檔（例如 % 穿透率）會歸為 R 但讀不成反射：使用者選的是穿透欄，就當 T 讀，超出 0–100% 會提醒
  if (role === 'R') { try { EFCore.parseReflection(new TextDecoder().decode(f.bytes)); } catch(err) { role = 'T'; } }
  if (role === 'R') {
-  try { await setReflection(f); setStatus('偵測為反射 Ψ/Δ 檔，已自動載入為反射資料'); }
+  try { await setReflection(f); setStatus('偵測為反射 Ψ/Δ 檔，已自動載入為反射資料'); checkKind([{f, role}]); }
   catch(err) { setStatus('讀檔失敗：' + (err.error || err)); }
   return;
  }
  if (role === 'psi' || role === 'delta') {   // Ψ 或 Δ 的分開檔放到穿透欄：不當成 T，改放到反射那邊
   f.kind = role; splitBuf[role] = [f]; e.target.value = '';
   await setReflectionSplit();
+  checkKind([{f, role}]);
   setStatus(`「${f.name}」是 ${role === 'psi' ? 'Ψ' : 'Δ'} 檔，不是穿透，已改放到反射`);
   return;
  }
  try {
   await setTransmission(f, 'auto', 'auto');
+  checkKind([{f, role: 'T'}]);
   setStatus('T 已載入');
   if (!uploaded.R) $('dataInfo').innerHTML = `<span class="warn" style="display:block">已載入穿透 T（<b>${esc(f.name)}</b>），目前還缺<b>反射 Ψ/Δ</b> 檔，請再上傳反射資料才能擬合。</span>`;
   else if (jsData.R) livePreview();
@@ -3571,7 +3588,9 @@ $('msList').addEventListener('change', async (e) => {
  if (t.dataset.msthk !== undefined) { msList[+t.dataset.msthk].thk[t.dataset.i] = t.value === '' ? undefined : +t.value; return; }
  if (t.dataset.mst !== undefined && t.files[0]) {
   const s = msList[+t.dataset.mst];
-  try { const f = await readFile(t.files[0]); await call('load_sample', [s.name, await call('upload', f), 'T']); s.T = f; renderMs(); }
+  try { const f = await readFile(t.files[0]); await call('load_sample', [s.name, await call('upload', f), 'T']); s.T = f; renderMs();
+   const why = EFCore.kindDoubt(f.name, new TextDecoder().decode(f.bytes), 'T');
+   if (why) notify('kindMs', `⚠ 不確定這是哪一種資料。「${f.name}」：${why}。目前當成樣品「${s.name}」的穿透 T，請確認。`); }
   catch(err) { setStatus('T 讀檔失敗：' + (err.error || err)); }
  }
 });
