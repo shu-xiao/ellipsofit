@@ -15,7 +15,7 @@ from ellipsometry.core import advanced as adv
 from ellipsometry.core.fitter import Fitter, _rt_dofs, fit_from_config
 from ellipsometry.core.generate import generate_data
 from ellipsometry.core.io import (
-    TransmissionData, align_transmission, write_transmission, write_wvase_data,
+    TransmissionData, align_transmission, grid_mismatch_note, write_transmission, write_wvase_data,
 )
 from ellipsometry.core.multifit import MultiFitter
 from ellipsometry.core.tmm_vec import _snell_cos, forward_cos
@@ -65,6 +65,34 @@ def test_align_transmission_excludes_out_of_range():
     assert al.T[3] == pytest.approx(0.7)
     assert al.T[4] == pytest.approx(0.8)
     assert al.sigma_T[3] == pytest.approx(0.008)
+
+
+def test_align_transmission_uses_each_measured_point_once():
+    """T 比 R 稀疏時不可內插到每個 R 波長：同一批量測重複計算會讓誤差棒太小"""
+    wl_r = np.arange(300.0, 2001.0, 20.0)
+    tw = np.arange(300.0, 2001.0, 100.0)
+    al = align_transmission(TransmissionData(wavelength=tw, T=tw / 2000.0, sigma_T=np.full(tw.size, 0.01)), wl_r)
+    used = np.isfinite(al.T)
+    assert np.array_equal(wl_r[used], tw)
+    assert np.allclose(al.T[used], tw / 2000.0)
+    assert np.array_equal(np.isfinite(al.sigma_T), used)
+    # 波長錯開（不共點）也一樣：用到的點數不多於量測點數
+    al = align_transmission(TransmissionData(wavelength=tw + 7.0, T=tw / 2000.0), wl_r)
+    assert 0 < np.isfinite(al.T).sum() <= tw.size
+    # T 比 R 密、或兩者相同：每個 R 波長都有值
+    dense = np.arange(300.0, 2001.0, 5.0)
+    assert np.isfinite(align_transmission(TransmissionData(wavelength=dense, T=dense / 2000.0), wl_r).T).all()
+    same = TransmissionData(wavelength=wl_r.copy(), T=wl_r / 2000.0)
+    assert align_transmission(same, wl_r) is same
+
+
+def test_grid_mismatch_note():
+    r = np.arange(300.0, 2001.0, 20.0)
+    assert grid_mismatch_note(r, r[::-1]) is None
+    assert grid_mismatch_note(r, r + 0.01) is None       # 小數位數造成的差異
+    msg = grid_mismatch_note(r, np.arange(300.0, 2001.0, 100.0))
+    assert '86 點' in msg and '18 點（300–2000 nm），相同的有 18 點' in msg
+    assert grid_mismatch_note(r, r[:-5]) is not None
 
 
 def test_fitter_ignores_out_of_range_T_and_preserves_sigma_T():

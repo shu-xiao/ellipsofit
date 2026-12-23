@@ -114,6 +114,13 @@ def _patch_list_available():
 _patch_list_available()
 
 
+def _restore_raw():
+    """載入新檔時取消先前的 Hampel 排除：兩個檔都回到原始資料，不留下只排除一半的狀態"""
+    for k in ('R', 'T'):
+        if k in _RAW:
+            _DATA[k] = _RAW.pop(k)
+
+
 def _data_json(d: EllipsometryData):
     return {'wavelength': d.wavelength, 'angles': d.angles, 'psi': d.psi, 'delta': d.delta,
             'depol': d.depol, 'x_unit': d.x_unit}
@@ -121,8 +128,8 @@ def _data_json(d: EllipsometryData):
 
 def load_reflection(path: str, x_unit: str = 'auto') -> str:
     d = read_reflection(path, x_unit=x_unit)
+    _restore_raw()
     _DATA['R'] = d
-    _RAW.pop('R', None)
     return json.dumps(_clean(_data_json(d)))
 
 
@@ -134,15 +141,15 @@ def load_reflection_split(files_json: str, opts_json: str = '{}') -> str:
                        angles=opts.get('angles') or None,
                        wvase_delta=opts.get('wvase_delta', True),
                        x_unit=opts.get('x_unit', 'auto'))
+    _restore_raw()
     _DATA['R'] = d
-    _RAW.pop('R', None)
     return json.dumps(_clean(_data_json(d)))
 
 
 def load_transmission(path: str, unit: str = 'auto', x_unit: str = 'auto') -> str:
     t = read_transmission(path, unit=unit, x_unit=x_unit)
+    _restore_raw()
     _DATA['T'] = t
-    _RAW.pop('T', None)
     return json.dumps(_clean({'wavelength': t.wavelength, 'T': t.T, 'unit': t.unit, 'x_unit': t.x_unit,
                               'angle': float(t.angle or 0.0), 'polarization': t.polarization,
                               'is_wvase': bool(getattr(t, 'is_wvase', False))}))
@@ -168,7 +175,7 @@ def _prepare_pair(d, T, cfg):
     if d.n_wavelength == 0:
         raise ValueError('所選波長範圍內沒有任何量測資料點，請調整波長上下限')
     if T is not None:
-        # 對齊到反射波長；超出 T 實測範圍的點設為 NaN（不外插），sigma_T 一併內插
+        # 對齊到反射波長；超出 T 實測範圍的點設為 NaN（不外插），稀疏的 T 不重複計算，sigma_T 一併對齊
         T = align_transmission(T, d.wavelength)
     sel = cfg.get('angles')
     if sel:
@@ -646,9 +653,7 @@ def advanced(kind: str, cfg_json: str, opts_json: str, progress=None) -> str:
             out['data'] = _data_json(_DATA['R'])
         return json.dumps(_clean(out))
     if kind == 'hampel_undo':
-        for k in ('R', 'T'):
-            if k in _RAW:
-                _DATA[k] = _RAW.pop(k)
+        _restore_raw()
         return json.dumps(_clean({'data': _data_json(_DATA['R']) if 'R' in _DATA else None}))
 
     d, T = _prepare(cfg)

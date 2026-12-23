@@ -320,3 +320,35 @@ def test_tauc_lorentz_eg_above_e0_warns_on_both_sides(both):
     for i, _ in enumerate(JOBS[:TL_BAD_JOB]):
         assert not any('Tauc-Lorentz' in w for w in py['sims'][i]['warnings'])
         assert not any('Tauc-Lorentz' in w for w in js['sims'][i]['warnings'])
+
+
+SPARSE_RUNNER = r"""
+const fs = require('fs');
+global.self = global;
+eval(fs.readFileSync(process.argv[2], 'utf8'));
+const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+console.log(JSON.stringify(cases.map((c) => {
+  const col = c.r.map(() => [1]);
+  const R = {wavelength: c.r, angles: [70], psi: col, delta: col};
+  const out = EFCore.prepare(R, {wavelength: c.t, T: c.T, sigma_T: c.sig}, {use_T: true, wavelength_range: null, angles: []});
+  return {T: out.T, sig: out.sigT, note: EFCore.gridMismatchNote(c.r, c.t)};
+})));
+"""
+
+
+def test_transmission_grid_alignment_matches_python(tmp_path):
+    """R、T 波長不同時，JS 和 Python 挑同樣的點、同樣的值、同一句通知"""
+    from ellipsometry.core.io import TransmissionData, align_transmission, grid_mismatch_note
+    r = np.arange(300.0, 2001.0, 20.0)
+    grids = [r, r[::-1], np.arange(300.0, 2001.0, 100.0), np.arange(453.0, 1500.0, 70.0),
+             np.arange(290.0, 2100.0, 7.0), 1239.84 / np.linspace(0.7, 4.0, 25), np.array([805.0, 1010.0])]
+    cases = [{'r': r.tolist(), 't': t.tolist(), 'T': (t / 3000).tolist(), 'sig': (t / 1e5).tolist()} for t in grids]
+    (tmp_path / 'in.json').write_text(json.dumps(cases), encoding='utf-8')
+    (tmp_path / 'run.js').write_text(SPARSE_RUNNER, encoding='utf-8')
+    js = json.loads(subprocess.run(['node', str(tmp_path / 'run.js'), str(WEB / 'core.js'), str(tmp_path / 'in.json')],
+                                   check=True, capture_output=True, encoding='utf-8').stdout)
+    for t, out in zip(grids, js):
+        al = align_transmission(TransmissionData(wavelength=t, T=t / 3000, sigma_T=t / 1e5), r)
+        np.testing.assert_allclose(np.array(out['T'], dtype=float), al.T, rtol=1e-12)
+        np.testing.assert_allclose(np.array(out['sig'], dtype=float), al.sigma_T, rtol=1e-12)
+        assert out['note'] == grid_mismatch_note(r, t)

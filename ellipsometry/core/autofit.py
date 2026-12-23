@@ -41,7 +41,7 @@ from scipy.signal import find_peaks, peak_widths
 from .dispersion import create_dispersion, resolve_material_spec
 from .fitter import (Fitter, _delta_residual, _sincos_magnitude,
                      model_option_values)
-from .io import EllipsometryData, TransmissionData
+from .io import EllipsometryData, TransmissionData, align_transmission
 from .tmm_vec import (_beam_weight_sum, _coh_r_sp_parratt, _iface,
                       coh_rt_vec, forward_cos, forward_cos_uniaxial,
                       stokes_to_ellips)
@@ -274,20 +274,18 @@ def _subsample(data, T, n=None, min_T_points=None):
     n = SCAN_POINTS if n is None else n
     min_t = SCAN_MIN_T_POINTS if min_T_points is None else int(min_T_points)
 
-    t_range = None
     orig_in_t = None
     if T is not None:
         t_valid = np.isfinite(T.wavelength) & np.isfinite(T.T)
         if not np.any(t_valid):
             T = None
         else:
-            t_wl_v = T.wavelength[t_valid]
-            t_lo, t_hi = float(t_wl_v.min()), float(t_wl_v.max())
-            t_range = (t_lo, t_hi)
-            orig_in_t = np.flatnonzero((data.wavelength >= t_lo) & (data.wavelength <= t_hi))
+            if not np.all(t_valid):
+                T = _take(T, np.flatnonzero(t_valid))
+            # 真的會用到 T 的反射波長（T 較稀疏時只有一部分，見 io.align_transmission）
+            orig_in_t = np.flatnonzero(np.isfinite(align_transmission(T, data.wavelength).T))
             if min_t > 0 and orig_in_t.size < min_t:
                 T = None
-                t_range = None
                 orig_in_t = None
 
     if not n or data.n_wavelength <= 1.5 * n:
@@ -295,7 +293,7 @@ def _subsample(data, T, n=None, min_T_points=None):
 
     i = np.unique(np.round(np.linspace(0, data.n_wavelength - 1, n)).astype(int))
     if orig_in_t is not None and min_t > 0:
-        in_t_sel = (data.wavelength[i] >= t_range[0]) & (data.wavelength[i] <= t_range[1])
+        in_t_sel = np.isin(i, orig_in_t)
         if int(in_t_sel.sum()) < min_t:
             need = min(min_t, orig_in_t.size)
             extra = orig_in_t[np.unique(np.round(np.linspace(0, orig_in_t.size - 1, need)).astype(int))]

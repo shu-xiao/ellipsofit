@@ -1169,6 +1169,36 @@ function parseTransmission(text, unit = 'auto', xUnit = 'auto') {
 // ---------------------------------------------------------------------------
 // 模擬（webapi.simulate）
 // ---------------------------------------------------------------------------
+// io._nearest_measured：每個 T 量測點（tw 遞增）最近的反射波長索引，只看兩者重疊的範圍
+function nearestMeasured(wl, tw) {
+  const out = new Set();
+  if (!tw.length || !wl.length) return out;
+  const cand = argsort(wl).filter((i) => wl[i] >= tw[0] && wl[i] <= tw[tw.length - 1]);
+  if (!cand.length) return out;
+  const ord = argsort(wl), lo = wl[ord[0]], hi = wl[ord[ord.length - 1]];
+  let k = 0;
+  for (const t of tw) {
+    const tol = 1e-8 + 1e-5 * Math.abs(t);
+    if (t < lo - tol || t > hi + tol) continue;
+    while (k < cand.length - 1 && Math.abs(wl[cand[k + 1]] - t) < Math.abs(wl[cand[k]] - t)) k++;
+    out.add(cand[k]);
+  }
+  return out;
+}
+// io.grid_mismatch_note：反射與穿透的波長點不同時回傳一句說明，相同時回傳 null
+const sameWl = (a, b) => Math.abs(a - b) <= Math.max(0.05, 1e-4 * Math.abs(a));
+function gridMismatchNote(rWl, tWl) {
+  const r = [...rWl].sort((a, b) => a - b), t = [...tWl].sort((a, b) => a - b);
+  if (!r.length || !t.length) return null;
+  if (r.length === t.length && r.every((w, i) => sameWl(w, t[i]))) return null;
+  let j = 0, common = 0;
+  for (const w of r) {
+    while (j < t.length - 1 && Math.abs(t[j + 1] - w) <= Math.abs(t[j] - w)) j++;
+    if (sameWl(w, t[j])) common++;
+  }
+  return `反射和穿透的波長點不同：反射 ${r.length} 點（${r[0].toFixed(0)}–${r[r.length - 1].toFixed(0)} nm），`
+    + `穿透 ${t.length} 點（${t[0].toFixed(0)}–${t[t.length - 1].toFixed(0)} nm），相同的有 ${common} 點`;
+}
 function prepare(R, Tdat, job) {
   let idx = R.wavelength.map((_, i) => i);
   const rng = job.wavelength_range;
@@ -1188,10 +1218,13 @@ function prepare(R, Tdat, job) {
     if (same) {
       T = tv; sigT = ts;
     } else {
-      // 超出 T 實測波長範圍的點設為 null（不外插），與 Python align_transmission 一致；sigma_T 一併內插
-      const inRng = (w) => tw.length > 0 && w >= tw[0] && w <= tw[tw.length - 1];
-      T = d.wavelength.map((w) => inRng(w) ? interp(w, tw, tv) : null);
-      sigT = ts ? d.wavelength.map((w) => inRng(w) ? interp(w, tw, ts) : null) : null;
+      // 與 Python align_transmission 一致：超出 T 實測範圍設為 null（不外插）；
+      // 每個 T 量測點只對應最近的一個反射波長，稀疏的 T 才不會被重複計算
+      const good = tw.map((_, i) => i).filter((i) => isFinite(tw[i]) && tv[i] != null && isFinite(tv[i]));
+      tw = good.map((i) => tw[i]); tv = good.map((i) => tv[i]); if (ts) ts = good.map((i) => ts[i]);
+      const use = nearestMeasured(d.wavelength, tw);
+      T = d.wavelength.map((w, i) => use.has(i) ? interp(w, tw, tv) : null);
+      sigT = ts ? d.wavelength.map((w, i) => use.has(i) ? interp(w, tw, ts) : null) : null;
     }
   }
   return {d, T, sigT};
@@ -1511,5 +1544,5 @@ const PD = (() => {
 })();
 
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps, emaEpsilon, resolveMaterialSpec,
-  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, gridMismatchNote, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);
