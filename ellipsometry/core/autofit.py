@@ -628,7 +628,7 @@ def _thickness_metal(cfg, idx, data, T, say, o=None):
 # Full 模式可以關掉的步驟（UI「要跑的步驟」）。預設照舊，只有逐點 n,k 預設取部分波長：
 # pbp_points='auto' → 由簡入繁、Drude + Lorentz 只取 40 個波長（逐點只拿來找殘差峰、校正初值）；
 # 介電／金屬／自動判斷靠逐點 ε 直接放振盪器，波長太少會放錯，所以照舊用全部波長。
-FULL_DEFAULTS = {'thickness_guess': None, 'scan': True, 'pbp_points': 'auto', 'extras': True}
+FULL_DEFAULTS = {'thickness_guess': None, 'seed_thickness': None, 'scan': True, 'pbp_points': 'auto', 'extras': True}
 PBP_FAST_POINTS = 40
 
 
@@ -641,15 +641,23 @@ def _full_opts(opts, kind=None) -> dict:
 
 
 def _thk_grid(grid, o):
-    """厚度起點：有大約厚度就只試它附近 3 個；關掉完整掃描就從預設清單取 5 個"""
+    """厚度起點：有大約厚度就只試它附近 3 個；關掉完整掃描就從預設清單取 5 個
+
+    seed_thickness（目前模型的厚度）只多加一個起點，不縮小掃描範圍：目前的厚度可能就是錯的。
+    """
     g = o.get('thickness_guess')
     if g and float(g) > 0:
         g = float(g)
-        return [round(g * f, 1) for f in (0.6, 1.0, 1.6)]
-    if not o.get('scan', True):
+        out = [round(g * f, 1) for f in (0.6, 1.0, 1.6)]
+    elif not o.get('scan', True):
         idx = np.unique(np.round(np.linspace(0, len(grid) - 1, 5)).astype(int))
-        return [grid[i] for i in idx]
-    return list(grid)
+        out = [grid[i] for i in idx]
+    else:
+        out = list(grid)
+    s = float(o.get('seed_thickness') or 0.0)
+    if s > 0 and all(abs(s - t) > 0.02 * s for t in out):
+        out = sorted(out + [round(s, 2)])
+    return out
 
 
 def _nk_from_rep(e1, oscs, w):
@@ -1350,7 +1358,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
                    max_iter: Optional[int] = None,
                    coarse_iter: Optional[int] = None) -> dict:
     """opts（都可省略）：thickness_guess 大約厚度 nm（有填就只試附近 3 個起點）、
-    scan 完整厚度掃描（False 只取 5 個起點）、pbp_points 逐點 n,k 最多取幾個波長
+    seed_thickness 目前模型的厚度（多加一個起點）、scan 完整厚度掃描（False 只取 5 個起點）、pbp_points 逐點 n,k 最多取幾個波長
     （None = 全部；'auto' = 由簡入繁和 Drude + Lorentz 取 40 個，其他全部）、
     extras 最後試加振盪器／拿掉 Drude；max_iter 精修迭代次數（5–300，預設 60）、
     coarse_iter 粗掃起點迭代次數（3–60，預設 12）"""

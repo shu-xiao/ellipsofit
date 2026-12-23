@@ -141,3 +141,22 @@ def test_chem_subscripts():
              'HC3': 'HC3', 'MgO': 'MgO'}
     out = _node(src + "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(chem)));", json.dumps(list(cases)))
     assert out == list(cases.values())
+
+
+# ---- 帶目前參數改跑 Full ------------------------------------------------------
+
+def test_seed_thickness_adds_a_start_without_narrowing_the_scan():
+    grid = [5, 10, 20, 40]
+    o = dict(af.FULL_DEFAULTS)
+    assert af._thk_grid(grid, o) == grid
+    assert af._thk_grid(grid, {**o, 'seed_thickness': 173.5}) == [5, 10, 20, 40, 173.5]
+    assert af._thk_grid(grid, {**o, 'seed_thickness': 20.1}) == grid            # 已經有差不多的起點
+    assert af._thk_grid(grid, {**o, 'thickness_guess': 100, 'seed_thickness': 30}) == [30, 60, 100, 160]
+
+
+def test_full_recovers_from_a_wrong_carried_thickness():
+    """Quick 的厚度錯（173.5 nm）時帶過去，Full 仍要找到 500 nm"""
+    cfg = _cfg('SiO2', 500.0)
+    out = af.staged_autofit(cfg, _data(cfg), None, kind='dielectric', opts={'seed_thickness': 173.5})
+    best = next((c for c in out['candidates'] if c.get('recommended')), out['candidates'][0])
+    assert best['thickness'] == pytest.approx(500.0, rel=0.02)

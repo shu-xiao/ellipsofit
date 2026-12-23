@@ -778,6 +778,66 @@ const scenarios = {
     check('S12.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
+  // S13 一鍵帶目前參數改跑 Full
+  async S13(b) {
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('[data-mode=auto]');
+    check('S13.1', '沒有資料時「帶目前參數改跑 Full」停用', await p.isDisabled('#autoCta .toFull'));
+    await p.click('#demo'); await waitText(p, '#dataInfo', /demo_R/, 20);
+    const look = (sel) => p.evaluate((s) => { const e = document.querySelector(s); return {vis: e.offsetParent !== null, hot: e.classList.contains('hot')}; }, sel);
+    // 手動建模：先擬合，再一鍵改跑 Full
+    await p.click('[data-mode=man]');
+    await p.click('#btnFit'); await waitText(p, '#runInfo', /完成：MSE/, 120);
+    const cool = await look('#manAct .toFull');
+    check('S13.11', '殘差不大時按鈕仍在，樣式低調', cool.vis && !cool.hot, JSON.stringify(cool));
+    await shot(p, 'S13_quiet');
+    const before = await p.evaluate(() => JSON.parse(localStorage.getItem('ef_model')));
+    const thk0 = +before.layers[1].thk.v, sub0 = before.layers[before.layers.length - 1].material;
+    await p.click('#manAct .toFull');
+    const info = await waitText(p, '#autoInfo', /逐步建模完成|失敗|沒有產生/, 240);
+    const st = await p.evaluate(() => ({man: document.querySelector('#autoPanel').offsetParent !== null, full: document.querySelector('[data-speed=F]').classList.contains('on'),
+      labels: [...document.querySelectorAll('#fullCands tr[data-ci] td:nth-child(4)')].map((e) => e.textContent), sub: document.getElementById('autoSub').value, thk: document.getElementById('autoThk').value}));
+    check('S13.2', '從手動建模按一下就切到 Auto fit 的 Full 並開始跑', st.man && st.full && /逐步建模完成/.test(info), info.slice(0, 160));
+    check('S13.3', '目前的參數帶過去續擬合，列成候選並和 Full 比較', st.labels.some((t) => /沿用目前參數續擬合/.test(t)) && /和目前的參數比較/.test(info), JSON.stringify({thk0, labels: st.labels.map((t) => t.slice(0, 30))}));
+    check('S13.4', '基板沿用；大約厚度欄不會被偷偷填值（不縮小 Full 的掃描範圍）', st.sub === sub0 && st.thk === '', JSON.stringify([st.sub, sub0, st.thk]));
+    await p.waitForFunction(() => /完整擬合完成|已完成完整擬合|沒有完成/.test(document.getElementById('applyNote').textContent), null, {timeout: 120000});
+    const thk1 = await p.evaluate(() => JSON.parse(localStorage.getItem('ef_model')).layers[1].thk.v);
+    check('S13.5', '公開範例的厚度約 40 nm', Math.abs(thk1 - 40) < 2, `${thk0} → ${thk1}`);
+
+    // Quick 有結果、背景還在補跑時也能按；三種材料都有按鈕
+    for (const mat of ['semiconductor', 'insulator', 'metal']) {
+      await p.click('[data-speed=Q]'); await p.selectOption('#autoMat', mat);
+      await p.waitForFunction(() => !document.querySelector('#autoCta .toFull').disabled, null, {timeout: 60000}).catch(() => {});
+      check('S13.6', `材料選 ${mat} 時按鈕可用`, await p.isEnabled('#autoCta .toFull'));
+    }
+    await p.click('[data-speed=Q]'); await p.selectOption('#autoMat', 'insulator');   // 金屬膜故意選錯類別 → Quick 結果不好
+    await p.click('#btnAuto'); await waitText(p, '#autoInfo', /Quick auto fit 完成|失敗/, 120);
+    await p.waitForTimeout(300);
+    const bg = await p.evaluate(() => ({busy: !document.getElementById('btnStop').disabled, on: !document.querySelector('#autoCta .toFull').disabled}));
+    check('S13.7', 'Quick 套用結果後，背景還在補跑時按鈕也可以按', bg.on, JSON.stringify(bg));
+    const note = await waitText(p, '#notices', /建議改跑 Full/, 240);
+    check('S13.8', 'Quick 結果不理想會跳通知，附「帶目前參數改跑 Full」', /建議改跑 Full/.test(note), note);
+    const hot = await look('#autoCta .toFull');
+    check('S13.12', '殘差大時按鈕變醒目', hot.vis && hot.hot, JSON.stringify(hot));
+    await shot(p, 'S13_notice');
+    await p.selectOption('#autoMat', 'metal');
+    await p.click('#notices .notice[data-key=full] button');
+    const info2 = await waitText(p, '#autoInfo', /逐步建模完成|失敗|沒有產生/, 240);
+    check('S13.9', '按通知上的按鈕直接改跑 Full，通知收起', /逐步建模完成/.test(info2) && !(await p.$('#notices .notice[data-key=full]')), info2.slice(0, 200));
+    await shot(p, 'S13_full');
+    // 背景補跑途中改跑：先停掉背景，再接著跑 Full
+    await p.waitForFunction(() => document.getElementById('btnStop').disabled, null, {timeout: 120000});
+    await p.click('[data-speed=Q]'); await p.selectOption('#autoMat', 'insulator');
+    await p.click('#btnAuto');
+    await p.waitForFunction(() => /Quick auto fit 完成/.test(document.getElementById('autoInfo').textContent) && !document.querySelector('#autoCta .toFull').disabled, null, {timeout: 120000});
+    const mid = await p.evaluate(() => !document.getElementById('btnStop').disabled);
+    await p.selectOption('#autoMat', 'metal'); await p.click('#autoCta .toFull');
+    const info3 = await waitText(p, '#autoInfo', /逐步建模完成|失敗|沒有產生/, 300);
+    check('S13.10', '背景還在算時按下，會停掉背景並跑完 Full', mid && /逐步建模完成/.test(info3), `背景中=${mid}；${info3.slice(0, 120)}`);
+    check('S13.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
 };
 
 (async () => {

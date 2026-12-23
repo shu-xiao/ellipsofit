@@ -59,6 +59,10 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-wei
 button.danger{color:var(--bad)}
 button:disabled{opacity:.45;cursor:not-allowed}
 button.sm{min-height:32px;padding:4px 9px;font-size:13px}
+/* 改跑 Full：平常低調，殘差大（.hot）才醒目 */
+button.toFull{background:none;border-color:transparent;color:var(--mute);min-height:32px;padding:4px 9px;font-size:13px;text-decoration:underline}
+#autoCta .toFull{margin-top:8px}
+button.toFull.hot{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;text-decoration:none;min-height:40px}
 :focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 [hidden]{display:none!important}
@@ -261,7 +265,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
     <label for="autoBackThk" style="margin:0">基板厚度 mm</label><input type="number" step="any" id="autoBackThk" value="1" style="width:5em;padding:3px 6px;min-height:0"></div>
    <div id="globSlot"></div>
   </div>
-  <div id="autoCta"><div id="autoWarn" class="warn" role="status" hidden></div><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button><p class="note" id="autoWhy"></p></div>
+  <div id="autoCta"><div id="autoWarn" class="warn" role="status" hidden></div><button class="primary big" id="btnAuto" disabled>開始 Auto fit</button> <button class="toFull" disabled title="用目前模型的基板、膜層、厚度和振盪器參數當起點，改跑 Full">帶目前參數改跑 Full</button><p class="note" id="autoWhy"></p></div>
   <p class="note" id="autoRange" style="margin:6px 0 0"></p>
  </section>
  <div id="manAct">
@@ -270,6 +274,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
    <button class="primary manual" id="btnFit" disabled>開始擬合</button>
    <button class="manual" id="btnSim" disabled>只計算模型</button>
    <button class="danger" id="btnStop" disabled>停止</button>
+   <button class="manual toFull" disabled title="用目前模型的基板、膜層、厚度和振盪器參數當起點，改跑 Full">帶目前參數改跑 Full</button>
   </div>
   <div class="row" id="globRow" style="margin:6px 0 0;gap:8px;align-items:center"><label class="row" style="margin:0;font-weight:600"><input type="checkbox" id="globOn"> Global fit 開</label><span class="note" id="globHint" style="margin:0"></span></div>
   <div class="bar"><i id="prog"></i></div>
@@ -776,6 +781,10 @@ function setStatus(t){ $('status').textContent = t; }
 function setButtons(){
  const ok = ready && !busy && !!dataInfo;
  $('btnFit').disabled = !ok; $('btnAuto').disabled = !ok;
+ // Quick 已經有結果、只剩背景補跑時也可以按（會先停掉背景計算）
+ // 殘差大（擬合 MSE > 5）時變醒目；剛跑完的就是 Full 時不用再推
+ const hot = !!(lastRes && lastRes.kind === 'fit' && lastRes.mse > 5) && !(uiMode === 'auto' && autoSpeed === 'F');
+ document.querySelectorAll('.toFull').forEach(b => { b.disabled = !(ready && dataInfo && (!busy || autoBg)); b.classList.toggle('hot', hot); });
  $('autoWhy').textContent = ok ? (pyReady ? '' : 'Python 還在背景載入（第一次約 10–30 秒）；現在按下會等它載完，預覽不受影響') : !ready ? '材料庫載入中…' : busy ? '計算中…' : photoBusy ? '照片還在讀，讀完會自動載入' :
   Object.keys(photoBuf).length ? '照片的 Ψ／Δ 還沒湊齊，見上方「1 · 資料」的提示' : uploaded.T ? '只有穿透 T。Auto fit 需要反射 Ψ／Δ，請再上傳反射資料或拍 Ψ／Δ 的圖' : '請先在「1 · 資料」上傳反射 Ψ／Δ（檔案或照片）'; $('btnSim').disabled = !ok; $('btnStop').disabled = !busy;
  $('demo').disabled = !ready || busy;
@@ -1386,7 +1395,7 @@ async function run(kind, opt = {}) {
 $('btnFit').onclick = () => { autoGen++; run('fit'); };
 $('btnSim').onclick = () => run('sim');
 $('btnStop').onclick = () => {
- autoGen++; runGen++; stopAllCandFills(); renderAutoCands();
+ autoGen++; runGen++; autoBg = false; stopAllCandFills(); renderAutoCands();
  if (worker) worker.terminate(); worker = null; pyReady = false;
  for (const k in pending) { pending[k].rej({error:'已停止'}); delete pending[k]; }
  if (pyWaitRej) { pyWaitRej({error:'已停止'}); pyWaitRes = pyWaitRej = null; }
@@ -2915,6 +2924,7 @@ function fillAutoLayers() {
  if (cur && +cur > 0 && +cur < n-1 && !(model.layers[+cur] && model.layers[+cur].soiOx)) $('autoLayer').value = cur;
 }
 let autoSpeed = 'Q';
+var autoBg = false;   // Quick 已套用結果，正在背景補跑
 const autoModeNow = () => autoSpeed === 'Q' ? 'Q' : 'AB';   // Full：從過去紀錄找起點 + 逐步建模，一起比較
 // Full 模式依材料類別選逐步建模的流程（和 Quick 用同一個選單）
 const FULL_KIND = {metal: 'simple', semiconductor: 'auto', insulator: 'dielectric'};
@@ -2924,6 +2934,7 @@ const QUICK_NOTE = {metal: 'Drude + 2 Lorentz', semiconductor: 'Tauc-Lorentz + U
 document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { autoSpeed = b.dataset.speed; syncAutoMode(); });
 function syncAutoMode() {
  const m = autoModeNow(), q = m === 'Q';
+ setButtons();
  document.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === autoSpeed; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
  const mat = $('autoMat').value;
  $('autoSpeedNote').textContent = q ? `${QUICK_NOTE[mat]} 一次直接擬合，幾秒` : `${FULL_NOTE[mat]}，較慢`;
@@ -3013,6 +3024,7 @@ $('autoMat').onchange = syncAutoMode; $('autoThk').oninput = syncAutoMode;
 let uiMode = localStorage.getItem('ef_mode') || 'auto';
 function setMode(m) {
  uiMode = m; try { localStorage.setItem('ef_mode', m); } catch(e) {}
+ setButtons();   // 「改跑 Full」按鈕的醒目程度和模式有關
  document.body.classList.toggle('m-auto', m === 'auto'); document.body.classList.toggle('m-man', m !== 'auto');
  document.querySelectorAll('[data-mode]').forEach(b => { const on = b.dataset.mode === m; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
  if (m === 'auto') syncAutoMode();
@@ -3339,7 +3351,62 @@ async function runQuickExtra(baseJob, baseOpts, bestCand, myGen) {
  }
  box.insertAdjacentHTML('beforeend', autofitErrorsHtml(ex));
 }
-async function autoB(extra) {
+// ---------- 帶目前參數改跑 Full ----------
+// 沿用：基板、背面反射、所有膜層、目前擬合出的厚度與振盪器參數。目前的厚度只是多加一個起點，Full 仍會掃其他厚度
+// （目前的解可能就是錯的）；目前的模型也會續擬合成一個候選，和 Full 找到的一起比。
+function carryFilm() {   // 要擬合的膜；選到粗糙層（EMA）或 SOI 氧化層時改用真正的薄膜
+ const ok = (i) => { const L = model.layers[i]; return i > 0 && i < model.layers.length - 1 && L && L.kind !== 'ema' && !L.soiOx; };
+ const cur = +$('autoLayer').value || 1;
+ if (ok(cur)) return cur;
+ const i = model.layers.findIndex((_, k) => ok(k));
+ return i > 0 ? i : cur;
+}
+function materialOfLayer(L) {   // 手動建模的膜屬於哪一類；看不出來就回傳 null（沿用選單）
+ if (!L) return null;
+ if (L.kind === 'cauchy') return 'insulator';
+ if (L.kind !== 'genosc') return null;
+ const t = (L.osc || []).map(o => o.type);
+ return t.some(x => /^drude/.test(x)) ? 'metal' : null;
+}
+async function toFull() {
+ if (!ready || !dataInfo || (busy && !autoBg)) return;
+ closeNotice('full');
+ if (busy) $('btnStop').click();
+ autoBg = false;
+ ensureFilm(); fillAutoLayers();
+ const film = carryFilm(), L = model.layers[film];
+ const mat = uiMode === 'man' ? materialOfLayer(L) : null;
+ if (mat) $('autoMat').value = mat;
+ $('autoLayer').value = String(film);
+ $('runInfo').textContent = '';
+ autoSpeed = 'F'; setMode('auto'); syncAutoMode();
+ $('autoLayer').value = String(film);
+ $('autoInfo').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+ return autoB(null, {thk: num(L.thk && L.thk.v, 0)});
+}
+document.querySelectorAll('.toFull').forEach(b => b.onclick = toFull);
+// 目前的模型續擬合成一個候選；沒有可擬合的參數時只算 MSE
+async function carriedCandidate(base, film, maxIter) {
+ const m = clone(base), {job, refs} = buildConfig(m);
+ const c = {label: '沿用目前參數續擬合', film, carried: true, thickness: num(m.layers[film].thk && m.layers[film].thk.v, null), n_param: 0, max_corr: null};
+ job.model.fit.max_iter = maxIter;
+ try {
+  const r = await call('fit', {cfg: JSON.stringify(job)});
+  r.kind = 'fit'; r.max_iter = maxIter; r.start = {}; r.layers_cfg = job.model.layers;
+  for (const [k, v] of Object.entries(r.params || {})) if (refs[k]) { r.start[k] = refs[k].v; if ((r.vary || []).includes(k)) refs[k].v = +(+v).toPrecision(7); }
+  let mc = 0;
+  (r.correlation || []).forEach((row, i) => (row || []).forEach((v, j) => { if (i !== j && v != null && isFinite(v)) mc = Math.max(mc, Math.abs(v)); }));
+  Object.assign(c, {mse: r.mse, n_param: r.n_param, max_corr: mc, thickness: num(m.layers[film].thk && m.layers[film].thk.v, null),
+   refinedModel: m, refinedMse: r.mse, refinedRes: r, fullState: 'done', warned: (r.warnings || []).length > 0});
+  c.refinedThk = c.thickness;
+  if (c.warned) { c.light = 'yellow'; c.note = '⚠ ' + r.warnings.map(w => chem(warnText(w))).join('；'); }
+ } catch(e) {
+  const r = await call('simulate', [JSON.stringify(buildConfig(base).job)]);
+  Object.assign(c, {label: '目前的模型（沒有續擬合）', mse: r.mse, model: clone(base)});
+ }
+ return c;
+}
+async function autoB(extra, carry = null) {
  ensureFilm();
  fillAutoLayers();
  const myGen = ++autoGen;
@@ -3353,11 +3420,27 @@ async function autoB(extra) {
   const tg = parseFloat($('autoThk').value);
   const steps = {thickness_guess: tg > 0 ? tg : null, scan: $('stScan').checked, pbp_points: $('stPbpAll').checked ? null : 'auto', extras: $('stExtras').checked};
   const it = getAutoIter();
+  let own = null;
+  if (carry) {
+   if (carry.thk > 0) steps.seed_thickness = carry.thk;
+   $('autoInfo').textContent = '改跑 Full：先用目前的參數續擬合，當作比較基準…';
+   try { own = await carriedCandidate(autoBaseModel, film, it.full); } catch(e) { /* 目前的模型算不出來就只跑 Full */ }
+   if (myGen !== autoGen) return;
+   $('autoInfo').textContent = `改跑 Full：開始逐步建模（目前厚度 ${fmt(carry.thk)} nm 加入起點）…`;
+  }
   const out = await call('staged', {cfg: JSON.stringify(job), opts: JSON.stringify({film, kind: FULL_KIND[$('autoMat').value] || 'simple', n_lorentz: 3, steps, max_iter: it.full, coarse_iter: it.fullCoarse})});
   if (myGen !== autoGen) return;
   autoCands.length = 0;
   for (const c of out.candidates) autoCands.push({...c, film});
   if (extra) autoCands.unshift(extra);
+  let ownBest = false;
+  if (own) {
+   // Full 的結果沒有比較好（MSE 沒低 5% 以上）又沒有警告時，建議繼續用目前的參數
+   const rec = autoCands.find(c => c.recommended) || autoCands[0];
+   ownBest = !rec || (!own.warned && (own.mse < 0.95 * rec.mse || (rec.mse > 0.95 * own.mse && own.n_param <= (rec.n_param ?? Infinity))));
+   if (ownBest) { autoCands.forEach(c => { c.recommended = false; }); own.recommended = true; }
+   autoCands.unshift(own);
+  }
   autoCands.forEach((c, i) => { c.modelId = i + 1; });
   const L = model.layers[film];
   bestIdx = autoCands.findIndex(c => c.recommended);
@@ -3369,6 +3452,7 @@ async function autoB(extra) {
    return;
   }
   $('autoInfo').innerHTML = `<b>逐步建模完成</b>（${out.elapsed.toFixed(0)} 秒）。已自動套用建議模型到「${esc(chem(L.name || 'L'+film))}」，下方可隨時切換其他候選：` + autofitErrorsHtml(out) +
+   (own ? `<div>和目前的參數比較：續擬合 MSE ${fmt(own.mse)}、厚度 ${fmt(own.thickness)} nm；${ownBest ? 'Full 沒有找到明顯更好的模型，所以沿用目前的參數。' : `Full 建議的模型 MSE ${fmt(autoCands[bestIdx].mse)}、厚度 ${fmt(autoCands[bestIdx].thickness)} nm。`}</div>` : '') +
    `<div id="applyNote"></div>` +
    `<div id="fullCands"></div>` +
    `<div class="note" style="margin-top:6px">燈號：🟢 收斂良好（MSE ≤ 5 且相關 ≤ 0.95）；🟡 可用但要留意（MSE 5–10、相關 > 0.95 或比最佳 MSE 高 1.5 倍以上）；🔴 不建議採用（MSE > 10 或未通過篩選）。</div>`;
@@ -3566,13 +3650,26 @@ async function autoQ() {
  } catch(e) { if (myGen === autoGen) $('autoInfo').textContent = 'Quick auto fit 失敗：' + (e.error || e); }
  finally { if (myGen === autoGen) { busy = false; setButtons(); } }
  if (best && myGen === autoGen) {
+  autoBg = true; setButtons();
+  try {
   await applyCandidate(0, {auto: true, gen: myGen});
   // 先跑背景進階新結構（粗糙層 EMA／補振盪器／診斷），再補精修前 3 名相近解
   await runQuickExtra(job, opts, best, myGen);
   await runQuickAltFits(myGen);
+  } finally { if (myGen === autoGen) { autoBg = false; setButtons(); } }
+  if (myGen === autoGen) suggestFull();
  }
 }
+// Quick 全部跑完後，最好的結果仍然不理想 → 跳通知，可以直接改跑 Full
+function suggestFull() {
+ const mse = bestCandMse(), top = autoCands.slice().sort((a, b) => candEffMse(a) - candEffMse(b))[0];
+ const red = !!top && computeCandLight(top, mse) === 'red';
+ if (!(mse > 5) && !red) return;
+ notify('full', `⚠ Quick 的結果還不理想（${mse > 5 ? `最好的 MSE 是 ${fmt(mse)}` : '最好的候選是紅燈'}）。建議改跑 Full，目前的參數會一起帶過去。Full 通常需要數十秒到數分鐘。`,
+  [['帶目前參數改跑 Full', toFull], ['先不用', () => {}]]);
+}
 $('btnAuto').onclick = async () => {
+ closeNotice('full');
  $('runInfo').textContent = '';   // 範例說明等舊訊息清掉，Auto fit 的進度只顯示在下方一處
  const mode = autoModeNow();
  if (mode === 'Q') return autoQ();
