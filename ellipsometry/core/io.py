@@ -181,6 +181,20 @@ def grid_mismatch_note(r_wl, t_wl) -> Optional[str]:
             f'穿透 {t.size} 點（{t[0]:.0f}–{t[-1]:.0f} nm），相同的有 {common} 點')
 
 
+def fill_sigma_T(sigma, valid) -> tuple:
+    """補上壞掉的 T 誤差：valid 的點裡 σ 不是正有限值的，用其他好點的中位數代替
+
+    回傳 (σ 或 None, 補了幾點)；沒有任何好點時 σ = None（改用 weighting.sigma_T）。
+    """
+    s = np.asarray(sigma, dtype=float)
+    ok = np.isfinite(s) & (s > 0)
+    good = ok & np.asarray(valid, dtype=bool)
+    n_bad = int(np.sum(np.asarray(valid, dtype=bool) & ~ok))
+    if not good.any():
+        return None, n_bad
+    return np.where(ok, s, float(np.median(s[good]))), n_bad
+
+
 def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> TransmissionData:
     """把穿透資料對齊到反射波長網格；超出 T 實測波長範圍的點設為 NaN（不外插）。
 
@@ -197,7 +211,7 @@ def align_transmission(T: TransmissionData, wavelength: np.ndarray) -> Transmiss
     good = np.isfinite(tw) & np.isfinite(tv)      # NaN 點不能進內插，會把旁邊的好點也變成 NaN
     tw, tv = tw[good], tv[good]
     if ts is not None:
-        ts = ts[good]
+        ts, _ = fill_sigma_T(ts[good], np.ones(int(good.sum()), dtype=bool))   # 先補再內插，壞的 σ 才不會影響旁邊的點
     if tw.size == 0:
         nan = np.full(wl.shape, np.nan, dtype=float)
         return TransmissionData(

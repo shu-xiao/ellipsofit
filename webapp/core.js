@@ -1230,6 +1230,15 @@ function gridMismatchNote(rWl, tWl) {
   return `反射和穿透的波長點不同：反射 ${r.length} 點（${r[0].toFixed(0)}–${r[r.length - 1].toFixed(0)} nm），`
     + `穿透 ${t.length} 點（${t[0].toFixed(0)}–${t[t.length - 1].toFixed(0)} nm），相同的有 ${common} 點`;
 }
+// io.fill_sigma_T：壞掉的 T 誤差（不是正有限值）用其他好點的中位數代替；回傳 {sig, nBad}，沒有好點時 sig = null
+function fillSigmaT(sig, T) {
+  const ok = (x) => x != null && isFinite(x) && x > 0, valid = (i) => T[i] != null && isFinite(T[i]);
+  const good = sig.filter((x, i) => ok(x) && valid(i)).sort((a, b) => a - b);
+  const nBad = sig.filter((x, i) => valid(i) && !ok(x)).length;
+  if (!good.length) return {sig: null, nBad};
+  const m = good.length >> 1, med = good.length % 2 ? good[m] : (good[m - 1] + good[m]) / 2;
+  return {sig: sig.map((x) => ok(x) ? x : med), nBad};
+}
 function prepare(R, Tdat, job) {
   let idx = R.wavelength.map((_, i) => i);
   const rng = job.wavelength_range;
@@ -1252,7 +1261,7 @@ function prepare(R, Tdat, job) {
       // 與 Python align_transmission 一致：超出 T 實測範圍設為 null（不外插）；
       // 每個 T 量測點只對應最近的一個反射波長，稀疏的 T 才不會被重複計算
       const good = tw.map((_, i) => i).filter((i) => isFinite(tw[i]) && tv[i] != null && isFinite(tv[i]));
-      tw = good.map((i) => tw[i]); tv = good.map((i) => tv[i]); if (ts) ts = good.map((i) => ts[i]);
+      tw = good.map((i) => tw[i]); tv = good.map((i) => tv[i]); if (ts) ts = fillSigmaT(good.map((i) => ts[i]), tv).sig;
       const use = nearestMeasured(d.wavelength, tw);
       T = d.wavelength.map((w, i) => use.has(i) ? interp(w, tw, tv) : null);
       sigT = ts ? d.wavelength.map((w, i) => use.has(i) ? interp(w, tw, ts) : null) : null;
@@ -1335,9 +1344,9 @@ function simulate(job, R, Tdat) {
     const validIdx = [];
     for (let i = 0; i < T.length; i++) if (T[i] != null && isFinite(T[i])) validIdx.push(i);
     if (validIdx.length > 0) {
-      // fitter._sigma_T_eff：有效 T 點的逐點 σ 全為有限正值就用它，否則用 weighting.sigma_T
-      const perPoint = sigT && sigT.length === T.length && validIdx.every((i) => sigT[i] != null && isFinite(sigT[i]) && sigT[i] > 0);
-      const sT = (i) => perPoint ? sigT[i] : (w.sigma_T ?? 0.005), wT = (w.T_weight_percent ?? 100) / 100;
+      // fitter._sigma_T_eff：逐點 σ；壞的點用其他點的中位數，全壞才用 weighting.sigma_T
+      const perPoint = sigT && sigT.length === T.length ? fillSigmaT(sigT, T).sig : null;
+      const sT = (i) => perPoint ? perPoint[i] : (w.sigma_T ?? 0.005), wT = (w.T_weight_percent ?? 100) / 100;
       let t2 = 0;
       for (const i of validIdx) t2 += ((res.T[i] - T[i]) / sT(i) * wT) ** 2;
       mse2 += t2 / Math.max(validIdx.length - M, 1);
@@ -1575,5 +1584,5 @@ const PD = (() => {
 })();
 
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps, emaEpsilon, resolveMaterialSpec,
-  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, kindDoubt, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, gridMismatchNote, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, kindDoubt, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, gridMismatchNote, fillSigmaT, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);

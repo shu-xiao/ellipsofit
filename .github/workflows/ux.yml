@@ -1,6 +1,6 @@
 name: UX tests
 
-# 網頁版使用者流程測試（tests/ux/run_ux.js，情境 S1–S11，見 docs/UX_TEST_PLAN.md）。
+# 網頁版使用者流程測試（tests/ux/run_ux.js，情境 S1–S13，見 docs/UX_TEST_PLAN.md）。
 # 照 pages.yml 在 runner 上打包網頁版（含 Pyodide），用 Playwright 跑；截圖和 summary.md 存成 artifact。
 on:
   pull_request:
