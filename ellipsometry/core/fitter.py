@@ -26,7 +26,7 @@ import yaml
 import lmfit
 from scipy.optimize import differential_evolution
 
-from .io import (EllipsometryData, TransmissionData, align_transmission, grid_mismatch_note,
+from .io import (EllipsometryData, TransmissionData, align_transmission, grid_mismatch_note, fill_sigma_T,
                  read_reflection, read_transmission)
 from .tmm_calc import Layer, calculate, invert_nk_pointbypoint
 from .wvase_fit import (WVASE_FIT_DEFAULTS, wvase_lm, global_starts,
@@ -1450,14 +1450,14 @@ class Fitter:
         return r_E, r_T
 
     def _sigma_T_eff(self, mask=None):
-        """T 的 σ：有效 T 點的逐點 σ（WVASE pT 第 4 欄）全為有限正值就用它，否則用 weighting.sigma_T"""
+        """T 的 σ：逐點 σ（WVASE pT 第 4 欄）；壞的點（0、負值、NaN）用其他點的中位數，全壞才用 weighting.sigma_T"""
         sd = getattr(self.T_data, 'sigma_T', None)
         if sd is not None:
             sd = np.asarray(sd, dtype=float)
             if sd.shape == np.shape(self.T_data.T):
-                sub = sd[mask] if mask is not None else sd
-                if sub.size > 0 and np.all(np.isfinite(sub)) and np.all(sub > 0):
-                    return sub
+                filled, _ = fill_sigma_T(sd, np.isfinite(self.T_data.T))
+                if filled is not None:
+                    return filled[mask] if mask is not None else filled
         return self.sigma_T
 
     def _compute_wvase_mse(self, psi_fit, delta_fit, T_fit, nvarys, depol_fit=None):
@@ -2019,6 +2019,11 @@ class Fitter:
 
         fit_warnings = (check_tauc_lorentz_bounds(final_layers) + check_active_bounds(params_fit)
                         + check_material_warnings(final_layers, self.data.wavelength))
+        if self.T_data is not None and getattr(self.T_data, 'sigma_T', None) is not None:
+            _, n_bad = fill_sigma_T(self.T_data.sigma_T, np.isfinite(self.T_data.T))
+            if n_bad:
+                fit_warnings.append(f'穿透檔有 {n_bad} 個點的誤差 σ_T 無效（0、負值或缺值），已用其他點的中位數代替；'
+                                    '全部無效時用預設值')
         # WVASE LM 用完迭代次數才停：success 仍為 True（語意不變），但提醒使用者可能未收斂
         if info.get('reason') == 'max_iter':
             fit_warnings.append(f'擬合達到最大迭代次數（{self.max_iter}）才停止，可能尚未收斂；'

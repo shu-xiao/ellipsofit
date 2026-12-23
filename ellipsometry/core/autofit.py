@@ -536,20 +536,60 @@ def _prune_genosc(cfg, idx, data, T, r, thk, e1, oscs, say, tag, max_iter=60):
 # 1. 厚度
 # ---------------------------------------------------------------------------
 
-def _thickness_dielectric(cfg, idx, data, T, say, o=None):
+def _cauchy_spec(n0: float) -> dict:
+    return {'model': 'cauchy', 'params': {'A': float(n0), 'B': 0.01, 'C': 0.0}, 'fit': ['A', 'B'],
+            'bounds': {'A': [1.0, 4.5], 'B': [-0.05, 0.5]}}
+
+
+def _cauchy_grid_starts(cfg, idx, d, thk_bounds, keep=6) -> list:
+    """不擬合、只算模型：厚度 × 折射率的密格點比 MSE，回傳最好的幾個起點 [(厚度, 折射率), ...]
+
+    厚膜的干涉條紋讓 MSE 對厚度有很多局部極小，間隔幾十 nm 就換一個谷；密格點比從少數起點擬合可靠也快。
+    """
+    if d.n_wavelength > 20:
+        d = _take(d, np.unique(np.round(np.linspace(0, d.n_wavelength - 1, 20)).astype(int)))
+    f = Fitter(_with_film(cfg, idx, _cauchy_spec(1.6), 100.0, True, thk_bounds), d, None)
+    p = f.params.copy()
+    lo, hi = max(thk_bounds[0], 2.0), min(thk_bounds[1], 1000.0)
+    pts = []
+    for n0 in (1.4, 1.5, 1.65, 1.8, 2.0, 2.2, 2.4):
+        p[f'L{idx}__A'].value = n0
+        for th in np.unique(np.concatenate([np.geomspace(lo, hi, 15), np.arange(lo, hi, 15.0)])):
+            p[f'L{idx}__thickness'].value = float(th)
+            _, res = f._forward(p)
+            m = f._compute_wvase_mse(res.psi, res.delta, None, 0)
+            if np.isfinite(m):
+                pts.append((m, float(th), n0))
+    pts.sort()
+    out = []
+    for _, th, n0 in pts:
+        if all(abs(th - t) > max(20.0, 0.05 * t) or abs(n0 - n) > 0.25 for t, n in out):
+            out.append((round(th, 1), n0))
+        if len(out) == keep:
+            break
+    return out
+
+
+def _thickness_dielectric(cfg, idx, data, T, say, o=None, starts=None):
+    """介電膜定厚度：長波長透明區用 Cauchy 從各厚度起點擬合，留最多 3 個不同的厚度
+
+    starts = None 用預設厚度清單（折射率從 1.6 起）；也可以給 [(厚度, 折射率), ...]
+    """
     wl = data.wavelength
     # 透明區：長波長那一半（至少 600 nm 起），避開吸收尾巴
     lo = max(float(wl.min()), min(max(600.0, 0.5 * float(wl.max())), float(np.percentile(wl, 50))))
     # 只用 Ψ/Δ：T 對很小的吸收尾巴極敏感（σ_T 常只有 0.001），Cauchy（k=0）硬擬 T 會把厚度拉歪
     d, t = _crop(data, None, lo, float(wl.max()))
-    mat = {'model': 'cauchy', 'params': {'A': 1.6, 'B': 0.01, 'C': 0.0}, 'fit': ['A', 'B'],
-           'bounds': {'A': [1.0, 4.5], 'B': [-0.05, 0.5]}}
     results = []
-    grid = _thk_grid([5, 10, 20, 40, 70, 100, 150, 220, 320, 450, 650, 900], o or FULL_DEFAULTS)
-    for k, th in enumerate(grid):
-        say(f'定厚度（介電，{lo:.0f} nm 以上透明區）：起點 {th} nm（{k+1}/{len(grid)}）')
+    if starts is None:
+        grid = _thk_grid([5, 10, 20, 40, 70, 100, 150, 220, 320, 450, 650, 900], o or FULL_DEFAULTS)
+        starts = [(th, 1.6) for th in grid]
+    elif callable(starts):
+        starts = starts(d)
+    for k, (th, n0) in enumerate(starts):
+        say(f'定厚度（介電，{lo:.0f} nm 以上透明區）：起點 {th:g} nm（{k+1}/{len(starts)}）')
         try:
-            results.append(_fit(_with_film(cfg, idx, mat, th, True), d, t, max_iter=15, coarse=True))
+            results.append(_fit(_with_film(cfg, idx, _cauchy_spec(n0), th, True), d, t, max_iter=15, coarse=True))
         except Exception as ex:
             _note_error('_thickness_dielectric', ex)
             continue
@@ -1423,6 +1463,7 @@ def staged_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDa
 QUICK_KEYS = {**OSC_KEYS, 'tauc_lorentz': ('amp', 'en', 'br', 'Eg')}
 QUICK_BOUNDS = {**OSC_BOUNDS, 'Eg': (0.1, 10.0)}
 POLE_MAG_BOUNDS = (0.0, 500.0)
+QUICK_RESCAN_MSE = 5.0   # 絕緣體 Quick：殘差超過這個值就用透明區厚度掃描重找厚度、試加吸收
 MATERIAL_CLASSES = ('metal', 'semiconductor', 'insulator')
 _CLASS_NAME = {'metal': '金屬', 'semiconductor': '半導體', 'insulator': '絕緣體'}
 OSC_NAME = {'drude': 'Drude', 'lorentz': 'Lorentz', 'tauc_lorentz': 'Tauc-Lorentz', 'gaussian': 'Gaussian'}
@@ -1472,6 +1513,17 @@ def quick_start_model(material: str, Emin: float, Emax: float, egap: Optional[fl
     if material == 'insulator':
         return {'e1': 1.5, 'oscs': [], 'pole': pole}
     raise ValueError(f'未知材料類別: {material}（可用 {MATERIAL_CLASSES}）')
+
+
+def _pole_rep_from_nk(rep, nk, E) -> dict:
+    """讓 e1 offset + UV pole 在 E（透明區）貼近已知的 n（Cauchy 掃厚度的結果），當色散起點"""
+    E = np.asarray(E, dtype=float)
+    unit = np.real(_eps_of_rep({**rep, 'e1': 0.0, 'oscs': [], 'pole': {**rep['pole'], 'magnitude': 1.0}}, E))
+    eps = np.array([nk(HC / e)[0] ** 2 for e in E])
+    (e1, mag), *_ = np.linalg.lstsq(np.column_stack([np.ones_like(E), unit]), eps, rcond=None)
+    if mag <= 0:                                   # 量測範圍內幾乎沒有色散
+        e1, mag = float(np.mean(eps)), 0.01
+    return {**rep, 'e1': float(e1), 'pole': {**rep['pole'], 'magnitude': float(min(mag, POLE_MAG_BOUNDS[1]))}}
 
 
 def _quick_read_back(r, idx, rep):
@@ -1558,6 +1610,10 @@ def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict],
     mse = c.get('mse')
     if mse is not None and np.isfinite(mse) and float(mse) > 5.0:
         yellow.append(f'擬合殘差偏大（MSE = {float(mse):.3g}），可能停在局部極小或模型不夠完整')
+    elif c.get('file_sigma') and mse is not None and np.isfinite(mse) and float(mse) > SIGMA_MSE_YELLOW:
+        # 檔案有逐點量測誤差時，模型正確的 MSE 應接近 1
+        yellow.append(f'MSE = {float(mse):.3g}，明顯大於 1：殘差比檔案裡的量測誤差大，模型可能還不完整；'
+                      '誤差棒不含模型本身的誤差')
     if thickness_guess and c['thickness'] is not None:
         ratio = c['thickness'] / thickness_guess
         if ratio > 3 or ratio < 1 / 3:
@@ -1604,6 +1660,7 @@ def _judge(c: dict, thickness_guess: Optional[float], rival: Optional[dict],
     return 'green', ok
 
 
+SIGMA_MSE_YELLOW = 2.0   # 檔案有逐點 σ 時，MSE 超過這個值最多給黃燈
 DAIC_YELLOW = 10.0   # ΔAIC 比最佳候選差超過這個值：資料明顯比較支持最佳候選（Burnham & Anderson 2002：Δ > 10 幾乎沒有支持）
 
 
@@ -1774,6 +1831,7 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
              'aic': _aic(r), 'n_param': int(r.n_param), 'max_corr': 0.0, 'thickness': thk,
              'material_spec': library_material, 'e1_offset': None, 'oscillators': [], 'pole': None,
              'min_e2': 0.0, 'at_bounds': _at_bounds(r, {}, idx, thk_bounds),
+             'file_sigma': data.sigma_psi is not None,
              'fom90': r.params_fom90 or {}, 'dAIC': 0.0}
         c['light'], c['reasons'] = _judge(c, thickness_guess, None, material)
         c['reasons'].append('光學常數來自材料庫，超薄膜的實際 ε 可能和塊材不同')
@@ -1830,11 +1888,12 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
         thk_b, rep_b = _quick_read_back(rbest, idx, rep)
         return rbest, thk_b, rep_b
 
-    def full_from_thk(th_init: float):
+    def full_from_thk(th_init: float, start: Optional[dict] = None):
         """從原始起始色散 + 指定厚度出發：先固定厚度擬色散，再全部放開（避開同時動厚度掉進局部極小）"""
         say(f'{name}：厚度固定 {th_init:g} nm 先擬色散')
-        r1 = _fit(_with_film(base_cfg, idx, quick_spec(rep0), th_init, False, thk_bounds), data, T, 30, compute_stats=False)
-        _, rep1 = _quick_read_back(r1, idx, rep0)
+        rs = start or rep0
+        r1 = _fit(_with_film(base_cfg, idx, quick_spec(rs), th_init, False, thk_bounds), data, T, 30, compute_stats=False)
+        _, rep1 = _quick_read_back(r1, idx, rs)
         say(f'{name}：厚度 {th_init:g} nm 起點全部參數放開精修')
         r2 = _fit(_with_film(base_cfg, idx, quick_spec(rep1), th_init, True, thk_bounds), data, T, 60)
         thk_b, rep_b = _quick_read_back(r2, idx, rep1)
@@ -1884,6 +1943,35 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
             if best_path is None or _aic(path[0]) < _aic(best_path[0]):
                 best_path = path
 
+    # 絕緣體殘差仍大：多半是厚膜干涉條紋對到隔壁的階數，或膜在短波長會吸收（只有 UV pole 擬不出來）。
+    # 用 Full 模式的透明區厚度掃描重找厚度，並試加一個 Tauc-Lorentz
+    if material == 'insulator' and best_path[0].mse > QUICK_RESCAN_MSE:
+        say(f'{name}：殘差仍大，用透明區重找厚度')
+        try:
+            st = _thickness_dielectric(base_cfg, idx, data, None, say,
+                                       starts=lambda d: _cauchy_grid_starts(base_cfg, idx, d, thk_bounds))
+        except Exception as ex:
+            _note_error('quick_autofit', ex)
+            st = None
+        alts = [a for a in (st or {}).get('alts', []) if thk_bounds[0] <= a['thk'] <= thk_bounds[1]]
+        for a in alts:
+            if a['mse'] > 3 * alts[0]['mse']:      # 透明區就明顯較差的厚度不用再試
+                break
+            rep_a = _pole_rep_from_nk(rep0, a['nk'], E[E <= HC / a['range'][0]])
+            seeds = [rep_a] + [{**rep_a, 'oscs': [{'type': 'tauc_lorentz', 'amp': 20.0, 'en': float(E.max() + 0.5),
+                                                   'br': 1.5, 'Eg': float(E.min() + f * (E.max() - E.min()))}]}
+                               for f in (0.6, 0.7, 0.8)]
+            for start in seeds:
+                try:
+                    path = full_from_thk(a['thk'], start)
+                except Exception as ex:
+                    _note_error('quick_autofit', ex)
+                    continue
+                if _aic(path[0]) < _aic(best_path[0]):
+                    best_path = path
+                if best_path[0].mse < 2.5:     # 已經擬得好，其餘起點不用再試
+                    break
+
     rbest, thk_b, rep_b = best_path
     # 只對選中的路線拿掉多餘振盪器（每條路線都做太慢）
     rbest, thk_b, rep_b = _prune_extra(rbest, thk_b, rep_b)
@@ -1917,7 +2005,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
              'oscillators': rep_out['oscs'], 'pole': rep_out['pole'],
              'material_spec': quick_spec(rep_out, fit=False),
              'min_e2': float(np.min(np.imag(eps))), 'fom90': r.params_fom90 or {},
-             'at_bounds': _at_bounds(r, spec, idx, thk_bounds if fit_thk else (0, np.inf))}
+             'at_bounds': _at_bounds(r, spec, idx, thk_bounds if fit_thk else (0, np.inf)),
+             'file_sigma': data.sigma_psi is not None}
         if base and sensitivity:
             say(f'{name}：固定參數敏感度（中間層厚度 ±{SENS_LAYER_DT:g} nm、入射角 ±{SENS_AOI:g}°）')
             c['thk_sys'] = _fixed_param_sensitivity(base_cfg, idx, data, T, rep_out, float(t_out), thk_bounds)
@@ -2010,6 +2099,8 @@ def quick_autofit(cfg: dict, data: EllipsometryData, T: Optional[TransmissionDat
     best = cands[0]
     if best['light'] != 'green':
         best['advice'] = _advice(material, thin, T is not None)
+        if material == 'insulator' and best['mse'] > QUICK_RESCAN_MSE:
+            best['advice'] = '殘差仍大，建議改跑 Full（材料選介電）。' + best['advice']
     elif material == 'metal' and '去掉振幅為 0 的' in best['label'] and 'Drude' in best['label']:
         best['advice'] = ('Drude 振幅擬合到 0：在這個波長範圍看不到自由載子吸收，這層的光學行為不像金屬'
                           '（也可能是載子吸收落在量測範圍外）。可以改選「半導體」或保留這個只用 Lorentz 的結果。')

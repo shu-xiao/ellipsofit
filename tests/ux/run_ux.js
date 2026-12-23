@@ -739,6 +739,45 @@ const scenarios = {
     check('S11.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
+  // S12 復原、化學式下標、壞的 σ_T、多樣品警告
+  async S12(b) {
+    const demoR = fs.readFileSync(path.join(ROOT, 'webapp', 'demo_R.dat'), 'utf8');
+    const file = (name, text) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+    const p = await open(b);
+    await waitPy(p);
+    await p.click('#demo'); await waitText(p, '#dataInfo', /demo_R/, 20);
+    await p.click('[data-mode=man]');
+    const saved = () => p.evaluate(() => localStorage.getItem('ef_model'));
+    const click = async (id) => { await p.evaluate((x) => document.querySelector(x).click(), id); await p.waitForTimeout(300); };
+    await click('#addLayer');
+    const m0 = await saved(), n0 = JSON.parse(m0).layers.length;
+    await click('button[data-act=del][data-i="1"]');
+    const n1 = JSON.parse(await saved()).layers.length;
+    await click('button[data-act=del][data-i="1"]');
+    const n2 = JSON.parse(await saved()).layers.length;
+    await click('#undo'); await click('#undo');
+    check('S12.1', '連刪兩層後按兩次「復原上一步」，模型完全還原', n1 === n0 - 1 && n2 === n0 - 2 && (await saved()) === m0, `${n0} → ${n1} → ${n2} → ${JSON.parse(await saved()).layers.length} 層`);
+    await click('#resetModel');
+    const reset = await saved(); await click('#undo');
+    check('S12.2', '重設模型後可以復原', reset !== m0 && (await saved()) === m0);
+    await click('#pasteModel');
+    await p.evaluate((t) => { document.getElementById('modelText').value = t; }, reset);
+    await click('#pasteModel'); const pasted = await saved(); await click('#undo');
+    check('S12.3', '貼上模型 JSON 後可以復原', pasted !== m0 && (await saved()) === m0);
+    check('S12.4', '沒有可復原的步驟時按鈕停用', await p.isDisabled('#undo'));
+
+    const opts = await p.$$eval('#layers select option, select[aria-label="材料"] option', (o) => o.map((x) => [x.value, x.textContent]));
+    const al = opts.find(([v]) => v === 'Al2O3'), bk = opts.find(([v]) => v === 'Glass_BK7');
+    check('S12.5', '材料選單顯示 Al₂O₃，選項代號仍是 Al2O3，玻璃牌號 BK7 不變', !!al && al[1] === 'Al₂O₃' && !!bk && /BK7/.test(bk[1]), JSON.stringify([al, bk]));
+
+    const wl = DEMO.psi[70].map((r) => r[0]);
+    await p.setInputFiles('#fT', file('S1_t.dat', 'nm\tT\tsigma\n' + wl.map((w, i) => `${w}\t0.5\t${i === 3 || i === 9 ? 0 : 0.001}`).join('\n') + '\n'));
+    const note = await waitText(p, '#notices', /σ_T/, 10);
+    check('S12.6', '穿透檔有 2 點 σ_T 是 0：跳通知，其他點不變', /有 2 個波長點的誤差 σ_T 無效/.test(note), note);
+    await shot(p, 'S12_sigma');
+    check('S12.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
+    await p.context().close();
+  },
 };
 
 (async () => {

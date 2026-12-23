@@ -552,7 +552,7 @@ def multi_fit(cfg_json: str, progress=None) -> str:
            'vary': mf._vary_names(mf.params), 'correlation': r.correlation,
            'corr_names': r.corr_names, 'global_results': [[m, p] for m, p in (r.global_results or [])][:10],
            'global_alternatives': list(r.global_alternatives or [])[:5], 'shared': shared,
-           'sample_names': r.sample_names, 'samples': [],
+           'sample_names': r.sample_names, 'samples': [], 'warnings': r.warnings,
            'auto_thickness': [{'layer': i, 'start': t} for i, t, _ in auto]}
     for k, sr in enumerate(r.samples):
         out['samples'].append({

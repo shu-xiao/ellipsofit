@@ -21,7 +21,8 @@ import lmfit
 import numpy as np
 
 from .fitter import (Fitter, FitResult, _combine_rt_residuals,
-                     _combine_stat_parts, fix_param_at, statistical_errors)
+                     _combine_stat_parts, check_active_bounds, check_material_warnings,
+                     check_tauc_lorentz_bounds, fix_param_at, statistical_errors)
 from .wvase_fit import WVASE_FIT_DEFAULTS, adaptive_jacobian, numerical_jacobian, wvase_statistics
 
 
@@ -49,6 +50,7 @@ class MultiFitResult:
     params_stat90_ar1: Optional[dict] = None       # 同上加 AR(1) 殘差自相關修正（非 WVASE 定義）
     params_stat90_hc3: Optional[dict] = None       # 同上，HC3 逐點變異數（非 WVASE 定義）
     params_undetermined: list = field(default_factory=list)  # 資料無法決定的參數（誤差為 NaN）
+    warnings: list = field(default_factory=list)   # 停在上下限、材料範圍、未收斂等診斷警告（同單樣品 FitResult）
 
 
 def _prefix(k: int) -> str:
@@ -374,6 +376,15 @@ class MultiFitter(Fitter):
                 depol_meas=getattr(f.data, 'depol', None),
             ))
 
+        warnings = check_active_bounds(params_fit)
+        for s in samples:            # 共用的光學常數每個樣品都會有同一句，只留一次
+            for w in check_tauc_lorentz_bounds(s.layers) + check_material_warnings(s.layers, s.wavelength):
+                if w not in warnings:
+                    warnings.append(w)
+        if info.get('reason') == 'max_iter':
+            warnings.append(f'擬合達到最大迭代次數（{self.max_iter}）才停止，可能尚未收斂；'
+                            '請增加 LM 迭代次數或檢查起始值')
+
         if verbose:
             print(f'\n=== 多樣品聯合擬合（{len(self.fitters)} 個樣品）===')
             print(f'  MSE = {mse:.4g}   MSE0 = {mse0:.4g}   獨立參數 {len(names)} 個')
@@ -391,7 +402,7 @@ class MultiFitter(Fitter):
             params_undetermined=undetermined, correlation=corr, corr_names=names if corr is not None else None,
             samples=samples, sample_names=self.sample_names, couplings=self.couplings,
             global_results=global_results, global_alternatives=list(self.global_alternatives),
-            engine=self.engine, stop_reason=info['reason'])
+            engine=self.engine, stop_reason=info['reason'], warnings=warnings)
 
     def uniqueness_fit(self, param: str, values, max_iter: int = 20,
                        base_params=None, verbose: bool = False,
