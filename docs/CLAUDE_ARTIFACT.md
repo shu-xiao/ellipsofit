@@ -54,6 +54,7 @@
 - **更新**：先列出現有 Artifact 的檔案（`list_files` 會給 sha256），和 `MANIFEST.json` 比對，只發佈 sha256 不同的檔案（patch 模式，其他檔案保留）。
   通常只有 `index.html`、`core.js`、`digitize.js`、`jsmat.json`、`pylib.json`、`worker.js`、`llms.txt` 會變；`pyodide/*` 只有升級 Pyodide 時才變。
 - 若成品原本含 `.mat`，照第 4 節先取出再重建，否則新的 `pylib.json` 會把它們拿掉。
+- 作者的成品由一個 Claude 排程任務依上述流程同步到 `main`；`main` 的 Tests 沒通過就不發佈。
 
 ## 6. 驗證
 
