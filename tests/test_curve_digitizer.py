@@ -94,7 +94,7 @@ console.log(JSON.stringify({maxCornerErr, nPts: traced.points.length, rmse}));
 def test_digitize_wiring_in_webapp():
     html = (WEB / 'index.html').read_text(encoding='utf-8')
     for tok in ('digitize.js', 'id="btnDigitize"', 'id="digDlg"', 'id="digRectCvs"',
-                'id="digQuadCvs"', 'id="digExRed"', 'id="imgSpeed"', "addEventListener('paste'"):
+                'id="digQuadCvs"', 'id="digExRed"', 'digShrink(bmp', 'id="imgSpeed"', "addEventListener('paste'"):
         assert tok in html
     assert 'digitize.js' in (WEB / 'build_bundle.py').read_text(encoding='utf-8')
     assert 'digitize.js' in (WEB / 'desktop.py').read_text(encoding='utf-8')
@@ -182,3 +182,78 @@ def test_digitize_multi_angle_crossing_curves(kind, red_fit, extra, tol):
         assert r['rms'] < tol, (kind, red_fit, a, r, res)
     if not red_fit:
         assert all(r['color'] for r in res.values()), res   # 有顏色的虛線要用顏色分開
+
+
+# 自動判斷追 fit 線或追數據：合成的 WVASE 風格圖。實驗虛線全部同一種暗綠色（分不出角度），Model Fit 是淡紅細線。
+# off = 數據和 fit 線的距離（佔 Y 軸比例）；0 = 高度重合。
+_AUTO_SCRIPT = r"""
+const D = require(process.argv[1]);
+const {kind, off, clicks, far} = JSON.parse(process.argv[2]);
+const W = 600, H = 360, rgba = new Uint8ClampedArray(W * H * 4);
+let seed = 11; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const v = 185 + 12 * x / W + (x % 3 - 1) * 5 + (rnd() - 0.5) * 8, i = (y * W + x) * 4;
+  rgba[i] = v + 2; rgba[i + 1] = v; rgba[i + 2] = v - 6; rgba[i + 3] = 255;
+}
+const blend = (x, y, c, a) => { y = Math.round(y); if (y < 0 || y >= H) return;
+  const i = (y * W + x) * 4; for (let k = 0; k < 3; k++) rgba[i + k] = rgba[i + k] * (1 - a) + c[k] * a; };
+// 角度間會交叉的三條（multi）或單條穿透（T）
+const sat = (x, a, b, t) => a + b * (1 - Math.exp(-x / t));
+const fits = kind === 'T' ? [(x) => 0.12 + 0.75 * Math.exp(-x / 0.12)]
+  : [(x) => sat(x, 0.10, 0.82, 0.12), (x) => sat(x, 0.14, 0.66, 0.12), (x) => sat(x, 0.30, 0.34, 0.08)];
+const dataOf = (f, i) => (x) => f(x) + (far && i === 0 ? off : far ? 0 : off * Math.min(1, x / 0.3));
+const X1 = 566;
+fits.forEach((f, i) => { const g = dataOf(f, i), dash = [6, 12, 9][i], gap = [5, 5, 9][i];
+  const col = (fn, x) => { const y = (1 - fn(x / (W - 1))) * (H - 1), y2 = (1 - fn((x + 1) / (W - 1))) * (H - 1);
+    return [Math.min(y, y2), Math.max(y, y2)]; };
+  for (let x = 1; x < X1; x++) { const [a, b] = col(f, x);
+    const onDash = x % (dash + gap) < dash;
+    if (!(onDash && Math.abs(g(x / (W - 1)) - f(x / (W - 1))) < 1e-9))
+      for (let y = a; y <= b + 0.5; y++) blend(x, y, [165, 70, 55], 0.75);   // fit 線
+    if (onDash) { const [c, d] = col(g, x); for (let y = c; y <= d + 0.5; y++) blend(x, y, [70, 105, 80], 0.8); } } });
+const dark = D.buildDarknessMap(rgba, W, H, {excludeRed: true}), all = D.buildDarknessMap(rgba, W, H, {excludeRed: false});
+const excl = [], out = [];
+fits.forEach((f, i) => { const g = dataOf(f, i);
+  const guides = clicks.map((x) => ({x: x * (W - 1), y: (1 - g(x)) * (H - 1)}));
+  const r = D.traceGuidedCurve(dark, all, rgba, W, H, guides, {excludeBand: excl}); excl.push(r.points);
+  let sd = 0, sf = 0, n = 0;
+  for (const p of r.points) { if (p.xFrac < 0.06 || p.xFrac > 0.93) continue;
+    sd += (p.yFrac - g(p.xFrac)) ** 2; sf += (p.yFrac - f(p.xFrac)) ** 2; n++; }
+  out.push({fit: r.usedRedLine, dData: Math.sqrt(sd / n), dFit: Math.sqrt(sf / n), n, overlap: r.overlap}); });
+console.log(JSON.stringify(out));
+"""
+
+
+def _trace_auto(**kw):
+    out = subprocess.check_output([shutil.which('node'), '-e', _AUTO_SCRIPT, str(WEB / 'digitize.js'),
+                                   json.dumps({'far': False, **kw})], text=True, encoding='utf-8')
+    return json.loads(out)
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='需要 node')
+@pytest.mark.parametrize('kind,clicks', [('multi', [0.25, 0.8]), ('T', []), ('T', [0.5])])
+def test_auto_follows_fit_line_when_it_coincides_with_data(kind, clicks):
+    for r in _trace_auto(kind=kind, off=0, clicks=clicks):
+        assert r['fit'] is True, r
+        assert r['n'] >= 60 and r['dFit'] < 0.012, r
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='需要 node')
+@pytest.mark.parametrize('kind,off,clicks', [
+    ('T', 0.02, []), ('T', 0.02, [0.5]),   # 差約 7 px，像實際穿透圖的長波長段
+    ('T', 0.12, []), ('T', 0.12, [0.5]),   # 差很遠：不能因為紅線附近沒有數據就當成重合
+    ('T', -0.03, [0.3, 0.8]),
+    ('multi', -0.03, [0.25, 0.8]),
+])
+def test_auto_follows_data_when_fit_line_is_apart(kind, off, clicks):
+    for r in _trace_auto(kind=kind, off=off, clicks=clicks):
+        assert r['fit'] is False, r
+        assert r['dData'] < 0.012 and r['dData'] < 0.5 * r['dFit'], r
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='需要 node')
+def test_auto_decides_for_each_curve_separately():
+    """同一張圖只有第一條的 fit 不準：那一條追數據，另外兩條追 fit 線"""
+    res = _trace_auto(kind='multi', off=0.05, clicks=[0.3, 0.8], far=True)
+    assert [r['fit'] for r in res] == [False, True, True], res
+    assert all(r['dData'] < 0.015 for r in res), res

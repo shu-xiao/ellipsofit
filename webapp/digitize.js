@@ -779,6 +779,7 @@
     var emptyStepCost = opts.emptyStepCost !== undefined ? opts.emptyStepCost : 0.4;
     var nSamples = opts.nSamples !== undefined ? opts.nSamples : 80;
     var excludeRadius = opts.excludeRadius !== undefined ? opts.excludeRadius : 5;
+    var excludeKeep = opts.excludeKeep !== undefined ? opts.excludeKeep : 0;  // share of the score left inside excludeBand between the first and last guide
     var guideWeight = opts.guideWeight !== undefined ? opts.guideWeight : 18;
     var autoTrimEnds = opts.autoTrimEnds !== undefined ? opts.autoTrimEnds : true;
 
@@ -786,6 +787,8 @@
     var score = scoreIn;
     if (opts.excludeBand && opts.excludeBand.length > 0) {
       score = new Float32Array(scoreIn);
+      var gLo = W, gHi = -1;
+      (opts.guides || []).forEach(function (g) { if (g.x < gLo) gLo = g.x; if (g.x > gHi) gHi = g.x; });
       for (var ci = 0; ci < opts.excludeBand.length; ci++) {
         var curve = opts.excludeBand[ci];
         if (!curve || curve.length === 0) continue;
@@ -816,7 +819,7 @@
           var yLo = Math.max(0, yc - excludeRadius);
           var yHi = Math.min(H - 1, yc + excludeRadius);
           for (var y = yLo; y <= yHi; y++) {
-            score[y * W + x] = 0;
+            score[y * W + x] *= x >= gLo && x <= gHi ? excludeKeep : 0;
           }
         }
       }
@@ -839,7 +842,7 @@
       var gx = Math.max(0, Math.min(W - 1, Math.round(g.x)));
       var gy = Math.max(0, Math.min(H - 1, Math.round(g.y)));
       var bestGy = gy, bestGs = score[gy * W + gx];
-      for (var gdy = -3; gdy <= 3; gdy++) {
+      for (var gdy = -5; gdy <= 5; gdy++) {
         var yyG = gy + gdy;
         if (yyG >= 0 && yyG < H) {
           var gs = score[yyG * W + gx] - Math.abs(gdy) * 2;
@@ -862,7 +865,7 @@
     if (guides.length > 0) {
       var trackY = new Float32Array(W);
 
-      function trackSegment(xFrom, yFrom, dir, xStop, targetX, targetY) {
+      function trackSegment(trackY, xFrom, yFrom, dir, xStop, targetX, targetY) {
         var curY = yFrom;
         var slope = 0;
         var L = 24;
@@ -952,12 +955,35 @@
         }
       }
 
-      trackSegment(guides[0].x, guides[0].y, -1, 0, null, 0);
+      // Ink followed between two guides, minus bends: a track that took the wrong branch at a crossing
+      // has to turn sharply through empty space to reach the next guide.
+      function trackQuality(tr, xa, xb) {
+        var q = 0;
+        for (var x = xa; x <= xb; x++) {
+          var yq = Math.round(tr[x]), best = 0;
+          for (var d = -1; d <= 1; d++) {
+            if (yq + d >= 0 && yq + d < H && reward[(yq + d) * W + x] > best) best = reward[(yq + d) * W + x];
+          }
+          q += best;
+          if (x > xa && x < xb) { var bend = tr[x + 1] - 2 * tr[x] + tr[x - 1]; q -= 4 * Math.min(100, bend * bend); }
+        }
+        return q;
+      }
+
+      trackSegment(trackY, guides[0].x, guides[0].y, -1, 0, null, 0);
+      var trackBack = new Float32Array(W);
       for (var gk = 0; gk < guides.length - 1; gk++) {
-        trackSegment(guides[gk].x, guides[gk].y, 1, guides[gk + 1].x, guides[gk + 1].x, guides[gk + 1].y);
+        // Follow the segment from both ends and keep the better track
+        var ga = guides[gk], gb = guides[gk + 1];
+        trackSegment(trackY, ga.x, ga.y, 1, gb.x, gb.x, gb.y);
+        trackSegment(trackBack, gb.x, gb.y, -1, ga.x, ga.x, ga.y);
+        trackY[gb.x] = gb.y; trackBack[ga.x] = ga.y;
+        if (trackQuality(trackBack, ga.x, gb.x) > trackQuality(trackY, ga.x, gb.x)) {
+          for (var xt = ga.x; xt <= gb.x; xt++) trackY[xt] = trackBack[xt];
+        }
       }
       var lastG = guides[guides.length - 1];
-      trackSegment(lastG.x, lastG.y, 1, W - 1, null, 0);
+      trackSegment(trackY, lastG.x, lastG.y, 1, W - 1, null, 0);
 
       for (var xb0 = 0; xb0 < W; xb0++) {
         var rPad = xb0 < W * 0.25 ? corridorR + 6 : corridorR;
@@ -1229,30 +1255,145 @@
   }
 
   /**
-   * Trace one curve of a multi-curve plot from the user's guide clicks.
-   *  - dark: darkness map with red (model fit) pixels removed; darkAll: same without removing red (optional).
-   *  - If the clicked curve is hidden under the red fit line (much weaker in dark than in darkAll),
-   *    trace darkAll instead: a fit drawn on top of the data is the best estimate of the data there.
+   * Red (Model Fit) pixels, judged relative to the photo's own background tint.
+   * A 1 px red line on a photographed LCD is washed out (r - g of only 10-20, below buildDarknessMap's fixed
+   * threshold), while the background's r - g is constant to a few counts, so a small excess is significant.
+   * r - b must be raised too, otherwise purple data lines would count as red.
+   */
+  function redLineMask(darkAll, rectRgba, W, H, opts) {
+    opts = opts || {};
+    var minRG = opts.minRG !== undefined ? opts.minRG : 9;
+    var minRB = opts.minRB !== undefined ? opts.minRB : 6;
+    var N = W * H, i;
+    var hRG = new Int32Array(511), hRB = new Int32Array(511);
+    for (i = 0; i < N; i++) {
+      hRG[rectRgba[i * 4] - rectRgba[i * 4 + 1] + 255]++;
+      hRB[rectRgba[i * 4] - rectRgba[i * 4 + 2] + 255]++;
+    }
+    function median(h) {
+      var acc = 0;
+      for (var k = 0; k < 511; k++) { acc += h[k]; if (acc * 2 >= N) return k - 255; }
+      return 0;
+    }
+    var bgRG = median(hRG), bgRB = median(hRB);
+    var mask = new Uint8Array(N);
+    for (i = 0; i < N; i++) {
+      if (darkAll[i] > 0 &&
+          rectRgba[i * 4] - rectRgba[i * 4 + 1] - bgRG >= minRG &&
+          rectRgba[i * 4] - rectRgba[i * 4 + 2] - bgRB >= minRB) mask[i] = 1;
+    }
+    return mask;
+  }
+
+  /** darkAll without the red pixels and their 1 px fringe: only the measured data (and axes/text) remain. */
+  function removeRed(darkAll, red, W, H) {
+    var out = new Float32Array(darkAll);
+    for (var y = 0; y < H; y++) {
+      for (var x = 0; x < W; x++) {
+        if (!red[y * W + x]) continue;
+        for (var yy = Math.max(0, y - 1); yy <= Math.min(H - 1, y + 1); yy++) {
+          for (var xx = Math.max(0, x - 1); xx <= Math.min(W - 1, x + 1); xx++) out[yy * W + xx] = 0;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * How the measured data and the red fit line lie relative to each other along a traced path.
+   * Pixels are collected as offsets from the path in a sliding window that is longer than one dash period,
+   * so a dash drawn over the fit line and the red visible in the next gap land on the same offset. A
+   * neighbouring angle near a crossing adds data and red at one common offset too, so it does not count as apart.
+   * Fractions of the path's columns:
+   *  - onRed: red within 2 px of the path;
+   *  - apart: most data pixels within `near` px of the path are >= 3 px away from any red.
+   */
+  function redOverlapStats(res, data, red, W, H, near) {
+    near = near === undefined ? 15 : near;
+    var half = 14, nOff = 2 * near + 1, x, d;
+    var redCnt = new Int32Array(nOff), datCnt = new Int32Array(nOff);
+    function addCol(xc, sign) {
+      if (xc < res.xStart || xc > res.xEnd) return;
+      var y0 = Math.round(res.pathY[xc]) - near;
+      for (var k = 0; k < nOff; k++) {
+        var y = y0 + k;
+        if (y < 0 || y >= H) continue;
+        if (red[y * W + xc]) redCnt[k] += sign;
+        else if (data[y * W + xc] > 6) datCnt[k] += sign;
+      }
+    }
+    var on = 0, apart = 0, n = 0;
+    for (x = res.xStart - half; x < res.xStart + half; x++) addCol(x, 1);
+    for (x = res.xStart; x <= res.xEnd; x++) {
+      addCol(x + half, 1);
+      var hit = 0, tot = 0, far = 0;
+      for (d = near - 2; d <= near + 2; d++) hit += redCnt[d];
+      for (d = 0; d < nOff; d++) {
+        if (!datCnt[d]) continue;
+        tot += datCnt[d];
+        var r = 0;
+        for (var j = Math.max(0, d - 2); j <= Math.min(nOff - 1, d + 2); j++) r += redCnt[j];
+        if (r < 2) far += datCnt[d];
+      }
+      n++;
+      if (hit >= 2) on++;
+      if (tot >= 4 && far > 0.4 * tot) apart++;
+      addCol(x - half, -1);
+    }
+    return { onRed: on / Math.max(1, n), apart: apart / Math.max(1, n) };
+  }
+
+  /**
+   * Trace one curve, choosing by itself between the measured data and the red Model Fit line.
+   *  - dark: darkness map used when no red separation is wanted or possible (darkAll null);
+   *    darkAll: darkness map with the red pixels kept.
+   *  - Fit line and data coincide along (almost) the whole curve: trace both together, i.e. the fit line.
+   *    Removing red would leave only scattered dashes and the tracer would jump to another angle.
+   *  - Otherwise trace the data only and ignore the fit line.
    *  - If the clicked line has a clear color, weight pixels by that color (colorGuidedScore). Curves of
    *    other angles then stay separate at crossings, so curves traced earlier are not masked out
-   *    (their ±5 px exclusion band would cut this curve where the two run close together).
-   * Returns traceCurveDP's result plus {usedRedLine, color}.
+   *    (their ±5 px exclusion band would cut this curve where the two run close together). On the
+   *    fit line they are only weakened between the clicks, so a crossing there stays smooth; beyond the
+   *    clicks they are masked, so this curve cannot end up on a branch that is already taken.
+   * guides may be empty (single T curve). Returns traceCurveDP's result plus {usedRedLine, color, overlap}.
    */
   function traceGuidedCurve(dark, darkAll, rectRgba, W, H, guides, opts) {
     opts = opts || {};
-    var useAll = false;
-    if (darkAll && guides && guides.length) {
-      var sEx = guideSupport(dark, W, H, guides), sAll = guideSupport(darkAll, W, H, guides);
-      useAll = sAll >= 6 && sEx < 0.5 * sAll;
+    guides = guides || [];
+    var maxApart = opts.maxApart !== undefined ? opts.maxApart : 0.2;
+    var nSamples = opts.nSamples !== undefined ? opts.nSamples : 80;
+    var useAll = false, base = dark, red = null, overlap = null;
+    if (darkAll && rectRgba) {
+      red = redLineMask(darkAll, rectRgba, W, H);
+      var data = removeRed(darkAll, red, W, H);
+      // Narrow corridor: with clicks, stay on the clicked line instead of hopping to a stronger one nearby
+      var both = traceCurveDP(darkAll, W, H, { guides: guides, nSamples: 2, corridorRadius: 6 });
+      overlap = redOverlapStats(both, data, red, W, H);
+      useAll = overlap.onRed >= 0.5 && overlap.apart <= maxApart;
+      if (useAll && guides.length) {
+        // The path is only certain near the clicks: a click on data far from the fit line has no red there
+        var hits = 0;
+        for (var g = 0; g < guides.length; g++) {
+          var gx = Math.max(0, Math.min(W - 1, Math.round(guides[g].x)));
+          var local = { pathY: both.pathY, xStart: Math.max(0, gx - 30), xEnd: Math.min(W - 1, gx + 30) };
+          if (redOverlapStats(local, data, red, W, H).onRed >= 0.5) hits++;
+        }
+        useAll = hits * 2 > guides.length;
+      } else if (useAll) {
+        // No click: the solid fit line wins the joint trace, so also look at where the data alone lead
+        var alone = traceCurveDP(data, W, H, { guides: [], nSamples: 2 });
+        useAll = redOverlapStats(alone, data, red, W, H).apart <= maxApart;
+      }
+      base = useAll ? darkAll : data;
     }
-    var base = useAll ? darkAll : dark;
     var col = (rectRgba && opts.useColor !== false) ? colorGuidedScore(base, rectRgba, W, H, guides) : null;
     var res = traceCurveDP(col ? col.score : base, W, H, {
-      guides: guides || [],
+      guides: guides,
       excludeBand: col ? [] : (opts.excludeBand || []),
-      nSamples: opts.nSamples !== undefined ? opts.nSamples : 80
+      excludeKeep: useAll ? 0.35 : 0,
+      nSamples: nSamples
     });
-    if (res) { res.usedRedLine = useAll; res.color = col ? col.color : null; }
+    if (res) { res.usedRedLine = useAll; res.color = col ? col.color : null; res.overlap = overlap; }
     return res;
   }
 
@@ -1264,6 +1405,9 @@
     traceCurveDP: traceCurveDP,
     colorGuidedScore: colorGuidedScore,
     guideSupport: guideSupport,
+    redLineMask: redLineMask,
+    removeRed: removeRed,
+    redOverlapStats: redOverlapStats,
     traceGuidedCurve: traceGuidedCurve
   };
 });
