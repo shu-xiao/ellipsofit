@@ -522,7 +522,7 @@ dialog#aiKeyDlg{width:min(94vw,520px);border:1px solid var(--line);border-radius
   <label>Y 起 <input type="number" step="any" id="digY0" value="12" style="width:5em"></label>
   <label>Y 迄 <input type="number" step="any" id="digY1" value="30" style="width:5em"></label>
   <select id="digTUnit" aria-label="穿透單位" style="width:auto" hidden><option value="fraction">T 分數 (0–1)</option><option value="percent">T 百分比 (%)</option></select>
-  <label class="row" style="margin:0"><input type="checkbox" id="digExRed" checked> 排除紅線（Model Fit）</label>
+  <label class="row" style="margin:0"><input type="checkbox" id="digExRed" checked> 自動判斷紅線（與數據重合追 fit，否則只追數據）</label>
  </div>
  <div class="row" style="gap:6px;margin-bottom:6px">
   <span class="seg" role="tablist"><button type="button" class="sm on" id="digTabTrace">追曲線（點 1–2 下引導）</button><button type="button" class="sm" id="digTabQuad">微調圖框四角</button></span>
@@ -2388,7 +2388,7 @@ const dig = {
  file: null, img: null, srcW: 0, srcH: 0, srcRgba: null,
  quad: null, rectW: 600, rectH: 360, rectRgba: null, dark: null,
  angles: [65, 70, 75], activeIdx: 0,
- guides: {}, traces: {}, dragCorner: -1, tab: 'trace'
+ guides: {}, traces: {}, onFit: {}, dragCorner: -1, tab: 'trace'
 };
 function digLoadAxis() {
  try {
@@ -2469,9 +2469,26 @@ function digRectifyAndMap() {
  const t0 = performance.now();
  dig.rectRgba = EFDigitize.rectifyImage(dig.srcRgba, dig.srcW, dig.srcH, dig.quad, dig.rectW, dig.rectH);
  dig.dark = EFDigitize.buildDarknessMap(dig.rectRgba, dig.rectW, dig.rectH, {excludeRed: $('digExRed').checked});
- // 不排除紅線的版本：點到的實驗曲線若整條被紅色 Model Fit 蓋住，就改追紅線（traceGuidedCurve 自動判斷）
+ // 保留紅線的版本：traceGuidedCurve 逐條判斷，Model Fit 與數據高度重合就追 fit 線，否則只追數據
  dig.darkAll = $('digExRed').checked ? EFDigitize.buildDarknessMap(dig.rectRgba, dig.rectW, dig.rectH, {excludeRed: false}) : null;
  return performance.now() - t0;
+}
+function digTraceOne(k, excl) {
+ const res = EFDigitize.traceGuidedCurve(dig.dark, dig.darkAll, dig.rectRgba, dig.rectW, dig.rectH, dig.guides[k] || [], {excludeBand: excl, nSamples: 80});
+ if (!res || !res.points || res.points.length < 3) return null;
+ dig.onFit[k] = !!res.usedRedLine;
+ return res.points;
+}
+// 每條曲線實際追的是哪一條線；追 fit 線時讀到的是模型值，要讓使用者知道
+function digSourceText() {
+ if (!dig.darkAll) return '';
+ const ks = Object.keys(dig.traces), nm = (k) => k === 'T' ? 'T' : k + '°';
+ const fit = ks.filter(k => dig.onFit[k]).map(nm), dat = ks.filter(k => !dig.onFit[k]).map(nm);
+ return [fit.length ? `${fit.join('、')} 追 Model Fit 線（與數據高度重合，讀到的是模型值）` : '', dat.length ? `${dat.join('、')} 追量測數據` : ''].filter(Boolean).join('；');
+}
+function digShowSource() {
+ const t = digSourceText();
+ if (t) $('digStatus').textContent = t + '。' + (dig.traces.T ? '' : '若在交叉處跳到別條線，在交叉點兩側各再點一下。');
 }
 function digRetraceAll() {
  if (!dig.dark || !window.EFDigitize) return;
@@ -2482,16 +2499,10 @@ function digRetraceAll() {
  for (const k of keys) {
   const gs = dig.guides[k] || [];
   if (!isT && !gs.length) continue;
-  // 多角度：用引導點下的線條顏色分開交叉的曲線；T 單條曲線沒有引導點時照舊
-  const res = gs.length
-   ? EFDigitize.traceGuidedCurve(dig.dark, dig.darkAll, dig.rectRgba, dig.rectW, dig.rectH, gs, {excludeBand: excl, nSamples: 80})
-   : EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: gs, excludeBand: excl, nSamples: 80});
-  if (res && res.points && res.points.length >= 3) {
-   newTraces[k] = res.points;
-   excl.push(res.points);
-  }
+  const pts = digTraceOne(k, excl);
+  if (pts) { newTraces[k] = pts; excl.push(pts); }
  }
- dig.traces = newTraces;
+ dig.traces = newTraces; digShowSource();
  digRenderChips(); digUpdateBufNote(); digDrawRect();
 }
 function digDrawRect() {
@@ -2523,6 +2534,19 @@ function digDrawRect() {
   }
  });
 }
+// 縮小照片：一次縮太多時瀏覽器只取樣少數像素，螢幕像素格會變成很粗的摩爾紋，蓋過細線。
+// 每次最多縮一半（等於相鄰像素平均），細紋就會被平均掉
+function digShrink(bmp, w, h) {
+ let src = bmp, sw = bmp.width, sh = bmp.height;
+ for (;;) {
+  const last = sw <= 2 * w, nw = last ? w : Math.ceil(sw / 2), nh = last ? h : Math.ceil(sh / 2);
+  const c = document.createElement('canvas'); c.width = nw; c.height = nh;
+  const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, sw, sh, 0, 0, nw, nh);
+  if (last) return ctx.getImageData(0, 0, w, h);
+  src = c; sw = nw; sh = nh;
+ }
+}
 async function digLoadImage(file) {
  if (!file || !window.EFDigitize) return;
  dig.file = file; dig.guides = {}; dig.traces = {};
@@ -2531,18 +2555,16 @@ async function digLoadImage(file) {
  if (dig.img && typeof dig.img.close === 'function') dig.img.close();
  const sc = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
  dig.srcW = Math.round(bmp.width * sc); dig.srcH = Math.round(bmp.height * sc); dig.img = bmp;
- const tmp = document.createElement('canvas'); tmp.width = dig.srcW; tmp.height = dig.srcH;
- const tctx = tmp.getContext('2d'); tctx.drawImage(bmp, 0, 0, dig.srcW, dig.srcH);
- dig.srcRgba = tctx.getImageData(0, 0, dig.srcW, dig.srcH).data;
+ dig.srcRgba = digShrink(bmp, dig.srcW, dig.srcH).data;
  dig.quad = EFDigitize.detectPlotQuad(dig.srcRgba, dig.srcW, dig.srcH);
  digRectifyAndMap();
  const dt = (performance.now() - t0).toFixed(0);
  if ($('digKind').value === 'T') {
   digRetraceAll();
-  $('digStatus').textContent = `已完成自動找框與穿透曲線追蹤（${dt} ms）。確認無誤即可按「套用這張曲線」，歪斜可切「微調圖框四角」。`;
+  $('digStatus').textContent = `已完成自動找框與穿透曲線追蹤（${dt} ms）。${digSourceText() ? digSourceText() + '。' : ''}確認無誤即可按「套用這張曲線」，歪斜可切「微調圖框四角」。`;
  } else {
   digRenderChips(); digUpdateBufNote(); digDrawRect();
-  $('digStatus').textContent = `已完成自動找框與去摩爾紋（${dt} ms）。請選擇角度並在對應虛線上點 1–2 下（自動排除紅色 Model Fit；虛線被紅線蓋住時改追紅線）。若在交叉處跳到別條線，在交叉點附近再點一下。`;
+  $('digStatus').textContent = `已完成自動找框與去摩爾紋（${dt} ms）。請選擇角度並在對應虛線上點 1–2 下（自動判斷：紅色 Model Fit 與數據高度重合時追 fit 線，否則只追數據）。若在交叉處跳到別條線，在交叉點附近再點一下。`;
  }
  digSetTab('trace');
 }
@@ -2565,11 +2587,8 @@ $('digAutoOne').onclick = () => {
  if (!dig.dark) return;
  const k = digActiveKey();
  const excl = Object.entries(dig.traces).filter(([ek, pts]) => ek !== k && pts && pts.length).map(([, pts]) => pts);
- const gs = dig.guides[k] || [];
- const res = gs.length
-  ? EFDigitize.traceGuidedCurve(dig.dark, dig.darkAll, dig.rectRgba, dig.rectW, dig.rectH, gs, {excludeBand: excl, nSamples: 80})
-  : EFDigitize.traceCurveDP(dig.dark, dig.rectW, dig.rectH, {guides: gs, excludeBand: excl, nSamples: 80});
- if (res && res.points && res.points.length >= 3) { dig.traces[k] = res.points; digRenderChips(); digUpdateBufNote(); digDrawRect(); }
+ const pts = digTraceOne(k, excl);
+ if (pts) { dig.traces[k] = pts; digShowSource(); digRenderChips(); digUpdateBufNote(); digDrawRect(); }
 };
 $('digClrGuide').onclick = () => { const k = digActiveKey(); delete dig.guides[k]; delete dig.traces[k]; digRetraceAll(); };
 $('digClearAll').onclick = () => { dig.guides = {}; dig.traces = {}; digRenderChips(); digUpdateBufNote(); digDrawRect(); };
@@ -2634,10 +2653,11 @@ $('digCommit').onclick = async () => {
   const pts = dig.traces.T || []; if (pts.length < 3) return;
   const rows = pts.map((pt) => [toNmX(pt.xFrac), y0 + pt.yFrac * (y1 - y0)]).filter(r => isFinite(r[0]) && r[0] > 0 && isFinite(r[1]));
   const msg = await photoTRows(rows, $('digTUnit').value, 'plot');
-  $('imgInfo').textContent = msg + '（本機曲線追蹤）';
+  $('imgInfo').textContent = msg + (dig.darkAll && dig.onFit.T ? '（本機曲線追蹤；讀到的是 Model Fit 線，不是量測值）' : '（本機曲線追蹤）');
   $('digDlg').close(); return;
  }
  let added = 0;
+ const srcNote = digSourceText();
  for (const a of dig.angles) {
   const pts = dig.traces[String(a)]; if (!pts || pts.length < 3) continue;
   const g = photoBuf[a] = photoBuf[a] || {psi: [], delta: []};
@@ -2647,7 +2667,7 @@ $('digCommit').onclick = async () => {
  if (!added) return;
  await flushPhotoBuf('（本機曲線追蹤）', (dig.file && dig.file.name) || 'curve.png');
  digUpdateBufNote();
- $('digStatus').textContent = `已存入 ${added} 條 ${kind === 'psi' ? 'Ψ' : 'Δ'} 曲線。` + (Object.keys(photoBuf).length ? `請繼續上傳 ${kind === 'psi' ? 'Δ' : 'Ψ'} 的照片。` : 'Ψ 與 Δ 已湊齊並載入擬合！');
+ $('digStatus').textContent = `已存入 ${added} 條 ${kind === 'psi' ? 'Ψ' : 'Δ'} 曲線。${srcNote ? srcNote + '。' : ''}` + (Object.keys(photoBuf).length ? `請繼續上傳 ${kind === 'psi' ? 'Δ' : 'Ψ'} 的照片。` : 'Ψ 與 Δ 已湊齊並載入擬合！');
  if (!Object.keys(photoBuf).length) $('digDlg').close();
 };
 // Ctrl+V 直接貼上截圖 → 開啟本機曲線追蹤並載入

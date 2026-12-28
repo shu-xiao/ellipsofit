@@ -84,7 +84,7 @@ print(best["thickness"], best["mse"], best["light"])
   - Configurable coarse/refine iteration budgets with one-click reset and runtime warnings for expensive scans.
 - **Data Input & Offline Plot Digitizer**
   - Native WVASE `.dat` support (reflection `VASEmethod`, transmission `RTmethod` / `pT`, `%Depol`, units `nm / eV / Å / µm / cm⁻¹`), simple two-column, wide-format, and split `Ψ` / `Δ` files.
-  - **Offline plot digitizer (no AI required, `< 0.3 s`)**: Supports phone photos of instrument screens or `Ctrl+V` screenshots — automatically rectifies tilted plot frames, suppresses LCD moiré patterns, excludes red `Model Fit` curves, and traces dark/dashed data lines via dynamic programming.
+  - **Offline plot digitizer (no AI required, `< 0.3 s`)**: Supports phone photos of instrument screens or `Ctrl+V` screenshots — automatically rectifies tilted plot frames, suppresses LCD moiré patterns, decides per curve whether to follow the red `Model Fit` line (when it coincides with the data) or only the measured data, and traces via dynamic programming.
 - **Optical Models & Fitting Engine**
   - Built-in substrate and material library (Si, SiO₂, Al₂O₃, Sapphire, MgO, TiO₂, Au, Al, etc.) plus custom `.mat` / `.csv` upload.
   - Dispersion models: Cauchy, Sellmeier, `GenOsc` (Lorentz, Gaussian, Harmonic, Drude, Drude $\rho,\tau$, Tauc-Lorentz, Cody-Lorentz, TOLO, CPM0, Tanguy), UV/IR poles (WVASE $A_n\text{ eV}^2$ convention), Bruggeman / Maxwell-Garnett / Linear EMA roughness layers (one-click 50% roughness insertion), and exact $2\times 2$ **c-axis uniaxial** anisotropy (`Uniaxial` / `sapphire_uniaxial`).

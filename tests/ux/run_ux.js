@@ -510,11 +510,12 @@ const scenarios = {
     });
     await p.waitForTimeout(500);
     const digCanCommit = await p.evaluate(() => !document.getElementById('digCommit').disabled);
+    const digSrc = await txt(p, '#digStatus');
     await p.click('#digCommit'); await p.waitForTimeout(400);
     const digLoaded = await txt(p, '#imgInfo');
     check('S8.26', '本機曲線圖追蹤可開啟對話框、自動找框追蹤並載入穿透 T（無需 AI）',
-      digOpen && digCanCommit && /穿透 T：讀到/.test(digLoaded),
-      JSON.stringify({digOpen, digCanCommit, digLoaded}));
+      digOpen && digCanCommit && /穿透 T：讀到/.test(digLoaded) && /T 追量測數據/.test(digSrc),
+      JSON.stringify({digOpen, digCanCommit, digLoaded, digSrc}));
     check('S8.err', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },
