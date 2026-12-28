@@ -221,13 +221,19 @@ def active_bound_tol(v: float, lo: float, hi: float) -> dict:
     約 1e-6–1e-5·span 處（例：γ = 9.999977，上限 10），舊的 1e-6·span 會漏標。改成 1e-4·span；
     下限是 0 且跨度很大時（例如 amp 0–1e4）最多 1e-3，免得把小而合法的值當成碰界
     （同 autofit._bound_tol）。沒有有限跨度時用 1e-6·max(1, |v|)。
+    界不是 0 時，容差另外不超過 0.1·max(|v|, |界|)：WVASE 式的寬範圍（例如 ρ 1e-9–1000 Ω·cm、
+    跨度 1e3）用 1e-4·span = 0.1 會把 ρ = 1e-4 當成停在下限。
     """
     v = float(v)
     base = 1e-6 * max(1.0, abs(v))
     if not (np.isfinite(lo) and np.isfinite(hi)):
         return {'lo': base, 'hi': base}
     t = max(ACTIVE_BOUND_REL * abs(hi - lo), base)
-    return {'lo': min(t, 1e-3) if lo == 0.0 else t, 'hi': t}
+
+    def cap(b):
+        return max(0.1 * max(abs(v), abs(b)), base)
+    return {'lo': min(t, 1e-3) if lo == 0.0 else min(t, cap(lo)),
+            'hi': t if hi == 0.0 else min(t, cap(hi))}
 
 
 def check_active_bounds(params_fit: lmfit.Parameters) -> list:
