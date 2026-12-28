@@ -112,8 +112,11 @@ def adaptive_jacobian(fun: Callable, x: np.ndarray, r0: np.ndarray,
     for k in range(x.size):
         # 典型尺度下限 s：有限邊界取 1e-3·(hi − lo)，否則 1.0；x 接近 0（例如 Cauchy B = 1e-8）時
         # h0·|x| 會小到被捨入誤差吃掉
+        # WVASE 式寬範圍（amp −1e7–1e9、厚度 0–1e8、ρ 1e-9–1000）時 1e-3·span 比參數本身大好幾個數量級，
+        # 步長會跨過整個曲率區；所以 s 不超過 max(|x|, 1)，下限 > 0 的參數（ρ、τ、Br、En）不超過 |x|
         span0 = hi[k] - lo[k]
         s_k = 1e-3 * span0 if (np.isfinite(span0) and span0 > 0) else 1.0
+        s_k = min(s_k, abs(x[k]) if (lo[k] > 0 and x[k] != 0) else max(abs(x[k]), 1.0))
         if not scale_floor:            # 精修（polish）沿用原本步長，不改變擬合軌跡
             s_k = abs(x[k]) if x[k] != 0 else 1.0
         h = h0 * max(abs(x[k]), s_k)

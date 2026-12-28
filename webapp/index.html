@@ -582,7 +582,7 @@ const OSC = {
  tauc_lorentz:['amp','en','br','Eg'], cody_lorentz:['amp','en','br','Eg','Ep','Et','Eu'],
  tolo:['amp','elo','blo','en','br'], cpm0:['amp','en','br'], tanguy:['amp','Eg','br','R','lng']
 };
-const OSC_DEF = {amp:[5,0,100],en:[3,0.1,10],br:[0.5,0.01,5],rho:[1e-4,1e-8,100],tau:[5,0.01,1000],Eg:[1.5,0.1,6],Ep:[1,0.01,5],Et:[0.1,0,2],Eu:[0.05,0.001,1],elo:[0.12,0.01,1],blo:[0.01,0.001,1],R:[0.01,0,1],lng:[1,0,10],Q:[0.5,0,1],temp:[300,0,1000]};
+const OSC_DEF = {amp:[5,0,100],en:[3,0.1,10],br:[0.5,0.01,5],rho:[0.00011142,1e-9,1000],tau:[1.0806,1e-6,1000],Eg:[1.5,0.1,6],Ep:[1,0.01,5],Et:[0.1,0,2],Eu:[0.05,0.001,1],elo:[0.12,0.01,1],blo:[0.01,0.001,1],R:[0.01,0,1],lng:[1,0,10],Q:[0.5,0,1],temp:[300,0,1000]};
 const P = (v, fit=false, min='', max='') => ({v, fit, min, max});
 // 存檔版本：2 = Pole 強度用 WVASE 的 A（eV²，ε₁ = A/(En² − E²)）。
 // 舊版（沒有版本）的 UV pole 強度是 A/En²，載入時乘 En² 換成 A；IR pole 在 0 eV，A 和舊值一樣不用換。
@@ -606,15 +606,24 @@ function migrateModel(m) {
 }
 const parseModel = (t) => migrateModel(JSON.parse(t));
 
-// 預設膜層：Drude + 2 個 Lorentz（使用者沒指定時一律用這個）
-function dlFilm(name, thk = 20) {
- return {kind:'genosc', name, thk:P(thk,true,0,2000), e1:P(2,true,-20,50), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:dlOsc()};
+// 預設膜層：Drude (ρ, τ) + 2 個 Lorentz（使用者沒指定時一律用這個）
+// 起始值與上下限照使用者 WVASE「Edit Fit Parameters」的金屬膜：rho1、tau1、Amp/En/Br 2–3、Thick、E1Offset，全部擬合
+const DL_E1 = () => P(3.1099, true, -10, 30);
+function dlFilm(name, thk = 52.744) {
+ return {kind:'genosc', name, thk:P(thk,true,0,1e8), e1:DL_E1(), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:dlOsc()};
 }
 function dlOsc() {
+ const d = newOsc('drude_rt'), l1 = newOsc('lorentz'), l2 = newOsc('lorentz');
+ Object.assign(l1, {amp:P(39.073,true,-1e7,1e9), en:P(0.90016,true,1e-5,100), br:P(2.2179,true,1e-4,10)});
+ Object.assign(l2, {amp:P(7.2063,true,-1e7,1e9), en:P(6.0419,true,1e-5,100), br:P(2.8259,true,1e-4,10)});
+ return [d, l1, l2];
+}
+// 範例資料（非晶吸收膜）沿用舊的 Drude + 2 Lorentz 起點，tests/test_fit_regression.py 跟它對齊
+function demoFilm(name, thk = 30) {
  const d = newOsc('drude'), l1 = newOsc('lorentz'), l2 = newOsc('lorentz');
  Object.assign(l1, {amp:P(3,true,0,1e4), en:P(2.5,true,0.05,30), br:P(1.5,true,0.01,20)});
  Object.assign(l2, {amp:P(3,true,0,1e4), en:P(6,true,0.05,30), br:P(3,true,0.01,20)});
- return [d, l1, l2];
+ return {kind:'genosc', name, thk:P(thk,true,0,2000), e1:P(2,true,-20,50), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:[d, l1, l2]};
 }
 function defaultModel() {
  return {ver:MODEL_VER, layers:[
@@ -1123,13 +1132,13 @@ $('demo').onclick = async () => {
  const txt = DEMO.trim();
  const bytes = new TextEncoder().encode(txt).buffer;
  model = defaultModel();
- model.layers[1] = dlFilm('吸收膜', 30);
+ model.layers[1] = demoFilm('吸收膜', 30);
  model.layers[2] = {kind:'lib', name:'基板', material: materials.includes('Al2O3') ? 'Al2O3' : materials[0], role:'substrate', subThk:'1', demo:true};
  renderLayers(); save();
  const tb = new TextEncoder().encode(DEMO_T.trim()).buffer;
  try { await setTransmission({name:'demo_T.dat', bytes:tb}, 'auto', 'auto', true); } catch(e) {}
  await setReflection({name:'demo_R.dat', bytes}, 'auto', true);
- $('runInfo').textContent = '範例：1 mm Al₂O₃ 基板（示範資料用非晶 Al₂O₃ 光學常數產生；真正的藍寶石請選「藍寶石 Sapphire」）上的 40 nm 吸收膜（Lorentz 振盪器，模擬的 R + T 資料）。模型用預設的 Drude + 2 Lorentz，按「Auto fit」或「開始擬合」試試，也可以到「拖曳調振盪器」分頁直接拖曳振盪器。';
+ $('runInfo').textContent = '範例：1 mm Al₂O₃ 基板（示範資料用非晶 Al₂O₃ 光學常數產生；真正的藍寶石請選「藍寶石 Sapphire」）上的 40 nm 吸收膜（Lorentz 振盪器，模擬的 R + T 資料）。範例模型用 Drude + 2 Lorentz 起點，按「Auto fit」或「開始擬合」試試，也可以到「拖曳調振盪器」分頁直接拖曳振盪器。';
 };
 $('fMat').onchange = async (e) => {
  for (const file of e.target.files) {
@@ -1249,7 +1258,7 @@ function setRef(path, val) { const ks = path.split('.'); let o = model; for (con
 function newKind(L, kind) {
  L.kind = kind;
  if (kind === 'cauchy' && !L.A) Object.assign(L, {A:P(1.5,true,1,4), B:P(0.005,true,-0.1,0.3), C:P(0,false,-0.01,0.01)});
- if (kind === 'genosc' && !L.osc) Object.assign(L, {e1:P(1,true,0,10), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:dlOsc()}); 
+ if (kind === 'genosc' && !L.osc) Object.assign(L, {e1:DL_E1(), uvE:P(10,false,5,30), uvA:P(0,false,0,1e5), irA:P(0,false,0,100), pv:2, osc:dlOsc()}); 
  if (kind === 'ema' && !L.frac) Object.assign(L, {emaType:'bruggeman', matA:'below', matB:'air', frac:P(0.5,false,0,1), depol:P(+(1/3).toPrecision(6),false,0,1)});
  if (kind === 'lib' && !L.material) L.material = materials.includes('Si') ? 'Si' : materials[0];
 }
@@ -1258,7 +1267,7 @@ function roughLayer() {
 }
 function newOsc(type){ const o = {type}; for (const k of OSC[type]) { const d = OSC_DEF[k]; o[k] = P(d[0], ['amp','en','br','rho','tau'].includes(k), d[1], d[2]); }
  if (type === 'drude') { o.amp = P(30, true, 0, 1e4); o.br = P(0.5, true, 0.001, 20); }
- if (type === 'drude_rt') { o.rho = P(1e-4, true, 1e-8, 100); o.tau = P(5, true, 0.01, 1000); }
+ if (type === 'drude_rt') { o.rho = P(0.00011142, true, 1e-9, 1000); o.tau = P(1.0806, true, 1e-6, 1000); }
  // 量子修正 Drude（Kern 2024）：預設接近無序 NbN；溫度通常固定在量測溫度
  if (type === 'drude_qc') { o.amp = P(100, true, 0, 1e4); o.br = P(1.8, true, 0.001, 20); o.Q = P(0.5, true, 0, 1); o.temp = P(300, false, 0, 1000); }
  return o; }
@@ -1701,9 +1710,13 @@ function showResult() {
  if (r.kind === 'fit') {
   // 停在上下限、或 ±90% 比值本身大很多（幾乎無約束）就標出來
   const warn = (n) => {
-   const v = r.params[n], b = (r.bounds || {})[n] || [], tol = (lo, hi) => 1e-6 * Math.max(1, Math.abs(v), isFinite(hi - lo) ? Math.abs(hi - lo) : 0);
-   if (b[0] != null && isFinite(b[0]) && Math.abs(v - b[0]) <= tol(b[0], b[1])) return '⚠ 停在下限';
-   if (b[1] != null && isFinite(b[1]) && Math.abs(v - b[1]) <= tol(b[0], b[1])) return '⚠ 停在上限';
+   // 容差同 fitter.active_bound_tol 的上限：下限 0 時最多 1e-3，其他界最多 0.1·max(|v|, |界|)
+   // （WVASE 式寬範圍，例如厚度 0–1e8 nm、ρ 1e-9–1000，才不會把正常值標成停在界上）
+   const v = r.params[n], b = (r.bounds || {})[n] || [], base = 1e-6 * Math.max(1, Math.abs(v));
+   const tol = (lo, hi, bd, isLo) => { const t = Math.max(base, 1e-6 * (isFinite(hi - lo) ? Math.abs(hi - lo) : 0));
+    return bd === 0 ? (isLo ? Math.min(t, 1e-3) : t) : Math.min(t, Math.max(base, 0.1 * Math.max(Math.abs(v), Math.abs(bd)))); };
+   if (b[0] != null && isFinite(b[0]) && Math.abs(v - b[0]) <= tol(b[0], b[1], b[0], true)) return '⚠ 停在下限';
+   if (b[1] != null && isFinite(b[1]) && Math.abs(v - b[1]) <= tol(b[0], b[1], b[1], false)) return '⚠ 停在上限';
    if ((r.undetermined || []).includes(n)) return '⚠ 無法決定';
    const big = (f) => f != null && Math.abs(f) > 10 * Math.max(Math.abs(v), 1e-9);
    if (big(r.fom90[n]) || big((r.stat90 || {})[n])) return '⚠ 幾乎無約束';
