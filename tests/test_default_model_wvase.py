@@ -41,7 +41,7 @@ def _js_default_model():
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / 'dm.js'
         p.write_text(src, encoding='utf-8')
-        out = subprocess.run(['node', str(p)], capture_output=True, text=True, check=True, timeout=60).stdout
+        out = subprocess.run(['node', str(p)], capture_output=True, text=True, encoding='utf-8', check=True, timeout=60).stdout
     return json.loads(out)
 
 
