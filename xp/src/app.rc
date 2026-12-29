@@ -1,0 +1,29 @@
+// 圖示、內嵌字型、版本資訊。build.sh 會把 ellipsofit.ico 與 font_tc.otf 放到建置資料夾再呼叫 windres。
+#include <winver.h>
+#include "resource.h"
+
+IDI_APP ICON "ellipsofit.ico"
+IDR_FONT_TC RCDATA "font_tc.otf"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "ellipsofit XP test build"
+      VALUE "ProductName", "ellipsofit"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.0"
+      VALUE "LegalCopyright", "GPL-3.0; Dear ImGui and ImPlot MIT; Noto Sans CJK SIL OFL 1.1"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

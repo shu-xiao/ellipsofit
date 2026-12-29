@@ -1,0 +1,12 @@
+# check_xp_imports.py 用的 ReactOS 匯出表（固定在這個 commit；sha256 不符就停）
+# commit 14b5fc8166da0cca9f34efde4d8d17736599b632
+b89a0da0207c068710d20d5946720a50632be32eae8c7c7daa90baef034ccbc8  dll/win32/advapi32/advapi32.spec
+7ee7eb6ef510b49164ff2f8c2e7aebea13a18209c5f9a0f50ead38f572b83c3b  dll/win32/comdlg32/comdlg32.spec
+375092e80ab9cf47f3b76ccd712237a5d4ccccb023ee97ea95d1f00961e79c2a  dll/directx/wine/d3d9/d3d9.spec
+409cea85b3b77dbbfa2a9e53835c9def1dc1e59025b12102e7c4409ef7ef39c6  win32ss/gdi/gdi32/gdi32.spec
+06601169988d8373a25c5b383db82423886ab8354a281cb3ad2e3aaf656be9b1  dll/win32/kernel32/kernel32.spec
+d11a7ba5a419c2859e6aa848dcd941a5c84efabc072eb2bd7ddc15b6fd91e66c  dll/win32/msvcrt/msvcrt.spec
+659d8da1477cff82e53656eeeac4790c8d0279c98f853e684b6a179fa6f161c3  dll/win32/ole32/ole32.spec
+8a4c4e25fd5c9b696b926c1cd0e25c77e2dd3d344d281e1cdf775045154071ae  dll/win32/psapi/psapi.spec
+96418b7eebcd2c4d4a15e62949d5e4f0ba454827580d1c4e8e71b401283053db  dll/win32/shell32/shell32.spec
+56c215ae9f57b818f83c433f999cbdc8c9cc68815cf4869f76530ecb5b2e7d83  win32ss/user/user32/user32.spec

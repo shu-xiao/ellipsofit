@@ -78,6 +78,22 @@ its respective license:
     - Copyright (c) 2004-2016 California Institute of Technology; 2016-2024 The Uncertainty Quantification Foundation.
     - https://github.com/uqfoundation/dill
 
+15. Dear ImGui 1.93.1 (Windows XP build, xp/: statically linked into ellipsofit-xp.exe)
+    - License: MIT License
+    - Copyright (c) 2014-2026 Omar Cornut
+    - https://github.com/ocornut/imgui
+
+16. ImPlot 1.1 (Windows XP build, xp/: statically linked into ellipsofit-xp.exe;
+    the build replaces one call to _mkgmtime with an equivalent function, see xp/build.sh)
+    - License: MIT License
+    - Copyright (c) 2020 Evan Pezent
+    - https://github.com/epezent/implot
+
+17. Noto Sans CJK TC (Windows XP build, xp/: a subset is embedded in ellipsofit-xp.exe)
+    - License: SIL Open Font License, Version 1.1
+    - Copyright (c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+    - https://github.com/notofonts/noto-cjk
+
 TRADEMARK NOTICE
 
 WVASE(R) and CompleteEASE(R) are registered trademarks of J.A. Woollam Co., Inc.
