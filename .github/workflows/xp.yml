@@ -1,0 +1,81 @@
+name: XP build
+
+# Windows XP 測試版（xp/，C++ + Dear ImGui/ImPlot，單一 exe）：
+# - 在 Linux 上用 mingw-w64 交叉編譯（xp/build.sh），產出 exe 和 zip，上傳成 Actions artifact
+# - build.sh 最後跑 xp/tools/check_xp_imports.py：匯入表有 XP SP3 沒有的 DLL 或函式就失敗
+# - 再用 Wine + Xvfb 開一次 exe（帶 demo_R.dat）截圖，只當參考：Wine 不是 XP，失敗不擋 PR
+# C++ 讀檔和 Python 逐點比對的測試在 tests/test_xp_native_parser.py，由 test.yml 跑。
+on:
+  push:
+    branches: [main]
+    paths: ['xp/**', '.github/workflows/xp.yml', 'webapp/demo_R.dat']
+  pull_request:
+    branches: [main]
+    paths: ['xp/**', '.github/workflows/xp.yml', 'webapp/demo_R.dat']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build XP exe (mingw-w64 i686)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install toolchain and font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-mingw-w64-i686-win32 binutils-mingw-w64-i686 python3-fonttools fonts-noto-cjk
+          i686-w64-mingw32-g++-win32 --version | head -1
+
+      - name: Build and check imports
+        env:
+          EFX_VERSION: ${{ github.sha }}
+        run: |
+          export EFX_VERSION=${EFX_VERSION::7}
+          bash xp/build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ellipsofit-xp-${{ github.sha }}
+          path: xp/build/dist/*.zip
+          if-no-files-found: error
+
+      # ---- 以下只是參考：Wine 開得起來不代表 XP 開得起來，反之亦然
+      - name: Wine smoke test (reference only)
+        id: wine
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wine32:i386 xvfb imagemagick
+          export WINEPREFIX=$RUNNER_TEMP/wpfx WINEARCH=win32 WINEDEBUG=-all DISPLAY=:99
+          Xvfb :99 -screen 0 1280x900x24 &
+          sleep 2
+          wineboot -i || true
+          cp webapp/demo_R.dat "$RUNNER_TEMP/demo_R.dat"
+          wine xp/build/ellipsofit-xp.exe "$(winepath -w "$RUNNER_TEMP/demo_R.dat")" &
+          sleep 45
+          mkdir -p wine-shot
+          import -window root wine-shot/ellipsofit-xp-wine.png
+          # 截圖縮小成 JPEG 印進紀錄（base64），給拿不到 artifact 的審查環境看；用 base64 -d 還原
+          convert wine-shot/ellipsofit-xp-wine.png -quality 80 wine-shot/ellipsofit-xp-wine.jpg
+          echo '----- BEGIN WINE SCREENSHOT JPEG BASE64 -----'
+          base64 -w 0 wine-shot/ellipsofit-xp-wine.jpg; echo
+          echo '----- END WINE SCREENSHOT JPEG BASE64 -----'
+          if pgrep -f ellipsofit-xp.exe >/dev/null; then echo 'exe 45 秒後仍在執行'; else echo 'exe 已結束（可能當掉）'; exit 1; fi
+          wineserver -k || true
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wine-screenshot-${{ github.sha }}
+          path: wine-shot/
+          if-no-files-found: ignore

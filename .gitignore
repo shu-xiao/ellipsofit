@@ -72,3 +72,6 @@ TODO.md
 *.exe
 *.obj
 webapp/plotly-basic.min.js
+
+# XP 版建置輸出（xp/build.sh）
+/xp/build/
