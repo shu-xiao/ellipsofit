@@ -353,7 +353,7 @@ void draw_ui(HWND hwnd) {
     ImGui::Text("顯示卡：%s（驅動 %s）", g_diag.adapter.c_str(), g_diag.driver.c_str());
     ImGui::Text("Direct3D 9：%s", g_diag.caps.c_str());
     ImGui::Text("字型：%s", g_diag.font.c_str());
-    ImGui::Text("字型測試：橢圓偏光儀 Ψ Δ λ ε₁ ε₂ ° µm Å ±，繁體「臺灣」「薄膜」「擬合」");
+    ImGui::Text("字型測試：橢圓偏光儀 Ψ Δ λ ε ° µm Å ±，繁體「臺灣」「薄膜」「擬合」");
     ImGui::Text("記憶體：%s；畫面 %.0f FPS", memory_line().c_str(), ImGui::GetIO().Framerate);
     if (ImGui::Button("把診斷資訊存成 txt（放在 exe 旁邊）")) {
         std::wstring where;

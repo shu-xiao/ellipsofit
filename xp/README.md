@@ -45,6 +45,8 @@ XP 上只要匯入表裡有一個它沒有的函式，程式就整支開不起�
 | `imgui_impl_win32.cpp` 的 `EnableAlphaCompositing` | `dwmapi.dll` | `xp_stubs.cpp` 給空殼，不連結 dwmapi |
 
 另外 `-D_WIN32_WINNT=0x0501` 讓 Vista 以後的 API 在標頭裡就看不到；連結時把 PE 標頭的 OS／子系統版本標成 5.1。
+內嵌字型 Noto Sans CJK TC 沒有下標數字（₁ ₂）和上標負號（⁻），介面文字請寫 ε1、cm-1，否則會顯示成問號（Wine 截圖上看到的）。
+
 匯入表檢查是靜態的，只能保證「每個函式 XP 都有」，行為和驅動程式的問題仍要實機測試。
 
 ## 之後的里程碑
