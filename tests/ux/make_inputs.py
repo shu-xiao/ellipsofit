@@ -8,6 +8,8 @@
   bad.dat                         完全不是資料的檔（應顯示讀檔錯誤）
   W_400_1000.dat                  WVASE 格式、只有 400–1000 nm（擬合範圍應跟著資料）
   W_eV.dat                        WVASE 格式、單位行是 eV（應換算成同一組波長）
+  W_u16.dat                       WVASE 3.856 樣式（檔頭 R、單一 AOI、tab 與單一空白混用、CRLF），存成 UTF-16（應可讀入）
+  W_notes.csv                     和 W_u16.dat 一起選的別的檔（應只載入 W_u16.dat 並跳通知）
 """
 import sys
 from pathlib import Path
@@ -42,4 +44,10 @@ ev = []
 for l in body:
     p = l.split(); p[0] = f'{1239.84198 / float(p[0]):.6f}'; ev.append('\t'.join(p))
 (out / 'W_eV.dat').write_text('\n'.join(head[:3] + ['eV'] + ev) + '\n')
+u16 = ['R', 'VASEmethod[EllipsometerType=0, Isotropic, WVASE=3.856, simulated demo]', 'Original[r.dat]', 'nm']
+for i, (w, ps, dl) in enumerate(rows):
+    v = [f'{w:.6f}', '70.000000', f'{ps:.6f}', f'{dl:.5f}', '0.020000', '0.050000']
+    u16.append('\t'.join(v[:5]) + ' ' + v[5] if i % 7 == 3 else '\t'.join(v))
+(out / 'W_u16.dat').write_bytes(('\r\n'.join(u16) + '\r\n').encode('utf-16'))
+(out / 'W_notes.csv').write_text('sample,time\nNbN demo,200 s\n')
 print(f'{len(rows)} 點，寫到 {out}')

@@ -844,9 +844,33 @@ function headerXUnit(lines) {
   }
   return 'nm';
 }
+// 上傳的文字資料檔先轉成 UTF-8、統一換行（io._sniff_encoding 同規則）：
+// UTF-16（有 BOM，或沒有 BOM 但一半位元組是 0）解碼後轉 UTF-8；只有 CR 的舊式換行改成 LF。
+// 其他檔（純 ASCII / UTF-8）原樣傳回，不複製
+function textEncodingOf(u) {
+  if (u.length >= 2 && u[0] === 0xFF && u[1] === 0xFE) return 'utf-16le';
+  if (u.length >= 2 && u[0] === 0xFE && u[1] === 0xFF) return 'utf-16be';
+  const n = Math.min(u.length, 512) & ~1, half = n / 2;
+  if (half >= 2) {
+    let even = 0, odd = 0;
+    for (let i = 0; i < n; i += 2) { if (u[i] === 0) even++; if (u[i + 1] === 0) odd++; }
+    if (odd > 0.4 * half && even < 0.1 * half) return 'utf-16le';
+    if (even > 0.4 * half && odd < 0.1 * half) return 'utf-16be';
+  }
+  return 'utf-8';
+}
+function normalizeTextBytes(buf) {
+  const u = new Uint8Array(buf), enc = textEncodingOf(u);
+  let s = null;
+  if (enc !== 'utf-8') s = new TextDecoder(enc).decode(u);
+  else if (u.indexOf(13) >= 0 && u.indexOf(10) < 0) s = new TextDecoder().decode(u);
+  if (s == null) return buf;
+  s = s.replace(/\r\n?/g, '\n');
+  return new TextEncoder().encode(s).buffer;
+}
 function parseReflection(text, xUnit = 'auto') {
   const xu = normalizeXUnit(xUnit);
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n?|\n/);
   const head = lines.slice(0, 50).join('\n');
   if (/(VASEmethod|RTmethod)\[/.test(head)) return readWvaseReal(lines, xu);
   if (/AOI\s*=\s*([\d.]+)/i.test(head)) return readWvaseLong(lines, xu);
@@ -1584,5 +1608,5 @@ const PD = (() => {
 })();
 
 root.EFCore = {HC, Unsupported, loadLibrary, registerTable, parseCsvTable, materialNames, nComplex, epsilonOf, materialEps, emaEpsilon, resolveMaterialSpec,
-  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, kindDoubt, classifyPsiDelta, classifyDataFile, SPLIT_HEADER_HINT, simulate, prepare, gridMismatchNote, fillSigmaT, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
+  calculate, paramRows: PD.paramRows, wvaseUnit: PD.wvaseUnit, poleA, drudeParams, parseReflection, parseTransmission, parsePsiDelta, kindDoubt, classifyPsiDelta, classifyDataFile, wvaseKind, normalizeTextBytes, SPLIT_HEADER_HINT, simulate, prepare, gridMismatchNote, fillSigmaT, _internal: {dawson, kkEps1Uniform, cdigamma, makePchip}};
 })(typeof self !== 'undefined' ? self : this);

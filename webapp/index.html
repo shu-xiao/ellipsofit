@@ -986,7 +986,7 @@ function readErrorHtml(f, e) {
 let splitBuf = {psi: [], delta: []};
 $('fR').onchange = async (e) => {
  const fs = [...e.target.files]; if (!fs.length) return;
- const files = await Promise.all(fs.map(readFile));
+ const files = (await Promise.all(fs.map(readFile))).map((f) => ({...f, bytes: EFCore.normalizeTextBytes(f.bytes)}));   // UTF-16、CR 換行先轉成 UTF-8／LF
  const decHead = (f) => new TextDecoder().decode(f.bytes.slice(0, 4096));
  const classified = files.map((f) => ({f, role: EFCore.classifyDataFile(f.name, decHead(f))}));
  const tFiles = classified.filter((x) => x.role === 'T').map((x) => x.f);
@@ -1012,9 +1012,23 @@ $('fR').onchange = async (e) => {
  const rFiles = rItems.map((x) => x.f);
  const kinds = rItems.map((x) => (x.role === 'psi' || x.role === 'delta') ? x.role : null);
  rFiles.forEach((f, i) => { f.kind = kinds[i]; });
- if (rFiles.length === 1 && !kinds[0]) { splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; e.target.value = ''; await setReflection(rFiles[0], 'auto', tFiles.length > 0); if (uploaded.R && uploaded.R.bytes === rFiles[0].bytes) checkKind([{f: rFiles[0], role: 'R'}]); return; }
- const bad = rFiles.filter((f, i) => !kinds[i]);
- if (bad.length) { $('dataInfo').innerHTML = `<span class="err">${esc(bad.map((f) => f.name).join('、'))}：檔名和 header 都看不出是 Ψ 還是 Δ。${esc(EFCore.SPLIT_HEADER_HINT)}。Ψ、Δ 合在一個檔的話一次只選那一個檔。</span>`; return; }
+ const whole = rFiles.filter((f, i) => !kinds[i]);   // Ψ、Δ 在同一個檔（例如 WVASE .dat）
+ if (whole.length) {
+  // 一次只擬合一組 Ψ/Δ。一起選了好幾個檔時（例如 .dat 旁邊的別的檔），不再整批報「看不出是 Ψ 還是 Δ」：
+  // 挑一個讀得起來的完整檔載入（檔案內容寫明是橢偏 WVASE 檔的優先），其他的不載入並跳通知說明
+  closeNotice('multiR');
+  splitBuf = {psi: [], delta: []}; $('splitBox').hidden = true; e.target.value = '';
+  const txt = (f) => new TextDecoder().decode(f.bytes);
+  const okJs = (f) => { try { EFCore.parseReflection(txt(f)); return true; } catch (err) { return false; } };
+  const order = [...whole.filter((f) => EFCore.wvaseKind(txt(f)) === 'R'), ...whole.filter((f) => EFCore.wvaseKind(txt(f)) !== 'R')];
+  const pick = order.find(okJs) || order[0];
+  await setReflection(pick, 'auto', tFiles.length > 0);
+  const loaded = uploaded.R && uploaded.R.bytes === pick.bytes;
+  if (loaded) checkKind([{f: pick, role: 'R'}]);
+  const others = rFiles.filter((f) => f !== pick);
+  if (loaded && others.length) notify('multiR', `一次只能擬合一組 Ψ/Δ：已載入「${pick.name}」，沒有載入「${others.map((f) => f.name).join('」、「')}」。要改用別的檔，單獨選那一個就好。`);
+  return;
+ }
  for (const k of ['psi', 'delta']) { const sel = rFiles.filter((f, i) => kinds[i] === k); if (sel.length) splitBuf[k] = sel; }
  e.target.value = '';
  await setReflectionSplit(tFiles.length > 0);
@@ -1098,7 +1112,7 @@ $('tTUnit').onchange = async () => {
 };
 $('fT').onchange = async (e) => {
  const file = e.target.files[0]; if (!file) return;
- const f = await readFile(file);
+ const f = await readFile(file); f.bytes = EFCore.normalizeTextBytes(f.bytes);
  let role = EFCore.classifyDataFile(f.name, new TextDecoder().decode(f.bytes.slice(0, 4096)));
  // 沒有任何標示的兩欄檔（例如 % 穿透率）會歸為 R 但讀不成反射：使用者選的是穿透欄，就當 T 讀，超出 0–100% 會提醒
  if (role === 'R') { try { EFCore.parseReflection(new TextDecoder().decode(f.bytes)); } catch(err) { role = 'T'; } }

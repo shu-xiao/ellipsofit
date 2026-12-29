@@ -211,6 +211,9 @@ const scenarios = {
     await p.setInputFiles('#fR', [path.join(INPUTS, 'H_a_70.dat'), path.join(INPUTS, 'H_b_70.dat')]); await p.waitForTimeout(3000);
     const hd = await txt(p, '#dataInfo') + ' ' + await txt(p, '#splitInfo');
     check('S3.6', '檔名沒有 psi/del、靠 header 標示的 Ψ、Δ 檔可以讀入', /70/.test(hd) && /H_a_70/.test(hd) && !/失敗|錯誤|看不出/.test(hd), hd);
+    await p.setInputFiles('#fR', [path.join(INPUTS, 'W_u16.dat'), path.join(INPUTS, 'W_notes.csv')]); await p.waitForTimeout(3000);
+    const wu = await txt(p, '#dataInfo'), wn = await txt(p, '#notices');
+    check('S3.7', 'UTF-16 的 WVASE .dat 和別的檔一起選：只載入 .dat、跳通知說明另一個沒載入', /W_u16\.dat/.test(wu) && /70/.test(wu) && !/失敗|看不出/.test(wu) && /W_notes\.csv/.test(wn), wu + ' | ' + wn);
     check('S3.5', '沒有 JS 錯誤', p.errors.length === 0, p.errors.join(' | '));
     await p.context().close();
   },

@@ -376,7 +376,7 @@ def read_transmission(path: str | Path, unit: str = 'auto',
         raise FileNotFoundError(f'找不到檔案：{path}')
 
     # 偵測是否為 WVASE 真實格式
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         head_lines = [next(f, '') for _ in range(20)]
     head = ''.join(head_lines[:5])
 
@@ -437,7 +437,7 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto',
     """
     pol_of = {'pT': 'p', 'sT': 's', 'uT': 'u', 'T': 'u'}
     rows, pols = [], []
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         for line in f:
             parts = line.strip().split()
             if not parts:
@@ -509,12 +509,46 @@ def _read_transmission_wvase_real(path: Path, unit: str = 'auto',
 # 內部：格式偵測
 # =============================================================================
 
+def _sniff_encoding(path) -> str:
+    """文字資料檔的編碼：UTF-16（有 BOM，或沒有 BOM 但一半位元組是 0）、UTF-8（含 BOM）
+
+    有些 Windows 工具把 .dat 存成 UTF-16；舊版一律當 UTF-8 讀，字元間夾著 \\x00，
+    VASEmethod[ 認不出來，最後報「寬格式 header 找不到 Psi_xx 欄」。網頁端 core.js normalizeTextBytes 同規則。
+    """
+    with open(path, 'rb') as f:
+        head = f.read(512)
+    if head.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return 'utf-16'
+    if head.startswith(b'\xef\xbb\xbf'):
+        return 'utf-8-sig'
+    n = len(head) & ~1
+    half = n // 2
+    if half >= 2:
+        even = head[0:n:2].count(0)
+        odd = head[1:n:2].count(0)
+        if odd > 0.4 * half and even < 0.1 * half:
+            return 'utf-16-le'
+        if even > 0.4 * half and odd < 0.1 * half:
+            return 'utf-16-be'
+    return 'utf-8'
+
+
+def _open_text(path):
+    """依 _sniff_encoding 開檔；換行 CRLF / LF / CR 都由 Python 的 universal newlines 處理"""
+    return open(path, 'r', encoding=_sniff_encoding(path), errors='ignore')
+
+
+def _read_text(path) -> str:
+    with _open_text(path) as f:
+        return f.read()
+
+
 _AOI_PATTERN = re.compile(r'AOI\s*=\s*([\d.]+)', re.IGNORECASE)
 
 
 def _detect_format(path: Path) -> str:
     """偵測檔案格式：wvase_real / wvase_long / wvase_wide"""
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         head = ''.join([next(f, '') for _ in range(50)])
 
     # WVASE 真實檔：開頭 'r' 或 't'，第 2 行 VASEmethod[...] 或 RTmethod[...]
@@ -541,7 +575,7 @@ def _fast_load(path: Path, comment: str = '%', skip_blank: bool = True) -> pd.Da
     - 自動偵測 header（第一個含字母的非註解行）
     - 支援空白與逗號分隔
     """
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         lines = f.readlines()
 
     cleaned = []
@@ -697,7 +731,7 @@ def _wvase_to_tmm_delta(delta):
 
 def _read_wvase_long(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     """讀 WVASE 長格式：每個 AOI 一個區段，以 '% AOI = xx' 標記"""
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         lines = f.readlines()
 
     # 分區段：找 AOI 標記
@@ -835,7 +869,7 @@ def to_nm(x, unit: str):
 def _header_lines(path: Path, max_lines: int = 20) -> list:
     """資料行之前的檔頭（遇到第一個數字開頭或 E/dpolE/pT 資料行就停）"""
     out = []
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         for _ in range(max_lines):
             line = f.readline()
             if not line:
@@ -875,7 +909,7 @@ def _read_wvase_real(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     """
     rows = []
     dpol_rows = []
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -1110,7 +1144,7 @@ _COLNAME_PATTERN = re.compile(
 
 def _read_wvase_wide(path: Path, x_unit: str = 'auto') -> EllipsometryData:
     """讀 WVASE 寬格式：欄名類似 Psi_65, Del_65, Psi_70, ..."""
-    with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    with _open_text(path) as f:
         head_lines = [next(f, '') for _ in range(20)]
     resolved_x = _header_x_unit(head_lines) if x_unit == 'auto' else x_unit
     df = _fast_load(path)
@@ -1311,7 +1345,7 @@ def read_psi_delta(psi_files, delta_files, angles=None, wvase_delta: bool = True
     def load(items):
         merged = {}
         for it in items:
-            name, text = it if isinstance(it, tuple) else (str(it), Path(it).read_text(encoding='utf-8', errors='ignore'))
+            name, text = it if isinstance(it, tuple) else (str(it), _read_text(it))
             tbl, xu = _split_table(text, name, angles, x_unit=x_unit)
             resolved_units.add(xu)
             merged.update(tbl)
@@ -1374,7 +1408,7 @@ def read_reflection_files(files, angles=None, wvase_delta: bool = True,
     files = list(files)
     def text_of(f):
         try:
-            return Path(f).read_text(encoding='utf-8', errors='ignore')
+            return _read_text(f)
         except Exception:
             return None
     if len(files) == 1 and classify_psi_delta(str(files[0]), text_of(files[0])) is None:
