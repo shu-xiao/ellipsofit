@@ -1,4 +1,4 @@
-"""WVASE 3.856 匯出的反射 .dat（只有一個入射角）在各種存檔方式下都要讀得懂 Ψ、Δ
+"""WVASE 3.856 匯出的反射 .dat（只有一個入射角）與 pT 穿透檔，在各種存檔方式下都要讀得懂
 
 使用者回報：WVASE 3.856 / HardVer 6.256 匯出的 .dat（檔頭一行 `R`、`VASEmethod[...]`、`Original[r.dat]`、
 `nm`，資料每行 波長 AOI Ψ Δ σΨ σΔ，分隔有 tab 也有單一空白）網頁版認不出 Ψ、Δ。
@@ -164,3 +164,78 @@ def test_index_html_multi_select_loads_whole_file():
     ft = html[html.index("$('fT').onchange"):]
     ft = ft[:ft.index('\n};')]
     assert 'EFCore.normalizeTextBytes(f.bytes)' in ft
+
+
+# ---------------------------------------------------------------------------
+# 穿透：WVASE 3.856 的 pT 檔（檔頭 t、RTmethod[...]、每行 pT 波長 AOI T σT，有幾行最後兩欄只隔一個空白）
+# 數值是合成的，不是任何真實量測。pT/sT/uT 一律是 0–1 分數，不會自動除以 100
+# ---------------------------------------------------------------------------
+
+def _t_rows():
+    wl = np.arange(300.0, 1010.0, 10.0)
+    T = 0.30 + 0.05 * np.sin(wl / 80.0)
+    return wl, np.round(T, 6), np.round(0.0266 * T, 8)
+
+
+def _t_text(newline='\r\n'):
+    out = ['t', 'RTmethod[PolRT=-0.00, RevsRT=10.0, SlitRT=1700, AutoSlitMin=100, Interleave=Off, '
+                'WVASE=3.856, HardVer=6.256, synthetic]', 'Original[synthetic_t.dat]', 'nm']
+    for i, (w, t, s) in enumerate(zip(*_t_rows())):
+        v = ['pT', f'{w:.6f}', '0.000000', f'{t:.6g}', f'{s:.6g}']
+        out.append('\t'.join(v[:4]) + ' ' + v[4] if i % 9 == 7 else '\t'.join(v))
+    return newline.join(out) + newline
+
+
+T_VARIANTS = {
+    'utf8_crlf': lambda: _t_text().encode('utf-8'),
+    'utf8_cr_only': lambda: _t_text('\r').encode('utf-8'),
+    'utf16_bom': lambda: _t_text().encode('utf-16'),
+    'utf16le_nobom': lambda: _t_text().encode('utf-16-le'),
+}
+
+
+@pytest.mark.parametrize('name', sorted(T_VARIANTS))
+def test_python_reads_wvase_3856_pT(tmp_path, name):
+    from ellipsometry.core.io import read_transmission
+    f = tmp_path / f'sample_t_{name}.dat'
+    f.write_bytes(T_VARIANTS[name]())
+    d = read_transmission(f)
+    wl, T, s = _t_rows()
+    np.testing.assert_allclose(d.wavelength, wl)
+    np.testing.assert_allclose(d.T, T, rtol=1e-5)
+    np.testing.assert_allclose(d.sigma_T, s, rtol=1e-5)
+    assert d.unit == 'fraction' and d.angle == 0.0 and d.polarization == 'p'
+
+
+NODE_T = r"""
+const fs = require('fs');
+global.self = global;
+// 只載入本 repo 自己的 webapp/core.js，和 test_js_core.py 同樣做法
+eval(fs.readFileSync(process.argv[2], 'utf8'));
+const out = {};
+for (const [k, b64] of Object.entries(JSON.parse(fs.readFileSync(process.argv[3], 'utf8')))) {
+  const b = Buffer.from(b64, 'base64');
+  const t = new TextDecoder().decode(EFCore.normalizeTextBytes(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)));
+  const d = EFCore.parseTransmission(t);
+  out[k] = {kind: EFCore.classifyDataFile('20250213_sample_t.dat', t.slice(0, 4096)), wl: d.wavelength, T: d.T,
+            s: d.sigma_T, unit: d.unit, angle: d.angle, pol: d.polarization};
+}
+fs.writeFileSync(process.argv[4], JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='需要 node')
+def test_js_core_reads_pT_same_as_python(tmp_path):
+    import base64
+    inp = {k: base64.b64encode(fn()).decode() for k, fn in T_VARIANTS.items()}
+    (tmp_path / 'in.json').write_text(json.dumps(inp))
+    (tmp_path / 'run.js').write_text(NODE_T)
+    subprocess.run(['node', str(tmp_path / 'run.js'), str(ROOT / 'webapp' / 'core.js'),
+                    str(tmp_path / 'in.json'), str(tmp_path / 'out.json')], check=True, timeout=60)
+    wl, T, s = _t_rows()
+    for k, r in json.loads((tmp_path / 'out.json').read_text()).items():
+        assert r['kind'] == 'T', k
+        assert r['unit'] == 'fraction' and r['angle'] == 0 and r['pol'] == 'p', k
+        np.testing.assert_allclose(r['wl'], wl, err_msg=k)
+        np.testing.assert_allclose(r['T'], T, rtol=1e-5, err_msg=k)
+        np.testing.assert_allclose(r['s'], s, rtol=1e-5, err_msg=k)
