@@ -36,7 +36,7 @@ HEADER = [
 
 def _demo_rows(aoi=65.0):
     rows = []
-    for line in (ROOT / 'webapp' / 'demo_R.dat').read_text().splitlines():
+    for line in (ROOT / 'webapp' / 'demo_R.dat').read_text(encoding='utf-8').splitlines():
         p = line.split()
         if len(p) >= 6:
             try:
@@ -133,11 +133,11 @@ fs.writeFileSync(process.argv[4], JSON.stringify(out));
 def test_js_core_reads_same_as_python(tmp_path):
     import base64
     inp = {k: base64.b64encode(fn()).decode() for k, fn in VARIANTS.items()}
-    (tmp_path / 'in.json').write_text(json.dumps(inp))
-    (tmp_path / 'run.js').write_text(NODE)
+    (tmp_path / 'in.json').write_text(json.dumps(inp), encoding='utf-8')
+    (tmp_path / 'run.js').write_text(NODE, encoding='utf-8')
     subprocess.run(['node', str(tmp_path / 'run.js'), str(ROOT / 'webapp' / 'core.js'),
                     str(tmp_path / 'in.json'), str(tmp_path / 'out.json')], check=True, timeout=60)
-    out = json.loads((tmp_path / 'out.json').read_text())
+    out = json.loads((tmp_path / 'out.json').read_text(encoding='utf-8'))
     assert out.pop('_ascii_same') is True
     wl, psi, dl, sp, sd = _expected()
     for k, r in out.items():
@@ -228,12 +228,12 @@ fs.writeFileSync(process.argv[4], JSON.stringify(out));
 def test_js_core_reads_pT_same_as_python(tmp_path):
     import base64
     inp = {k: base64.b64encode(fn()).decode() for k, fn in T_VARIANTS.items()}
-    (tmp_path / 'in.json').write_text(json.dumps(inp))
-    (tmp_path / 'run.js').write_text(NODE_T)
+    (tmp_path / 'in.json').write_text(json.dumps(inp), encoding='utf-8')
+    (tmp_path / 'run.js').write_text(NODE_T, encoding='utf-8')
     subprocess.run(['node', str(tmp_path / 'run.js'), str(ROOT / 'webapp' / 'core.js'),
                     str(tmp_path / 'in.json'), str(tmp_path / 'out.json')], check=True, timeout=60)
     wl, T, s = _t_rows()
-    for k, r in json.loads((tmp_path / 'out.json').read_text()).items():
+    for k, r in json.loads((tmp_path / 'out.json').read_text(encoding='utf-8')).items():
         assert r['kind'] == 'T', k
         assert r['unit'] == 'fraction' and r['angle'] == 0 and r['pol'] == 'p', k
         np.testing.assert_allclose(r['wl'], wl, err_msg=k)
