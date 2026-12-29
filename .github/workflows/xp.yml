@@ -65,6 +65,11 @@ jobs:
           sleep 45
           mkdir -p wine-shot
           import -window root wine-shot/ellipsofit-xp-wine.png
+          # 截圖縮小成 JPEG 印進紀錄（base64），給拿不到 artifact 的審查環境看；用 base64 -d 還原
+          convert wine-shot/ellipsofit-xp-wine.png -quality 80 wine-shot/ellipsofit-xp-wine.jpg
+          echo '----- BEGIN WINE SCREENSHOT JPEG BASE64 -----'
+          base64 -w 0 wine-shot/ellipsofit-xp-wine.jpg; echo
+          echo '----- END WINE SCREENSHOT JPEG BASE64 -----'
           if pgrep -f ellipsofit-xp.exe >/dev/null; then echo 'exe 45 秒後仍在執行'; else echo 'exe 已結束（可能當掉）'; exit 1; fi
           wineserver -k || true
 
